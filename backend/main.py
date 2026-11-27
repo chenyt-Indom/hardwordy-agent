@@ -9000,7 +9000,24 @@ async def chat(req: ChatRequest,
     rag_ctx = ""
     if cfg.get("rag_enabled"):
         try:
-            rag_ctx = kb.build_rag_context(last_user,
+            # ★ 2026-11-27（用户要求）：用户**不指明**也要能自动召回。
+            #   原来只拿本轮原句检索一次 —— 用户说「继续」「这个再改改」时，
+            #   原句里没有任何可检索的内容，一条都召不回来（实测命中 0 条）。
+            #   现在先做指代消解：短句且含指代词时，把上一条用户消息拼进查询
+            #   （实测：0 条 → 2 条）。
+            _prev_u = ""
+            try:
+                _us = [m for m in all_messages[:-1] if m.get("role") == "user"]
+                if _us:
+                    _prev_u = str(_us[-1].get("content") or "")[:400]
+            except Exception:
+                _prev_u = ""
+            try:
+                from . import intent_router as _ir_kb
+                _rag_q = _ir_kb.kb_query(last_user, _prev_u)
+            except Exception:
+                _rag_q = last_user
+            rag_ctx = kb.build_rag_context(_rag_q,
                                            top_k=cfg.get("rag_top_k", 4)) or ""
         except Exception:
             logger.warning("知识库检索失败（本轮忽略）", exc_info=True)
@@ -9268,6 +9285,24 @@ async def chat(req: ChatRequest,
             _skill_ctx = _skills_chat.consume_manual(session)
         except Exception:
             _skill_ctx = ""
+        # ★ 2026-11-27（用户要求）：**不点名也要能自动用上技能**。
+        #   原来的洞：只有 mode=auto 的技能会进「可用技能目录」，由模型自己
+        #   看着办要不要 load_skill —— 本机实测 6 个技能**全是 manual**，
+        #   自动目录是空的，等于根本没有自动触发这条路。
+        #   现在改成向量路由（backend/intent_router.py）：用户换个说法也能认出来，
+        #   高置信直接把技能正文注入，中置信只给一句提示（不硬套）。
+        #   用户点名时 consume_manual 已经注入过了，这里不再重复。
+        _auto_skills = {}
+        try:
+            if not _skill_ctx:
+                from . import intent_router as _ir
+                _auto_txt, _auto_skills = _ir.build_skill_ctx(last_user)
+                if _auto_txt:
+                    _skill_ctx = _auto_txt
+                    logger.info("技能自动路由命中：%s",
+                                [(h.get("name"), h.get("level")) for h in _auto_skills.get("hit") or []])
+        except Exception:
+            logger.warning("技能意图路由失败（本轮忽略）", exc_info=True)
         working = _attach_live_ctx([{"role": "system", "content": full_sys}] + messages,
                                    digest=digest, mem_ctx=mem_ctx, rag_ctx=rag_ctx,
                                    img_ctx=_img_available_note(), skill_ctx=_skill_ctx,
@@ -11850,6 +11885,19 @@ async def chat_deepseek(req: ChatRequest,
     try:
         from . import skills as _skills_ds
         _sk_ds = _skills_ds.consume_manual(session)
+        # ★ 2026-11-27：云端通道也要走自动路由。日志实测真实流量全走这条
+        #   （/api/chat/deepseek 17 次 vs 本地 0 次）—— 只改本地等于没生效。
+        if not _sk_ds:
+            try:
+                from . import intent_router as _ir_ds
+                _sk_ds, _auto_ds = _ir_ds.build_skill_ctx(last_user)
+                if _sk_ds:
+                    logger.info("[chat.deepseek] 技能自动路由命中：%s",
+                                [(h.get("name"), h.get("level"))
+                                 for h in _auto_ds.get("hit") or []])
+            except Exception:
+                _sk_ds = ""
+                logger.warning("云端通道技能意图路由失败（本轮忽略）", exc_info=True)
         if _sk_ds and clean:
             for _i in range(len(clean) - 1, -1, -1):
                 if clean[_i].get("role") == "user":
@@ -11861,6 +11909,43 @@ async def chat_deepseek(req: ChatRequest,
                     break
     except Exception:
         logger.warning("云端通道注入手动技能失败（本轮忽略）", exc_info=True)
+
+    # ★ 2026-11-27（用户要求）：云端通道也要**自动召回知识库**。
+    #   原来只有本地通道做了预检索（见 build_rag_context 那处），云端完全靠
+    #   模型自己想起来调 search_knowledge —— 而日志实测真实流量全走云端
+    #   （deepseek 17 次 vs 本地 0 次），所以"知识库不触发"的体感主要来自这里。
+    #   和本地通道同一套：指代消解 → 混合检索 → 挂到最后一条用户消息上
+    #   （不动 system，保住前缀缓存）。
+    try:
+        _cfg_ds = config.load_config() or {}
+        if _cfg_ds.get("rag_enabled"):
+            _prev_u_ds = ""
+            try:
+                _us_ds = [m for m in req.messages[:-1] if m.get("role") == "user"]
+                if _us_ds:
+                    _prev_u_ds = str(_us_ds[-1].get("content") or "")[:400]
+            except Exception:
+                _prev_u_ds = ""
+            try:
+                from . import intent_router as _ir_ds_kb
+                _rag_q_ds = _ir_ds_kb.kb_query(last_user, _prev_u_ds)
+            except Exception:
+                _rag_q_ds = last_user
+            _rag_ds = kb.build_rag_context(
+                _rag_q_ds, top_k=_cfg_ds.get("rag_top_k", 4)) or ""
+            if _rag_ds and clean:
+                for _i in range(len(clean) - 1, -1, -1):
+                    if clean[_i].get("role") == "user":
+                        _c = clean[_i].get("content")
+                        if isinstance(_c, str):
+                            clean[_i]["content"] = _c + "\n\n" + _rag_ds
+                        elif isinstance(_c, list):
+                            clean[_i]["content"] = _c + [{"type": "text",
+                                                          "text": "\n\n" + _rag_ds}]
+                        logger.info("[chat.deepseek] 知识库自动召回 %d 字", len(_rag_ds))
+                        break
+    except Exception:
+        logger.warning("云端通道知识库自动召回失败（本轮忽略）", exc_info=True)
 
     loop = asyncio.get_running_loop()
     # ★ 2026-11-23：**云端通道接上终止令牌**（这是"点了终止没停"的真正根因）。
@@ -12820,6 +12905,27 @@ def _reap_ide_orphans():
             logger.info("已清理 %d 个残留的模型进程（llama-server）", n)
     except Exception as e:
         logger.warning("清理 llama-server 残留进程失败：%s", e)
+
+
+@app.on_event("startup")
+def _warm_intent_router():
+    """后台预热意图路由（embedding 模型 + 技能画像）。
+
+    实测冷启动第一轮要 **3.3 秒**（onnx 加载 + 编码全部技能画像），
+    用户体感就是"第一句话特别慢"。放后台线程预热，启动流程不受影响，
+    等用户打完字时早就绪了。
+    """
+    def _go():
+        time.sleep(1.5)                     # 等启动流程走完，别抢 IO
+        try:
+            from . import intent_router as _ir
+            C = _ir._build()
+            logger.info("意图路由预热完成：%d 个技能，向量=%s",
+                        len(C.get("items") or []),
+                        "on" if C.get("vec") is not None else "off（退化词面）")
+        except Exception:                   # noqa: BLE001
+            logger.warning("意图路由预热失败（不影响对话）", exc_info=True)
+    threading.Thread(target=_go, daemon=True, name="warm-intent").start()
 
 
 @app.on_event("startup")

@@ -337,8 +337,15 @@ def build_always_block() -> str:
 
 
 def build_auto_catalog() -> str:
-    """自动技能的目录（只给名字/描述/触发词，正文让模型自己按需取）。"""
-    items = [i for i in load() if i["enabled"] and i["mode"] == "auto"]
+    """技能目录（只给名字/描述/触发词，正文让模型自己按需取）。
+
+    ★ 2026-11-27：**manual 技能也列进来**。
+    原来只有 mode=auto 的进目录，而用户实际配的技能几乎全是 manual
+    （本机实测 6 个全 manual）→ 目录是空的 → 模型根本没有"自动用技能"的入口，
+    只能等用户手点。用户明确要求「不指明也要能自动识别并调用」。
+    现在：manual 只是"没有自动路由时的默认归属"，不再等于"模型看不见"。
+    """
+    items = [i for i in load() if i["enabled"] and i["mode"] in ("auto", "manual")]
     if not items:
         return ""
     lines = []
@@ -352,6 +359,8 @@ def build_auto_catalog() -> str:
         "· 判断适用 → **先调用 load_skill 取它的全文**，再严格照它执行；\n"
         "· 判断都不适用 → 正常回答，**不要硬套**，也不要提「有这些技能」来打扰用户；\n"
         "· 同时命中多个 → 取最贴近的那个；确实需要配合才多取。\n"
+        "· 本轮消息里若已经出现「本轮适用技能 / 可能适用的技能」区块，"
+        "说明系统已经做过匹配：前者直接照做，后者先自己确认适不适用。\n"
         + "\n".join(lines) + "\n"
     )
 
