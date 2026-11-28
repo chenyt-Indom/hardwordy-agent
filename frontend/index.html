@@ -727,6 +727,10 @@
       <!-- 技能（2026-11-10）：用户自己配的做法/规范，点开可看详情、新建、改、删 -->
       <button type="button" class="pill pill-btn" id="skillBtn" data-more="1"
               title="技能：你自己配的做法 / 规范（写周报、审代码…）。点开可查看详情、新建、修改、删除，并选用">⚡ 技能</button>
+      <!-- MCP 插件（2026-11-28）：接入 GitHub 上的 MCP 服务器，让模型多一批工具。
+           和「⚡ 技能」一样是低频设置，收在「⋯ 更多」里，不占顶栏。 -->
+      <button type="button" class="pill pill-btn" id="mcpBtn" data-more="1"
+              title="MCP 插件：接入 GitHub 上的 MCP 服务器（stdio / http 都支持）。配好后模型会自动挑选相关工具来用，不用点名。点开可添加 / 测试 / 启停 / 从链接导入">🔌 MCP</button>
               <!-- AI 自我迭代（2026-11-15 用户要求）：点开右侧抽屉，看 AI 对自己的反思、
                    对你使用习惯的观察、可增加的功能、网上最新技术动态，以及它想改什么
                    （**必须你批准才动手**）。红点 = 有等你批准的动作。 -->
@@ -1907,7 +1911,8 @@
       //   不改任何布局骨架，也不依赖 app.js 的内部函数。
       ["/static/livecard.js", "/static/app.js", "/static/artifacts.js",
        "/static/featpanel.js", "/static/jobplan.js",
-       "/static/iterjournal.js", "/static/taskcard.js"].forEach(function (src) {
+       "/static/iterjournal.js", "/static/taskcard.js",
+       "/static/mcp.js"].forEach(function (src) {
         document.write('<script src="' + src + '?v=' + v + '"><\/script>');
       });
     })();

@@ -8944,7 +8944,11 @@ async def chat(req: ChatRequest,
                                       # ⚠️ 询问模式要传进去：ask_user 的**工具描述**会据此
                                       # 写清"这一轮该问几条、要不要再多问一轮"。
                                       # 只写在系统提示里不够 —— 模型挑工具时先看 schema。
-                                      ask_mode=str(cfg.get("ask_mode") or "quick"))
+                                      ask_mode=str(cfg.get("ask_mode") or "quick"),
+                                      # ★ MCP 插件：拿用户这句话去挑最相关的插件工具
+                                      #   （见 mcp.schemas_for_round）。不传的话只能退回
+                                      #   "按顺序取前 N 个"，相关性会差一截。
+                                      mcp_text=str(last_user or ""))
     # 本轮**真正提供给模型**的工具名（原生通道）—— 用来校验"泄漏进正文的调用"。
     # ⚠️ 必须在下面 `tool_schemas = []`（代码轮砍工具）**之前**取，否则代码轮永远是空集。
     # ⚠️ 有了它，模型把调用写成文本时我们才敢执行：只有这一轮确实给了这个工具
@@ -11159,6 +11163,98 @@ def selfdev_restart():
     return {"ok": True, "pending": True, "restart": False,
             "files": _st.get("files") or [],
             "msg": "已标记新版本就绪，等待用户在前端点「立即重启」"}
+
+
+# =====================================================================
+#  MCP 插件管理（2026-11-28）
+# =====================================================================
+# 面板要能做四件事：看状态、加/改/删服务器、测试连接、从链接导入。
+# ⚠️ 这些**只做成用户手动操作的接口，不暴露成模型工具** ——
+#    让模型自己加一个"能执行任意命令的 stdio 服务器"，等于把本机交出去。
+#    模型能做的是**调用**已启用的工具，不是配置它们。
+
+@app.get("/api/mcp/status")
+def mcp_status():
+    from . import mcp as _m
+    try:
+        return _m.status()
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/save")
+def mcp_save(body: dict):
+    """新增或按 id 更新一个服务器配置。"""
+    from . import mcp as _m
+    try:
+        return {"ok": True, "server": _m.upsert_server(body or {})}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/delete")
+def mcp_delete(body: dict):
+    from . import mcp as _m
+    sid = str((body or {}).get("id") or "")
+    if not sid:
+        return {"ok": False, "error": "缺少 id"}
+    return {"ok": True, "removed": _m.delete_server(sid)}
+
+
+@app.post("/api/mcp/toggle")
+def mcp_toggle(body: dict):
+    """启用 / 停用（停用后模型看不到它的工具，也不会去调用）。"""
+    from . import mcp as _m
+    b = dict(body or {})
+    sid = str(b.get("id") or "")
+    if not sid:
+        return {"ok": False, "error": "缺少 id"}
+    try:
+        return {"ok": True, "server": _m.upsert_server(
+            {"id": sid, "enabled": bool(b.get("enabled"))})}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/test")
+def mcp_test(body: dict):
+    """测试连接并真拉一次 tools/list。
+
+    body 只给 id → 测已保存的那个；带了 name/command/url → 先存再测
+    （用户填完直接点"测试"，不用先保存一次）。
+    """
+    from . import mcp as _m
+    b = dict(body or {})
+    sid = str(b.get("id") or "")
+    try:
+        if b.get("command") or b.get("url") or b.get("name"):
+            sid = _m.upsert_server(b)["id"]
+        if not sid:
+            return {"ok": False, "error": "缺少 id"}
+        tools = _m.list_tools(sid, refresh=True)
+        return {"ok": True, "id": sid, "count": len(tools),
+                "tools": [{"name": t.get("name"),
+                           "desc": str(t.get("description") or "")[:160]}
+                          for t in tools]}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+# 说明：链接解析（GitHub raw 转换 + mcpServers 提取）已收到 mcp.py，
+# 那边才能单测；这里不再保留第二份实现（两份迟早走样）。
+
+
+@app.post("/api/mcp/from_url")
+def mcp_from_url(body: dict):
+    """贴一个 GitHub 链接 → 从 README 里把 MCP 配置抠出来（用户点确认才保存）。
+
+    解析逻辑在 mcp.import_from_url —— 放那边才能单测（见 test_mcp_import_*.py）。
+    """
+    from . import mcp as _m
+    try:
+        return _m.import_from_url(str((body or {}).get("url") or ""))
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
 @app.post("/api/selfdev/demo")

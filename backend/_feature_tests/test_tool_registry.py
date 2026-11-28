@@ -68,9 +68,13 @@ ok(has_startswith_selfdev, "selfdev_* 走 startswith 统一分发")
 print("")
 print("[2] 有分支但从不声明的工具，只能是设计性隐藏")
 never = sorted(b for b in branches if b not in declared)
-expected_never = ["load_skill", "write_code"]
+# ⚠️ 2026-11-28 加 mcp_list_tools：它**不是**死分支 ——
+#   只有用户配了 MCP 服务器时才会被声明（见 mcp.schemas_for_round），
+#   而这个测试跑在"一个 MCP 都没配"的环境里，所以看起来"从不声明"。
+#   验证它真的能声明：test_mcp_wiring_20261128.py 里有断言。
+expected_never = ["load_skill", "mcp_list_tools", "write_code"]
 ok(never == expected_never,
-   "死分支只有 load_skill / write_code（实际：%s）" % (never or "无"))
+   "死分支只有 load_skill / mcp_list_tools / write_code（实际：%s）" % (never or "无"))
 
 print("")
 print("[3] write_code 未启用时 dispatch 必须劝回，不能真的执行")

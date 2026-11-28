@@ -1,0 +1,998 @@
+# -*- coding: utf-8 -*-
+"""MCP（Model Context Protocol）插件接入 —— 让智能体真的能调用 GitHub 上的 MCP 服务器。
+
+## 为什么这么设计（都是踩过的坑，不是拍脑袋）
+
+1. **两种传输都要支持**。GitHub 上的 MCP 服务器现在绝大多数是 stdio
+   （`npx -y @xxx/mcp-server-xxx`、`uvx xxx`、`python -m xxx`），但也有一批是
+   http（streamable-http / sse）。只做一种等于废掉一半插件，所以两种都实现。
+
+2. **工具不能全部常驻**。一个 GitHub MCP 就有 30+ 个工具，schema 全塞给模型
+   直接上万 token —— 这个项目实测过：34 个工具 ≈ 15595 token，上下文直接见底。
+   所以走**向量路由**：拿用户这句话去和每个工具的描述算相似度，只把最相关的
+   几个塞进本轮的工具表。用户不点名也能命中，这正是"自动触发"要的效果。
+
+3. **进程必须常驻**。stdio 服务器启动一次要 1~3 秒（npx 首次还要下包），
+   每轮重启根本没法用。所以按 server 缓存一个长活进程。
+
+4. **请求必须串行**。MCP stdio 就是"一问一答"的行协议，并发发两个请求
+   会让响应错配（A 的返回值被当成 B 的）。所以每个 server 一把锁。
+
+## 数据结构
+
+`data/mcp/servers.json`
+    {"servers": [ {id, name, transport, command, args, env, url, headers,
+                   enabled, auto, timeout} ]}
+
+`data/mcp/tools_<server_id>.json`
+    {"fetched_at": 0, "tools": [ <MCP 原始 tool 定义> ]}
+
+工具对外的名字是 `mcp_<server>__<tool>`（只留 [0-9a-zA-Z_]），
+反解靠 `_name_map()`，它每次从"服务器表 + 工具缓存"重建，不存额外状态。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from . import config
+
+logger = logging.getLogger(__name__)
+
+# 协议版本：2025-06-18 是当前主流。服务器若回别的版本，以**服务器**的为准
+# （协议规定客户端必须接受服务器选的版本，否则握手失败）。
+PROTOCOL_VERSION = "2025-06-18"
+CLIENT_INFO = {"name": "local-multimodal-assistant", "version": "1.0"}
+
+TOOL_PREFIX = "mcp_"
+MAX_NAME_LEN = 64
+# 单次工具返回给模型的文本上限。MCP 工具经常返回整页 HTML/JSON，
+# 不截断的话一轮就把上下文撑爆（模型会开始"忘掉"用户的要求）。
+MAX_RESULT_CHARS = 8000
+
+# 向量路由参数。阈值 0.40 是先用 intent_router 的经验值起步，
+# 之后用真实工具描述校准（见 _feature_tests/test_mcp_*.py）。
+ROUTE_FLOOR = 0.40
+ROUTE_TOP = 8
+
+_LOCK = threading.RLock()
+_CLIENTS = {}          # server_id -> client 实例
+_ROUTE_CACHE = {"sig": "", "vec": None, "meta": [], "built": False}
+
+
+# =====================================================================
+#  路径 / 读写
+# =====================================================================
+def _dir() -> str:
+    d = config.data("mcp")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _servers_path() -> str:
+    return os.path.join(_dir(), "servers.json")
+
+
+def _tools_path(sid: str) -> str:
+    return os.path.join(_dir(), "tools_%s.json" % _safe_id(sid))
+
+
+def _read_json(path: str, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _write_json(path: str, obj) -> None:
+    """原子写：先写临时文件再 replace，避免并发读到半截 JSON。
+
+    ⚠️ 这里踩过坑：早期 selfloop 直接 open(w) 写，两个请求同时写就丢数据。
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp%d" % (os.getpid() % 10000)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _safe_id(s: str) -> str:
+    return re.sub(r"[^0-9a-zA-Z_]", "_", str(s or ""))[:48]
+
+
+# =====================================================================
+#  服务器注册表
+# =====================================================================
+def load_servers() -> list:
+    d = _read_json(_servers_path(), {"servers": []})
+    out = []
+    for s in (d.get("servers") or []):
+        if not isinstance(s, dict):
+            continue
+        s = dict(s)
+        s["id"] = str(s.get("id") or _safe_id(s.get("name") or "server"))
+        s["name"] = str(s.get("name") or s["id"])
+        s["transport"] = "http" if str(s.get("transport") or "").lower().startswith("http") else "stdio"
+        s["enabled"] = bool(s.get("enabled", True))
+        s["auto"] = bool(s.get("auto", True))
+        s["timeout"] = int(s.get("timeout") or 30)
+        out.append(s)
+    return out
+
+
+def save_servers(items: list) -> None:
+    _write_json(_servers_path(), {"servers": list(items)})
+
+
+def get_server(sid: str):
+    for s in load_servers():
+        if s["id"] == sid:
+            return s
+    return None
+
+
+def upsert_server(spec: dict) -> dict:
+    """新增或按 id 更新。返回落盘后的条目。"""
+    spec = dict(spec or {})
+    name = str(spec.get("name") or "").strip()
+    sid = str(spec.get("id") or "").strip() or _safe_id(name)
+    if not sid:
+        raise ValueError("缺少服务器 id / name")
+    items = load_servers()
+    cur = None
+    for s in items:
+        if s["id"] == sid:
+            cur = s
+            break
+    merged = dict(cur or {})
+    merged.update({k: v for k, v in spec.items() if v is not None})
+    merged["id"] = sid
+    merged["name"] = name or merged.get("name") or sid
+    merged["transport"] = "http" if str(merged.get("transport") or "").lower().startswith("http") else "stdio"
+    merged["enabled"] = bool(merged.get("enabled", True))
+    merged["auto"] = bool(merged.get("auto", True))
+    merged["timeout"] = int(merged.get("timeout") or 30)
+    if merged["transport"] == "stdio":
+        merged.pop("url", None)
+        merged.pop("headers", None)
+    else:
+        merged.pop("command", None)
+        merged.pop("args", None)
+        merged.pop("env", None)
+    if cur is None:
+        items.append(merged)
+    else:
+        for i, s in enumerate(items):
+            if s["id"] == sid:
+                items[i] = merged
+                break
+    save_servers(items)
+    # 配置变了 → 老进程/老向量都得作废
+    _drop_client(sid)
+    invalidate_route()
+    return merged
+
+
+def delete_server(sid: str) -> bool:
+    items = [s for s in load_servers() if s["id"] != sid]
+    save_servers(items)
+    _drop_client(sid)
+    try:
+        p = _tools_path(sid)
+        if os.path.exists(p):
+            os.remove(p)
+    except Exception:
+        logger.warning("删除 MCP 工具缓存失败（忽略）", exc_info=True)
+    invalidate_route()
+    return True
+
+
+# =====================================================================
+#  stdio 客户端
+# =====================================================================
+def _resolve_exe(cmd: str) -> str:
+    """找可执行文件。Windows 上 npx 是 npx.CMD，直接 Popen 会报 WinError 193。"""
+    if not cmd:
+        return ""
+    p = shutil.which(cmd)
+    if p:
+        return p
+    if os.name == "nt":
+        for ext in (".cmd", ".bat", ".exe"):
+            p = shutil.which(cmd + ext)
+            if p:
+                return p
+    return ""
+
+
+class _StdioClient:
+    """一个常驻的 stdio MCP 服务器进程。"""
+
+    def __init__(self, spec: dict):
+        self.spec = spec
+        self.sid = spec["id"]
+        self.proc = None
+        self._lock = threading.Lock()
+        self._cv = threading.Condition()
+        self._resp = {}
+        self._next_id = 0
+        self._stderr_tail = []
+        self._started_at = 0.0
+        self.ready = False
+        self.error = ""
+
+    # ---------------- 进程 ----------------
+    def _build_cmd(self) -> list:
+        exe = _resolve_exe(str(self.spec.get("command") or ""))
+        if not exe:
+            raise RuntimeError(
+                "找不到命令 `%s`。stdio 类型的 MCP 服务器需要本机装好对应运行时"
+                "（node/npx、python/uvx…）。装好后再点「测试连接」。"
+                % (self.spec.get("command") or ""))
+        args = [str(a) for a in (self.spec.get("args") or [])]
+        # .cmd/.bat 必须交给 cmd 执行，否则 Popen 直接 193。
+        # 用列表而不是 shell=True：参数不会被 shell 二次解析，避免注入。
+        if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
+            return ["cmd", "/c", exe] + args
+        return [exe] + args
+
+    def start(self, timeout: int = 60) -> bool:
+        if self.proc and self.proc.poll() is None and self.ready:
+            return True
+        self.ready = False
+        self.error = ""
+        try:
+            cmd = self._build_cmd()
+        except Exception as e:                      # noqa: BLE001
+            self.error = str(e)
+            return False
+        env = os.environ.copy()
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        for k, v in (self.spec.get("env") or {}).items():
+            env[str(k)] = str(v)
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env, cwd=_dir(), bufsize=0,
+            )
+        except Exception as e:                      # noqa: BLE001
+            self.error = "启动失败：%s: %s" % (type(e).__name__, e)
+            return False
+        self._started_at = time.time()
+        threading.Thread(target=self._reader, daemon=True).start()
+        threading.Thread(target=self._err_reader, daemon=True).start()
+        # 握手
+        try:
+            r = self.request("initialize", {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": CLIENT_INFO,
+            }, timeout=timeout)
+            if r.get("error"):
+                self.error = "握手失败：%s" % (r["error"].get("message") or r["error"])
+                self.stop()
+                return False
+            self._notify("notifications/initialized", {})
+            self.ready = True
+            return True
+        except Exception as e:                      # noqa: BLE001
+            self.error = "握手失败：%s" % e
+            self.stop()
+            return False
+
+    def _reader(self):
+        try:
+            for raw in iter(self.proc.stdout.readline, b""):
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    # 有些服务器会往 stdout 打日志。不能因为一行非 JSON 就崩。
+                    continue
+                rid = msg.get("id")
+                if rid is None:
+                    continue          # 服务器主动通知，本应用暂不消费
+                with self._cv:
+                    self._resp[rid] = msg
+                    self._cv.notify_all()
+        except Exception:
+            logger.debug("MCP stdout 读线程退出", exc_info=True)
+        finally:
+            with self._cv:
+                self._resp.setdefault("__closed__", True)
+                self._cv.notify_all()
+
+    def _err_reader(self):
+        try:
+            for raw in iter(self.proc.stderr.readline, b""):
+                s = raw.decode("utf-8", "replace").rstrip()
+                if s:
+                    self._stderr_tail.append(s)
+                    del self._stderr_tail[:-40]
+        except Exception:
+            pass
+
+    def _send(self, obj: dict):
+        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
+
+    def _notify(self, method: str, params: dict):
+        try:
+            self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
+        except Exception:
+            logger.debug("MCP 通知发送失败（忽略）", exc_info=True)
+
+    def request(self, method: str, params: dict, timeout: int = 30) -> dict:
+        with self._lock:
+            if not self.proc or self.proc.poll() is not None:
+                raise RuntimeError("MCP 进程已退出")
+            self._next_id += 1
+            rid = self._next_id
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method,
+                        "params": params or {}})
+            deadline = time.time() + max(1, timeout)
+            with self._cv:
+                while rid not in self._resp:
+                    left = deadline - time.time()
+                    if left <= 0:
+                        raise TimeoutError("MCP 请求超时：%s（%ss）" % (method, timeout))
+                    if self._resp.get("__closed__"):
+                        raise RuntimeError("MCP 进程读流已关闭")
+                    self._cv.wait(min(0.2, left))
+                return self._resp.pop(rid)
+
+    def stop(self):
+        self.ready = False
+        p = self.proc
+        self.proc = None
+        if not p:
+            return
+        try:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=3)
+                except Exception:
+                    p.kill()
+        except Exception:
+            logger.debug("MCP 进程结束失败", exc_info=True)
+
+    def alive(self) -> bool:
+        return bool(self.proc and self.proc.poll() is None and self.ready)
+
+
+# =====================================================================
+#  http 客户端（streamable-http / sse）
+# =====================================================================
+class _HttpClient:
+    def __init__(self, spec: dict):
+        self.spec = spec
+        self.sid = spec["id"]
+        self._lock = threading.Lock()
+        self._next_id = 0
+        self._session = ""
+        self.ready = False
+        self.error = ""
+
+    def _headers(self) -> dict:
+        h = {"Content-Type": "application/json",
+             "Accept": "application/json, text/event-stream"}
+        for k, v in (self.spec.get("headers") or {}).items():
+            h[str(k)] = str(v)
+        if self._session:
+            h["Mcp-Session-Id"] = self._session
+        return h
+
+    @staticmethod
+    def _parse(raw: str, ctype: str, rid) -> dict:
+        """响应可能是 JSON，也可能是 SSE（`data: {...}` 每行一条）。"""
+        raw = raw or ""
+        if "text/event-stream" in (ctype or "") or raw.lstrip().startswith("event:") \
+                or "\ndata:" in raw or raw.lstrip().startswith("data:"):
+            got = None
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    msg = json.loads(line[5:].strip())
+                except Exception:
+                    continue
+                if rid is None or msg.get("id") == rid:
+                    got = msg
+            return got or {}
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {}
+
+    def _post(self, payload: dict, timeout: int) -> dict:
+        url = str(self.spec.get("url") or "")
+        if not url:
+            raise RuntimeError("http 类型缺少 url")
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=self._headers(), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                sid = r.headers.get("Mcp-Session-Id")
+                if sid:
+                    self._session = sid
+                body = r.read().decode("utf-8", "replace")
+                return self._parse(body, r.headers.get("Content-Type", ""), payload.get("id"))
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                pass
+            raise RuntimeError("HTTP %s：%s" % (e.code, body or e.reason))
+
+    def request(self, method: str, params: dict, timeout: int = 30) -> dict:
+        with self._lock:
+            self._next_id += 1
+            rid = self._next_id
+            return self._post({"jsonrpc": "2.0", "id": rid, "method": method,
+                               "params": params or {}}, timeout)
+
+    def _notify(self, method: str, params: dict):
+        try:
+            self._post({"jsonrpc": "2.0", "method": method, "params": params or {}}, 10)
+        except Exception:
+            logger.debug("MCP http 通知失败（忽略）", exc_info=True)
+
+    def start(self, timeout: int = 60) -> bool:
+        self.error = ""
+        try:
+            r = self.request("initialize", {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": CLIENT_INFO,
+            }, timeout=timeout)
+            if r.get("error"):
+                self.error = "握手失败：%s" % (r["error"].get("message") or r["error"])
+                return False
+            self._notify("notifications/initialized", {})
+            self.ready = True
+            return True
+        except Exception as e:                      # noqa: BLE001
+            self.error = "连接失败：%s" % e
+            return False
+
+    def stop(self):
+        self.ready = False
+
+    def alive(self) -> bool:
+        return self.ready
+
+
+# =====================================================================
+#  客户端管理
+# =====================================================================
+def _make_client(spec: dict):
+    return _HttpClient(spec) if spec.get("transport") == "http" else _StdioClient(spec)
+
+
+def _get_client(spec: dict, timeout: int = None):
+    sid = spec["id"]
+    with _LOCK:
+        c = _CLIENTS.get(sid)
+        if c is not None and c.alive():
+            return c
+        if c is not None:
+            try:
+                c.stop()
+            except Exception:
+                pass
+        c = _make_client(spec)
+        _CLIENTS[sid] = c
+    if not c.start(timeout=timeout or spec.get("timeout") or 60):
+        with _LOCK:
+            _CLIENTS.pop(sid, None)
+        raise RuntimeError(c.error or "连接 MCP 服务器失败")
+    return c
+
+
+def _drop_client(sid: str):
+    with _LOCK:
+        c = _CLIENTS.pop(sid, None)
+    if c is not None:
+        try:
+            c.stop()
+        except Exception:
+            logger.debug("关闭 MCP 客户端失败", exc_info=True)
+
+
+def stop_all():
+    with _LOCK:
+        sids = list(_CLIENTS.keys())
+    for s in sids:
+        _drop_client(s)
+
+
+# =====================================================================
+#  工具发现
+# =====================================================================
+def _fetch_tools(spec: dict, timeout: int = None) -> list:
+    c = _get_client(spec, timeout=timeout)
+    tools, cursor, guard = [], None, 0
+    while True:
+        params = {"cursor": cursor} if cursor else {}
+        r = c.request("tools/list", params, timeout=timeout or spec.get("timeout") or 30)
+        if r.get("error"):
+            raise RuntimeError(r["error"].get("message") or str(r["error"]))
+        res = r.get("result") or {}
+        for t in (res.get("tools") or []):
+            if isinstance(t, dict) and t.get("name"):
+                tools.append(t)
+        cursor = res.get("nextCursor")
+        guard += 1
+        if not cursor or guard > 20:      # 分页保护，防止服务器一直回 cursor
+            break
+    return tools
+
+
+def list_tools(sid: str, refresh: bool = False, timeout: int = None) -> list:
+    """取某服务器的工具列表（带磁盘缓存）。"""
+    spec = get_server(sid)
+    if not spec:
+        raise RuntimeError("没有这个 MCP 服务器：%s" % sid)
+    p = _tools_path(sid)
+    if not refresh:
+        d = _read_json(p, None)
+        if isinstance(d, dict) and isinstance(d.get("tools"), list):
+            return d["tools"]
+    tools = _fetch_tools(spec, timeout=timeout)
+    _write_json(p, {"fetched_at": time.time(), "tools": tools})
+    invalidate_route()
+    return tools
+
+
+def cached_tools(sid: str) -> list:
+    d = _read_json(_tools_path(sid), None)
+    if isinstance(d, dict) and isinstance(d.get("tools"), list):
+        return d["tools"]
+    return []
+
+
+def all_tools(enabled_only: bool = True) -> list:
+    """[(spec, tool)]，只读缓存，不联网。"""
+    out = []
+    for spec in load_servers():
+        if enabled_only and not spec.get("enabled"):
+            continue
+        for t in cached_tools(spec["id"]):
+            out.append((spec, t))
+    return out
+
+
+# =====================================================================
+#  名字映射
+# =====================================================================
+def make_name(sid: str, tool: str) -> str:
+    raw = "%s%s__%s" % (TOOL_PREFIX, _safe_id(sid), re.sub(r"[^0-9a-zA-Z_]", "_", str(tool)))
+    return raw[:MAX_NAME_LEN]
+
+
+def _name_map() -> dict:
+    """{对外工具名: (server_id, 原始工具名)}。每次重建 —— 工具数量不大，开销可忽略。"""
+    m = {}
+    for spec, t in all_tools():
+        m[make_name(spec["id"], t["name"])] = (spec["id"], t["name"])
+    return m
+
+
+def is_mcp_tool(name: str) -> bool:
+    return str(name or "").startswith(TOOL_PREFIX)
+
+
+def resolve(name: str):
+    return _name_map().get(name)
+
+
+# =====================================================================
+#  调用
+# =====================================================================
+def _content_to_text(result: dict) -> str:
+    """把 MCP 的 content 数组拼成给模型看的文本。"""
+    parts = []
+    for c in (result.get("content") or []):
+        if not isinstance(c, dict):
+            continue
+        typ = str(c.get("type") or "")
+        if typ == "text":
+            parts.append(str(c.get("text") or ""))
+        elif typ == "image":
+            parts.append("[图片：MCP 返回了一张图（本应用暂不渲染 MCP 图片）]")
+        elif typ == "resource":
+            res = c.get("resource") or {}
+            txt = res.get("text")
+            parts.append(str(txt) if txt else "[资源：%s]" % (res.get("uri") or ""))
+        else:
+            parts.append(json.dumps(c, ensure_ascii=False)[:500])
+    txt = "\n".join(p for p in parts if p).strip()
+    if not txt:
+        txt = json.dumps(result, ensure_ascii=False)[:1000]
+    return txt
+
+
+def call_tool(sid: str, tool: str, args: dict, timeout: int = None) -> str:
+    """真正调用一个 MCP 工具，返回给模型的文本。"""
+    spec = get_server(sid)
+    if not spec:
+        return "[工具执行失败] 没有这个 MCP 服务器：%s" % sid
+    if not spec.get("enabled"):
+        return "[工具执行失败] MCP 服务器「%s」已停用，请先启用" % spec.get("name")
+    tmo = timeout or spec.get("timeout") or 60
+    try:
+        c = _get_client(spec, timeout=tmo)
+        r = c.request("tools/call", {"name": tool, "arguments": args or {}}, timeout=tmo)
+    except Exception as e:                          # noqa: BLE001
+        # 进程挂了就丢掉，下次自动重连（npx 偶发 OOM 时很常见）
+        _drop_client(sid)
+        return "[工具执行失败] %s：%s" % (type(e).__name__, e)
+    if r.get("error"):
+        return "[工具执行失败] %s" % (r["error"].get("message") or r["error"])
+    res = r.get("result") or {}
+    txt = _content_to_text(res)
+    if res.get("isError"):
+        return "[工具执行失败] %s" % txt
+    if len(txt) > MAX_RESULT_CHARS:
+        txt = txt[:MAX_RESULT_CHARS] + "\n…（结果过长，已截断 %d 字）" % (len(txt) - MAX_RESULT_CHARS)
+    return txt
+
+
+def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
+    """tools.dispatch 的 MCP 分支入口。"""
+    hit = resolve(name)
+    if not hit:
+        # 名字对不上（服务器被删了 / 缓存过期）→ 刷一次缓存再试
+        for spec in load_servers():
+            if not spec.get("enabled"):
+                continue
+            try:
+                list_tools(spec["id"], refresh=True)
+            except Exception:
+                continue
+        hit = resolve(name)
+    if not hit:
+        return "[工具执行失败] 找不到这个 MCP 工具：%s（服务器可能已被删除或停用）" % name
+    sid, tool = hit
+    return call_tool(sid, tool, arguments or {})
+
+
+# =====================================================================
+#  向量路由（用户不点名也能命中）
+# =====================================================================
+def _sig() -> str:
+    parts = []
+    try:
+        parts.append("%.0f" % os.path.getmtime(_servers_path()))
+    except Exception:
+        parts.append("0")
+    for spec in load_servers():
+        try:
+            parts.append("%s:%.0f" % (spec["id"], os.path.getmtime(_tools_path(spec["id"]))))
+        except Exception:
+            parts.append("%s:0" % spec["id"])
+    try:
+        from . import embed as _emb
+        parts.append(_emb.signature())
+    except Exception:
+        parts.append("noemb")
+    return "|".join(parts)
+
+
+def _tool_text(spec: dict, t: dict) -> str:
+    """一个工具用于检索的画像文本。名称 + 描述 + 服务器名。"""
+    desc = str(t.get("description") or "").replace("\n", " ")[:400]
+    return ("%s %s %s" % (spec.get("name") or spec["id"], t.get("name") or "", desc)).strip()
+
+
+def invalidate_route() -> None:
+    with _LOCK:
+        _ROUTE_CACHE["sig"] = ""
+        _ROUTE_CACHE["built"] = False
+
+
+def _build_route():
+    sig = _sig()
+    with _LOCK:
+        if _ROUTE_CACHE["sig"] == sig and _ROUTE_CACHE.get("built"):
+            return _ROUTE_CACHE
+    meta, texts = [], []
+    for spec, t in all_tools():
+        if not spec.get("auto", True):
+            continue
+        meta.append((spec, t))
+        texts.append(_tool_text(spec, t))
+    vec = None
+    if texts:
+        try:
+            from . import embed as _emb
+            if _emb.available():
+                vec = _emb.embed_texts(texts)
+        except Exception:
+            logger.warning("MCP 工具画像向量化失败（退回全量暴露）", exc_info=True)
+            vec = None
+    new = {"sig": sig, "vec": vec, "meta": meta, "built": True}
+    with _LOCK:
+        _ROUTE_CACHE.update(new)
+    return _ROUTE_CACHE
+
+
+def route(text: str, top: int = ROUTE_TOP, floor: float = ROUTE_FLOOR) -> list:
+    """按语义挑出与本轮相关的 MCP 工具。
+
+    返回 [{"name": 对外工具名, "sid":..., "tool":..., "score": float}]，按分数降序。
+    向量不可用时返回空列表 —— 由调用方决定"全量暴露"还是"不暴露"。
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    C = _build_route()
+    if C["vec"] is None or not len(C["meta"]):
+        return []
+    try:
+        from . import embed as _emb
+        qv = _emb.embed_texts([text[:600]], is_query=True)
+        if qv is None or not len(qv):
+            return []
+        sim = C["vec"] @ qv[0]
+    except Exception:
+        logger.warning("MCP 路由查询向量化失败", exc_info=True)
+        return []
+    order = sorted(range(len(C["meta"])), key=lambda i: -float(sim[i]))
+    out = []
+    for i in order[:max(1, top)]:
+        s = float(sim[i])
+        if s < floor:
+            continue
+        spec, t = C["meta"][i]
+        out.append({"name": make_name(spec["id"], t["name"]),
+                    "sid": spec["id"], "tool": t["name"],
+                    "score": round(s, 4)})
+    return out
+
+
+# =====================================================================
+#  给 tools.make_schemas 用
+# =====================================================================
+def _to_schema(spec: dict, t: dict) -> dict:
+    params = t.get("inputSchema") or t.get("input_schema") or {}
+    if not isinstance(params, dict) or params.get("type") != "object":
+        params = {"type": "object", "properties": {}}
+    desc = str(t.get("description") or "").strip()
+    head = "【MCP·%s】" % (spec.get("name") or spec["id"])
+    return {
+        "type": "function",
+        "function": {
+            "name": make_name(spec["id"], t["name"]),
+            "description": head + (desc or t["name"]),
+            "parameters": params,
+        },
+    }
+
+
+def schemas_for_round(text: str = "", limit: int = 8) -> list:
+    """本轮要暴露给模型的 MCP 工具 schema。
+
+    策略（有理由的，不是随便定的）：
+      · 有 text 且向量可用 → 只给最相关的 limit 个（省钱，且相关性最高）
+      · 没有 text / 向量不可用 → 全量，但最多 limit 个（防止上下文爆炸）
+      · 一个都没有 → 空
+    """
+    pairs = all_tools()
+    if not pairs:
+        return []
+    picked = []
+    if text:
+        hits = route(text, top=limit)
+        idx = {(h["sid"], h["tool"]) for h in hits}
+        for spec, t in pairs:
+            if (spec["id"], t["name"]) in idx:
+                picked.append((spec, t))
+    if not picked:
+        # 兜底：按服务器顺序取前 limit 个，保证"至少能用"
+        picked = pairs[:limit]
+    out = [_to_schema(spec, t) for spec, t in picked[:limit]]
+    # 附带一个「清单」工具：路由没命中时，模型还能主动查有哪些插件可用。
+    # 只占约 120 token，换来"不会因为没命中就完全看不到插件能力"。
+    out.append(_MCP_LIST_SCHEMA)
+    return out
+
+
+# =====================================================================
+#  从链接导入（把 README 里的 mcpServers 配置抠出来）
+# =====================================================================
+def gh_raw_candidates(url: str) -> list:
+    """把 GitHub 仓库/文件链接换成 raw 地址。
+
+    为什么要换 raw：GitHub 网页里的 README 是**渲染后的 HTML**，
+    代码块里的引号会变成 &quot;、还可能插进 <span> 高亮标签，
+    直接解析必然失败。raw 拿到的就是原始 Markdown。
+    """
+    m = re.match(r"https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?"
+                 r"(?:/(?:blob|tree)/([^/]+)(/.*)?)?/?$", url or "")
+    if not m:
+        return []
+    owner, repo, branch, path = m.groups()
+    if path:
+        return ["https://raw.githubusercontent.com/%s/%s/%s%s"
+                % (owner, repo, branch or "HEAD", path)]
+    out = []
+    for br in ([branch] if branch else ["HEAD", "main", "master"]):
+        for fn in ("README.md", "readme.md", "README.MD", "Readme.md"):
+            out.append("https://raw.githubusercontent.com/%s/%s/%s/%s"
+                       % (owner, repo, br, fn))
+    return out
+
+
+def extract_mcp_servers(text: str) -> list:
+    """从 README 正文里抠出 mcpServers 配置。
+
+    ⚠️ **只提取、不编造**：抠不到就返回空，让用户手动填。
+       猜一条命令出来可能执行到完全不相干的东西 —— 这比"没导进来"危险得多。
+    """
+    import html as _html
+    text = _html.unescape(text or "")
+    found, seen = [], set()
+    dec = json.JSONDecoder()
+    for m in re.finditer(r'"mcpServers"', text):
+        start = text.rfind("{", 0, m.start())
+        if start < 0:
+            continue
+        try:
+            obj, _end = dec.raw_decode(text[start:])
+        except Exception:
+            obj = None
+        servers = (obj or {}).get("mcpServers") if isinstance(obj, dict) else None
+        if not isinstance(servers, dict):
+            continue
+        for name, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                continue
+            key = json.dumps(cfg, sort_keys=True, ensure_ascii=False)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append({"name": str(name), "config": cfg})
+    if found:
+        return found
+    # 兜底：JSON 被 HTML 拆坏了（比如插了 <br>）→ 用正则粗提第一组
+    if '"mcpServers"' not in text:
+        return []
+    seg = text[text.find('"mcpServers"'):][:4000]
+    cmd = re.search(r'"command"\s*:\s*"([^"]+)"', seg)
+    if not cmd:
+        return []
+    args = re.search(r'"args"\s*:\s*\[([^\]]*)\]', seg)
+    arg_list = re.findall(r'"([^"]*)"', args.group(1)) if args else []
+    url_m = re.search(r'"url"\s*:\s*"([^"]+)"', seg)
+    cfg = {"command": cmd.group(1), "args": arg_list}
+    if url_m:
+        cfg["url"] = url_m.group(1)
+    return [{"name": "imported", "config": cfg}]
+
+
+def _normalize_import(g: dict) -> dict:
+    c = (g or {}).get("config") or {}
+    return {
+        "name": str(g.get("name") or "imported"),
+        "transport": "http" if (c.get("url") and not c.get("command")) else "stdio",
+        "command": str(c.get("command") or ""),
+        "args": [str(a) for a in (c.get("args") or [])],
+        "url": str(c.get("url") or ""),
+        "env": {str(k): str(v) for k, v in (c.get("env") or {}).items()},
+    }
+
+
+def import_from_url(url: str, fetch=None) -> dict:
+    """抓页面 → 提取配置。**不落盘**，由用户在前端点确认后才保存。"""
+    url = str(url or "").strip()
+    if not url.lower().startswith("http"):
+        return {"ok": False, "error": "需要一个 http(s) 链接"}
+    if fetch is None:
+        from . import web_tools as _wt
+        def fetch(u):
+            return _wt._fetch(u, timeout=20)
+    cands = gh_raw_candidates(url) or [url]
+    text, errs, used = "", [], url
+    for u in cands[:8]:
+        try:
+            t = fetch(u)
+            if t and len(t) > 50:
+                text, used = t, u
+                break
+        except Exception as e:                      # noqa: BLE001
+            errs.append("%s: %s" % (u, e))
+    if not text:
+        return {"ok": False,
+                "error": "抓不到页面内容（可能需要登录或被反爬拦了）",
+                "tried": errs[:3]}
+    got = extract_mcp_servers(text)
+    if not got:
+        return {"ok": False, "url": used,
+                "error": "这个页面里没找到 mcpServers 配置。"
+                         "可以照 README 里的命令手动填（命令 + 参数）。"}
+    return {"ok": True, "url": used,
+            "found": [_normalize_import(g) for g in got[:5]],
+            "note": "确认无误再点保存；env 里的密钥请自己核对。"}
+
+
+_MCP_LIST_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "mcp_list_tools",
+        "description": (
+            "【MCP 插件】列出已配置的 MCP 插件服务器都提供了哪些工具。\n"
+            "用户提到某个外部服务（GitHub、数据库、浏览器、文件系统…）而你不确定"
+            "有没有对应工具时，先调它查一下；查到后直接用返回的工具名调用。\n"
+            "⚠️ 它只**列清单**，不执行任何操作。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "server": {"type": "string",
+                           "description": "只看某个服务器（id 或名称），留空看全部"},
+            },
+            "required": [],
+        },
+    },
+}
+
+
+def list_tools_text(args: dict) -> str:
+    """给模型看的「有哪些插件工具」清单。"""
+    sid = str((args or {}).get("server") or "").strip()
+    specs = [s for s in load_servers() if s.get("enabled")]
+    if sid:
+        specs = [s for s in specs
+                 if s["id"] == sid or s["name"] == sid]
+    if not specs:
+        return ("当前没有启用的 MCP 插件。用户可以点顶栏「⋯ 更多 → 🔌 MCP」添加。")
+    out = []
+    for s in specs:
+        tools = cached_tools(s["id"])
+        if not tools:
+            out.append("· %s（id=%s）：还没有工具缓存 —— 让用户在这个服务器上点一次「测试连接」。"
+                       % (s["name"], s["id"]))
+            continue
+        lines = ["· %s（id=%s）共 %d 个工具：" % (s["name"], s["id"], len(tools))]
+        for t in tools[:40]:
+            d = str(t.get("description") or "").replace("\n", " ")[:80]
+            lines.append("    - %s：%s" % (make_name(s["id"], t["name"]), d))
+        out.append("\n".join(lines))
+    return "\n".join(out)[:6000]
+
+
+def status() -> dict:
+    """给前端面板看的状态。"""
+    servers = load_servers()
+    out = []
+    for s in servers:
+        tools = cached_tools(s["id"])
+        c = _CLIENTS.get(s["id"])
+        out.append({
+            "id": s["id"], "name": s["name"], "transport": s["transport"],
+            "enabled": s.get("enabled"), "auto": s.get("auto", True),
+            "command": s.get("command") or "", "args": s.get("args") or [],
+            "url": s.get("url") or "",
+            "tool_count": len(tools),
+            "tools": [t.get("name") for t in tools][:50],
+            "connected": bool(c and c.alive()),
+        })
+    return {"ok": True, "servers": out, "total_tools": sum(x["tool_count"] for x in out)}

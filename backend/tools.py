@@ -812,7 +812,8 @@ _WS_PROJECT_SCHEMAS = [
 def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
                  code_exec: bool = False, writing: bool = False,
                  ask_mode: str = "quick", office: bool = False,
-                 office_gen: bool = False, lean: bool = False) -> list:
+                 office_gen: bool = False, lean: bool = False,
+                 mcp_text: str = "") -> list:
     """返回工具 schema 列表。
 
     web_enabled=True 时才暴露联网搜索工具——保证"开关不开不联网"的约定：
@@ -1704,6 +1705,29 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
         schemas = [s for s in schemas
                    if (s.get("function", {}).get("name") not in _drop
                        and not s.get("function", {}).get("name", "").startswith("workspace_"))]
+    # ---------- MCP 插件工具（2026-11-28）----------
+    # ⚠️ 为什么**不全部常驻**：一个 GitHub MCP 就有 30+ 个工具，全塞进来
+    #   光 schema 就要上万 token（本项目实测 34 个工具 ≈ 15595 token），
+    #   上下文直接见底、模型开始忘掉用户的要求。
+    #   所以走 mcp.schemas_for_round(mcp_text)：拿用户这句话去和工具描述算语义相似度，
+    #   只把最相关的几个给模型 —— 用户不点名也能命中，这就是"自动触发"。
+    # ⚠️ 放在 office/lean 过滤**之后**：这样 MCP 工具不会被 _keep 白名单顺手砍掉；
+    #   同时按场景收紧数量，带图轮和办公轮本身额度就紧。
+    try:
+        from . import mcp as _mcp_mod
+        if office or office_gen:
+            _mcp_lim = 2
+        elif lean:
+            _mcp_lim = 3
+        else:
+            _mcp_lim = 8
+        _mcp_sch = _mcp_mod.schemas_for_round(mcp_text, limit=_mcp_lim)
+        if _mcp_sch:
+            schemas.extend(_mcp_sch)
+    except Exception:
+        # MCP 是可选能力，它出问题绝不能连累内置工具
+        logger.debug("MCP 工具注入失败（不影响其他工具）", exc_info=True)
+
     # ---------- 省钱：schema 描述瘦身（见 _lite_schemas） ----------
     # 默认开（配置 tool_schema_lite）。关掉就原样返回完整描述。
     try:
@@ -3429,6 +3453,17 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         return time.strftime("%Y-%m-%d %H:%M:%S (%A)")
     if name == "web_search":
         return _do_web_search(arguments, ui_events)
+    if name == "mcp_list_tools":
+        # ⚠️ 必须排在下面的 startswith("mcp_") **之前** —— 否则会被当成
+        #    某个服务器的工具去反解，然后报"找不到这个 MCP 工具"。
+        from . import mcp as _mcp
+        return _mcp.list_tools_text(arguments)
+    if name.startswith("mcp_"):
+        # MCP 插件工具：名字形如 mcp_<server>__<tool>，由 mcp.py 反解并转发。
+        # ⚠️ 放在最后：mcp_ 前缀是自定义的，不会和上面的内置工具撞名
+        #    （内置工具里没有以 mcp_ 开头的）。
+        from . import mcp as _mcp
+        return _mcp.dispatch(name, arguments, ui_events, context)
     return f"[未知工具] {name}"
 
 
