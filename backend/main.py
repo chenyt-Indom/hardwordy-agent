@@ -9019,6 +9019,13 @@ async def chat(req: ChatRequest,
                 _rag_q = last_user
             rag_ctx = kb.build_rag_context(_rag_q,
                                            top_k=cfg.get("rag_top_k", 4)) or ""
+            # ★ 2026-11-28（用户要求「确保功能正常、可验证」）：
+            #   本地通道原来**只有失败日志**，成功召回一个字都不打 —— 用户想确认
+            #   「RAG 到底触发没」只能靠猜。云端通道（11945 行）早就有这行，
+            #   两边不对称。这里补上：**有召回才打**，不刷屏。
+            if rag_ctx:
+                logger.info("知识库自动召回 %d 字（查询=%s）",
+                            len(rag_ctx), _rag_q[:40])
         except Exception:
             logger.warning("知识库检索失败（本轮忽略）", exc_info=True)
             rag_ctx = ""
@@ -9295,8 +9302,11 @@ async def chat(req: ChatRequest,
         _auto_skills = {}
         try:
             if not _skill_ctx:
-                from . import intent_router as _ir
-                _auto_txt, _auto_skills = _ir.build_skill_ctx(last_user)
+                # ⚠️ 别名别用 `_ir`：本文件里 `_ir` 已经是 `iter_runner` 的惯用别名
+                #   （12 处），一名两用会让静态自检把 `_ir.mark_verify` 这类调用
+                #   误判成「intent_router 没有这个属性」，白刷 12 条 high 误报。
+                from . import intent_router as _irq
+                _auto_txt, _auto_skills = _irq.build_skill_ctx(last_user)
                 if _auto_txt:
                     _skill_ctx = _auto_txt
                     logger.info("技能自动路由命中：%s",
@@ -12918,8 +12928,8 @@ def _warm_intent_router():
     def _go():
         time.sleep(1.5)                     # 等启动流程走完，别抢 IO
         try:
-            from . import intent_router as _ir
-            C = _ir._build()
+            from . import intent_router as _irq
+            C = _irq._build()
             logger.info("意图路由预热完成：%d 个技能，向量=%s",
                         len(C.get("items") or []),
                         "on" if C.get("vec") is not None else "off（退化词面）")

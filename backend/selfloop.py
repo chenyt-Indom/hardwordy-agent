@@ -258,9 +258,22 @@ def _save(d):
     try:
         p = _path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(p)
+        # ★ 2026-11-28 修（实测踩到的真丢写）：
+        #   原来用**固定名**临时文件 `p.with_suffix(".tmp")`。两个线程同时 _save 时
+        #   都写同一个 .tmp，互相把对方写了一半的内容替换走 / 删掉，于是
+        #   `tmp.replace(p)` 抛 WinError 32（文件被占用）；而异常又被下面的
+        #   `logger.debug` 吞掉 —— 用户看到的就是「last_at / skip_log 莫名其妙没更新」。
+        #   实测复现：test_selfloop_gate 因此稳定挂 3 条（放行后 last_at 不更新、
+        #   skip_log 为空、记录里没有原因），单独跑也必挂。
+        #   改走 safeio：临时名带 pid+线程+随机串、失败重试、再失败降级覆盖。
+        try:
+            from . import safeio
+            safeio.atomic_write_json(p, d, indent=1)
+        except Exception:                               # noqa: BLE001
+            # safeio 自己已经重试+降级过了，还失败才走这里（极罕见）
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.replace(p)
     except Exception:                                   # noqa: BLE001
         logger.debug("silent-except", exc_info=True)
 

@@ -121,6 +121,10 @@ def _iter_docs():
         for fn in files:
             if fn.startswith("_") or fn.endswith(".json"):
                 continue
+            # ★ 2026-11-28：密钥 / 可执行 / 数据库 / 压缩包不进知识库。
+            #   实测：hardwordy.pem（完整 RSA 私钥）原来被当普通文本收进来了。
+            if os.path.splitext(fn)[1].lower() in _DENY_EXT:
+                continue
             full = os.path.join(root, fn)
             rel = os.path.relpath(full, KB_DIR).replace(os.sep, "/")
             if _is_hidden(rel):
@@ -413,16 +417,48 @@ VEC_WEIGHT = 0.65
 KW_WEIGHT = 0.35
 
 # 阈值：低于这个分的不返回（用户要求"分数太低的不给"）。
-# 这几个数是**实测校准**出来的，不是拍脑袋：bge-small-zh-v1.5 下
-# 真正相关的块余弦 0.52~0.66，无关块 0.21~0.26，但"沾一点边"的块能到 0.41~0.43，
-# 所以 MIN_VEC 必须取到 0.45，否则问「介绍人」会把毫不相干的段落也带出来。
-MIN_VEC = 0.40          # 纯语义相似度下限
+# 这几个数是**实测校准**出来的，不是拍脑袋。
+# ⚠️ 2026-11-28 重新校准（用户报「RAG 触发率不行」）：
+#   旧值 0.40 明显偏低 —— 真实知识库上实测，12 条无关问句里 **6 条被误召回**
+#   （「你好」注入 1220 字、「继续」714 字），真正相关的问句却并没有多召。
+#   逐档扫过（正 7 条 / 负 12 条，bge-small-zh-v1.5，6 个块）：
+#     0.40 → 误召回 6/12，漏召 1/7
+#     0.44 → 误召回 1/12，漏召 1/7
+#     0.46 → 误召回 0/12，漏召 1/7   ← 取这一档
+#     0.48 → 误召回 0/12，漏召 2/7
+#   漏掉那条是「介绍人」（vec 0.394、覆盖率 0）—— 原文里本来就没这个词，
+#   属于库里确实没有这条信息，不算误杀；需要时模型还能用 search_knowledge 主动查。
+#   ⚠️ bge 对中文短句的余弦基线天生就在 0.40 上下，所以这个值**不能低于 0.45**，
+#      否则等于"任何问句都能召回"。
+MIN_VEC = 0.46          # 纯语义相似度下限
 MIN_COV = 0.50          # 查询词覆盖率下限（专有名词/编号靠它）
 MIN_FINAL = 0.30        # 融合分下限
 
 _INDEX_META = os.path.join(KB_DIR, "_vec_meta.json")
 _INDEX_VEC = os.path.join(KB_DIR, "_vec.npy")
-_INDEX_VERSION = 2
+# ★ 2026-11-28：版本升到 3，**强制重建一次索引**。
+#   原因：v2 索引里混进了知识库目录下的 `hardwordy.pem` —— 实测是**完整的
+#   RSA 私钥**，被切成 5 块进了检索库，任何问句都可能把它召回、经 RAG 注入
+#   上下文（走云端通道就等于把私钥上传给第三方）。
+#   ⚠️ 只加过滤、不升版本号是**无效的**：磁盘上的旧索引会被 `_load_index`
+#   原样载入，过滤只作用于"新建索引"那条路径，旧块照样能召回。
+_INDEX_VERSION = 3
+
+# 这些扩展名**永不进知识库索引**：密钥/证书、可执行文件、数据库、压缩包。
+# ⚠️ 光靠扩展名不够（改个后缀就绕过了），真正的兜底是 _chunk_text 里的
+#   内容级私钥检测；这里是第一道，省得白读一遍二进制。
+_DENY_EXT = {
+    ".pem", ".key", ".crt", ".cer", ".p12", ".pfx", ".jks", ".keystore",
+    ".env", ".ini", ".cfg", ".conf",
+    ".exe", ".dll", ".so", ".dylib", ".bin", ".dat", ".db", ".sqlite",
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".pyc",
+}
+# 私钥 / 云厂商密钥的特征串：命中即视为敏感内容，不建索引、不检索、不注入。
+_SECRET_MARKS = (
+    "BEGIN RSA PRIVATE KEY", "BEGIN PRIVATE KEY", "BEGIN OPENSSH PRIVATE KEY",
+    "BEGIN EC PRIVATE KEY", "BEGIN DSA PRIVATE KEY", "BEGIN ENCRYPTED PRIVATE KEY",
+    "SSH-RSA AAAA", "AKIA",          # AWS AccessKeyId 前缀
+)
 
 
 def _split_long(par: str, limit: int):
@@ -458,6 +494,14 @@ def _chunk_text(text: str):
     """
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     if not text.strip():
+        return []
+    # ★ 2026-11-28：内容级敏感信息兜底 —— 扩展名能改，内容改不了。
+    #   实测踩到：`hardwordy.pem` 是完整 RSA 私钥，被切成 5 块进检索库，
+    #   命中后经 RAG 注入上下文（云端通道 = 外泄给第三方）。
+    _up = text.upper()
+    if any(m in _up for m in _SECRET_MARKS):
+        logging.getLogger("uvicorn.error").warning(
+            "知识库文档含私钥/密钥特征，已跳过不建索引（该文件不会被检索、不会被注入）")
         return []
 
     paras, buf = [], ""
