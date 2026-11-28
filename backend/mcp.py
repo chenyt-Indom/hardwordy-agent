@@ -329,6 +329,106 @@ def py_exe() -> str:
     return exe or ""
 
 
+def _site_packages_dirs(py: str) -> list:
+    """推断某个解释器可能的 site-packages 目录（纯文件探测，不启动程序）。"""
+    base = os.path.dirname(os.path.abspath(py))
+    up = os.path.dirname(base)
+    cands = [
+        os.path.join(base, "Lib", "site-packages"),
+        os.path.join(base, "lib", "site-packages"),
+        os.path.join(up, "Lib", "site-packages"),
+        os.path.join(up, "lib", "site-packages"),
+    ]
+    for c in list(cands):
+        try:
+            for sub in os.listdir(c):
+                if sub.startswith("python3"):
+                    cands.append(os.path.join(c, sub, "site-packages"))
+        except OSError:
+            pass
+    return [c for c in cands if os.path.isdir(c)]
+
+
+def module_has_main(py: str, mod: str):
+    """该模块能不能用 `python -m 模块名` 起。
+
+    `-m` 要求包里带 `__main__.py`。mcp-server-sqlite 偏偏没有
+    （实测报错：No module named mcp_server_sqlite.__main__），
+    一律套 `-m` 会让「明明装好了」的插件永远连不上。
+    返回 True/False；找不到 site-packages 时返回 None（不确定，别乱改）。
+    """
+    dirs = _site_packages_dirs(py)
+    if not dirs:
+        return None
+    for c in dirs:
+        if os.path.exists(os.path.join(c, mod, "__main__.py")):
+            return True
+        if os.path.exists(os.path.join(c, mod + ".py")):
+            return True
+    return False
+
+
+def console_script(py: str, pkg: str):
+    """pip 生成的入口脚本（Windows 上是 Scripts\\<pkg>.exe）。"""
+    base = os.path.dirname(os.path.abspath(py))
+    up = os.path.dirname(base)
+    dirs = [base, os.path.join(base, "Scripts"), os.path.join(base, "bin"),
+            os.path.join(up, "Scripts"), os.path.join(up, "bin")]
+    exts = (".exe", ".cmd", ".bat", "") if os.name == "nt" else ("",)
+    for d in dirs:
+        for e in exts:
+            p = os.path.join(d, pkg + e)
+            if os.path.isfile(p):
+                return p
+    return ""
+
+
+_BUILTIN_SQLITE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "mcp_servers", "sqlite_server.py")
+
+
+def migrate_builtin_launch(exe: str, args: list):
+    """历史配置里的 pypi 版 mcp-server-sqlite → 应用内置实现。
+
+    上游包（2025-4-25）是按 mcp 1.x 写的，和本机 mcp 2.x 不兼容，
+    不管怎么起都会 AttributeError 退出。用户之前存下的配置就指着它，
+    与其让人删掉重装，不如启动时直接换成内置脚本 —— 点一次「测试连接」就好。
+    """
+    if not args or not os.path.isfile(_BUILTIN_SQLITE):
+        return exe, args
+    blob = " ".join(str(a) for a in args).lower()
+    if "mcp_server_sqlite" not in blob and "mcp-server-sqlite" not in blob:
+        return exe, args
+    rest = [a for a in args
+            if str(a) != "-m"
+            and "mcp_server_sqlite" not in str(a).lower()
+            and "mcp-server-sqlite" not in str(a).lower()]
+    py = py_exe()
+    if not py:
+        return exe, args
+    return py, [_BUILTIN_SQLITE] + rest
+
+
+def fix_py_module_launch(exe: str, args: list):
+    """`python -m 包名` 起不动时，换成入口脚本 / -c 调用。
+
+    返回 (exe, args)。只处理 command 是 python 且 args 以 -m 开头的情况，
+    其它一律原样返回。
+    """
+    if not args or len(args) < 2 or args[0] != "-m":
+        return exe, args
+    if "python" not in os.path.basename(str(exe)).lower():
+        return exe, args
+    mod = str(args[1])
+    if not mod or module_has_main(exe, mod) is not False:
+        return exe, args
+    rest = list(args[2:])
+    cs = console_script(exe, mod.replace("_", "-")) or console_script(exe, mod)
+    if cs:
+        return cs, rest
+    return exe, ["-c", "from %s import main; main()" % mod] + rest
+
+
 _PLACEHOLDER_USER = re.compile(
     r"<(?:\u4f60\u7684\u7528\u6237\u540d|\u7528\u6237\u540d|username|user|username_placeholder)>",
     re.I)
@@ -414,6 +514,12 @@ class _StdioClient:
                 "（node/npx、python/uvx…）。装好后再点「测试连接」。"
                 % (shown or raw))
         args = [expand_placeholders(str(a)) for a in (self.spec.get("args") or [])]
+        # 历史配置里指向 pypi 版 mcp-server-sqlite 的，直接换成内置实现
+        # （那个包与 mcp 2.x 不兼容，怎么起都跑不起来）。
+        exe, args = migrate_builtin_launch(exe, args)
+        # `python -m 包名` 只对带 __main__.py 的包有效。已保存的历史配置
+        # 存的正是 -m 形式 —— 这里当场换掉，用户点一次「测试连接」就能连上。
+        exe, args = fix_py_module_launch(exe, args)
         # .cmd/.bat 必须交给 cmd 执行，否则 Popen 直接 193。
         # 用列表而不是 shell=True：参数不会被 shell 二次解析，避免注入。
         if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):

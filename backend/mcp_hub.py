@@ -126,11 +126,17 @@ CATALOG = [
     {
         "key": "sqlite",
         "name": "SQLite 数据库",
-        "runtime": "pypi",
+        # 原来走 pypi 装 mcp-server-sqlite。但那个包最后一版 2025-4-25 是按
+        # mcp 1.x 写的，本机 mcp 已是 2.3.0，进程一起来就
+        # AttributeError: 'Server' object has no attribute 'list_resources'
+        # （用户 2026-11-29 实测：接入一直失败）。改为随应用自带的内置实现。
+        "runtime": "builtin",
+        "builtin_version": "1.0.0",
         "pkg": "mcp-server-sqlite",
-        "desc": "对本地 SQLite 文件执行查询、看表结构、做数据分析。",
+        "desc": "对本地 SQLite 文件执行查询、看表结构、做数据分析。"
+                "（应用内置，不依赖外部包，装了就能用）",
         "tags": ["数据库", "sqlite", "查询", "sql", "数据"],
-        "args": ["mcp-server-sqlite", "--db-path", "{PATH}"],
+        "args": ["--db-path", "{PATH}"],
         # auto=sqlite_db：留空时后端自动在 data/mcp/sqlite/ 下建一个空库并填进去。
         # 用户原话（2026-11-29）：「DB文件地址我不想要手动填啊，接入时自动配置不好吗」
         "need": [{"key": "PATH", "label": ".db 文件路径（留空自动创建）",
@@ -324,6 +330,10 @@ def remote_version(item: dict, fetch=None) -> dict:
             return {"ok": bool(v), "version": v, "error": "" if v else "注册表没返回版本"}
         except Exception as e:                      # noqa: BLE001
             return {"ok": False, "version": "", "error": "%s: %s" % (type(e).__name__, e)}
+    if rt == "builtin":
+        v = str(item.get("builtin_version") or "")
+        return {"ok": bool(v), "version": v,
+                "error": "" if v else "内置组件没登记版本号"}
     if rt == "pypi":
         try:
             d = fetch(_pypi_url(pkg))
@@ -556,6 +566,9 @@ def update_server(sid: str, runner=None, fetch=None, job_id: str = "") -> dict:
             return {"ok": False, "error": "本机找不到 npm，无法更新"}
         ok, tail = runner([exe, "install", "-g", "%s@%s" % (it["pkg"], latest)],
                           timeout=600)
+    elif rt == "builtin":
+        return {"ok": False,
+                "error": "这是应用内置组件，随应用一起更新，不用单独升级"}
     elif rt == "pypi":
         from .mcp import py_exe as _py_exe
         ok, tail = runner([_py_exe(), "-m", "pip", "install", "-U", it["pkg"]],
@@ -773,6 +786,18 @@ def install(item_key: str, params: dict = None, job_id: str = "",
         if not (shutil.which("npm") or shutil.which("npm.cmd")):
             return {"ok": False, "error": "本机找不到 npm —— 这个插件需要 Node.js"}
         cmd = "npx"
+    elif item["runtime"] == "builtin":
+        # 随应用自带的 MCP 服务器：不用 pip 装、不怕外部包和 mcp 版本打架。
+        from .mcp import py_exe as _py_exe
+        cmd = _py_exe()
+        if not cmd:
+            return {"ok": False, "error": "本机找不到 python 解释器"}
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "mcp_servers", "sqlite_server.py")
+        if not os.path.isfile(script):
+            return {"ok": False,
+                    "error": "内置组件缺失：%s（安装包可能不完整，重装一次应用即可）" % script}
+        args = [script] + args
     elif item["runtime"] == "pypi":
         from .mcp import py_exe as _py_exe
         cmd = _py_exe()
@@ -790,6 +815,13 @@ def install(item_key: str, params: dict = None, job_id: str = "",
         if not ok:
             return {"ok": False,
                     "error": "依赖安装失败：%s" % (tail or "pip 退出码非 0")}
+        # 装完再定启动方式：有的包没有 __main__.py（mcp-server-sqlite 就是），
+        # `python -m 包名` 会直接报 No module named xxx.__main__，
+        # 前端只能看到「读流已关闭」。这种包改用 pip 生成的入口脚本。
+        from .mcp import fix_py_module_launch as _fix_launch
+        cmd, args = _fix_launch(cmd, args)
+        if cmd != _py_exe():
+            logger.info("pypi 插件 %s 改用入口脚本启动：%s", item["pkg"], cmd)
     else:
         if str(item.get("runtime") or "") == "git":
             return {"ok": False,

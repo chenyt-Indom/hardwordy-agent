@@ -422,7 +422,9 @@
   }
 
   function recCard(x, src) {
-    const rt = x.runtime === "pypi" ? "Python" : x.runtime === "git" ? "GitHub" : "npm";
+    const rt = x.runtime === "pypi" ? "Python"
+      : x.runtime === "builtin" ? "内置"
+      : x.runtime === "git" ? "GitHub" : "npm";
     const needs = (x.need || []).filter((n) => !n.auto).length;
     const envs = Object.keys(x.env || {}).length;
     const tip = (needs || envs)

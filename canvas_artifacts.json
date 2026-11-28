@@ -1,23 +1,46 @@
 {
  "version": 1,
- "saved_at": 1795897799.0843225,
+ "saved_at": 1795901392.5361278,
  "items": [
   {
-   "id": "a18u99mf",
-   "kind": "doc",
-   "title": "download?rel=MCP%20%E6%8F%92%E4%BB%B6%E3%80%8C%E6%B5%8B%E8%AF%95%E8%BF%9E%E6%8",
+   "id": "ajv0zy2",
+   "kind": "ppt",
+   "title": "【PPT】SQLite_MCP接入失败修复报告.pptx",
    "thumb": "",
-   "path": "/api/doclib/download?rel=MCP%20%E6%8F%92%E4%BB%B6%E3%80%8C%E6%B5%8B%E8%AF%95%E8%BF%9E%E6%8E%A5%E5%A4%B1%E8%B4%A5%20%20%E6%97%A0%E8%BF%9B%E5%BA%A6%E6%9D%A1%E3%80%8D%E4%BF%AE%E5%A4%8D%E6%8A%A5%E5%91%8A.docx",
-   "ts": 1795897774.446,
+   "path": "【PPT】SQLite_MCP接入失败修复报告.pptx",
+   "ts": 1795901363.397,
    "status": "done",
-   "tool": "make_docx",
+   "tool": "edit_office",
+   "note": ""
+  },
+  {
+   "id": "a1t2rwp0",
+   "kind": "ppt",
+   "title": "已修改《SQLite_MCP接入失败修复报告_v2.pptx",
+   "thumb": "",
+   "path": "已修改《SQLite_MCP接入失败修复报告_v2.pptx",
+   "ts": 1795901391.704,
+   "status": "done",
+   "tool": "edit_office",
    "note": ""
   }
  ]
-}E3%80%8C%E6%B5%8B%E8%AF%95%E8%BF%9E%E6%8E%A5%E5%A4%B1%E8%B4%A5%20%20%E6%97%A0%E8%BF%9B%E5%BA%A6%E6%9D%A1%E3%80%8D%E4%BF%AE%E5%A4%8D%E6%8A%A5%E5%91%8A.docx",
-   "ts": 1795897774.446,
+}
+  {
+   "id": "ajv0zy2",
+   "kind": "ppt",
+   "title": "【PPT】SQLite_MCP接入失败修复报告.pptx",
+   "thumb": "",
+   "path": "【PPT】SQLite_MCP接入失败修复报告.pptx",
+   "ts": 1795901363.397,
    "status": "done",
-   "tool": "make_docx",
+   "tool": "edit_office",
+   "note": ""
+  }
+ ]
+}901363.397,
+   "status": "done",
+   "tool": "edit_office",
    "note": ""
   }
  ]

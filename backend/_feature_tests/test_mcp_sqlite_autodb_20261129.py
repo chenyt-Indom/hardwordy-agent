@@ -59,8 +59,8 @@ try:
     print("[1] 留空 → 自动配置并建文件")
     auto_used = {}
     args = H._fill_args(sql, {}, auto_used)
-    ok(args[:2] == ["mcp-server-sqlite", "--db-path"], "启动参数结构正确（%s）" % args[:2])
-    p = args[2]
+    ok(args[:1] == ["--db-path"], "启动参数结构正确（%s）" % args[:1])
+    p = args[1]
     print("       自动路径：%s" % p)
     ok(p.startswith(TMP), "落在临时数据目录里（不污染生产）")
     ok(p.lower().endswith(".db"), "是 .db 文件")
@@ -73,7 +73,7 @@ try:
     mine = os.path.join(TMP, "my", "own.db")
     auto_used2 = {}
     args2 = H._fill_args(sql, {"PATH": mine}, auto_used2)
-    ok(args2[2] == mine, "用的是用户填的路径（%s）" % args2[2])
+    ok(args2[1] == mine, "用的是用户填的路径（%s）" % args2[1])
     ok(not auto_used2, "没有记自动值（没被覆盖）")
 
     print("")
