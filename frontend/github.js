@@ -45,7 +45,7 @@
   // ------------------------------------------------------------ 状态
   var st = {
     ready: false, logged: false, user: null, enc: "", clientId: "",
-    tab: "repos", loginTab: "pat",
+    tab: "repos", loginTab: "device",
     account: "", pwdShow: false, errField: "", errMsg: "", lastUser: "", pwdCache: "",
     helpUrl: "", owner: "",
     repos: [], repoScope: "mine", repoQ: "", repoLoading: false,
@@ -196,7 +196,7 @@
       st.errField = "password";
       st.errMsg = "本机保存的 token 已失效（被撤销或过期），请重新登录";
       say(st.errMsg, "err");
-    } else say("还没登录 GitHub —— 填账号和密码（token）后点「登录 GitHub」", "");
+    } else say("还没登录 GitHub —— 点「🌐 开始浏览器登录」最省事（不用复制 token）", "");
     render();
     if (st.logged) loadRepos();
   }
@@ -345,8 +345,8 @@
   function viewLogin() {
     var t = st.loginTab;
     var head = '<div class="gh-tabline">' +
-      '<button type="button" class="gh-btn' + (t === "pat" ? " on" : "") + '" data-act="login-tab" data-t="pat">账号密码登录</button>' +
-      '<button type="button" class="gh-btn' + (t === "device" ? " on" : "") + '" data-act="login-tab" data-t="device">设备码登录（OAuth）</button>' +
+      '<button type="button" class="gh-btn' + (t === "device" ? " on" : "") + '" data-act="login-tab" data-t="device">🌐 浏览器登录</button>' +
+      '<button type="button" class="gh-btn' + (t === "pat" ? " on" : "") + '" data-act="login-tab" data-t="pat">用 Token 登录</button>' +
       '</div>';
     if (t === "pat") {
       return head +
@@ -380,14 +380,24 @@
         ' 存在 data/secrets.json，接口不回显；右上角「登出」一键删除。</div>' +
         '</div>';
     }
+    var hasCid = !!String(st.clientId || "").trim();
+    var cidBlock = hasCid ? "" :
+      '<div class="gh-card">' +
+      '<div class="gh-desc"><b>还差一步：填一次 Client ID</b>（只需一次，之后永久记住）</div>' +
+      '<div class="gh-hint">点下面按钮打开 GitHub 建一个 OAuth App（免费，约 30 秒）：<br>' +
+      '① Application name 随便写，如 hardwordy<br>' +
+      '② Homepage URL 填 http://127.0.0.1<br>' +
+      '③ <b>务必勾上 Enable Device Flow</b>（不勾会报错）<br>' +
+      '④ 点 Register application → 复制页面上的 <b>Client ID</b> → 粘到下面输入框</div>' +
+      '<div class="gh-row"><button type="button" class="gh-btn" data-act="open-oauth-new">① 创建 OAuth App</button></div>' +
+      '</div>';
     return head +
-      '<label class="gh-lbl">OAuth App 的 Client ID</label>' +
-      '<input class="gh-in" id="ghClientId" type="text" placeholder="Ov23li…" value="' + esc(st.clientId) + '">' +
-      '<div class="gh-hint">需要你自己建一个 OAuth App（免费）：GitHub → Settings → Developer settings → OAuth Apps → New OAuth App，' +
-      'Homepage 填 http://127.0.0.1，Callback 随便填（设备码流程不用回调），把 Client ID 贴到上面。' +
-      '<br>没有 Client ID 就先用左边的「账号密码登录」。</div>' +
+      '<div class="gh-desc">点下面按钮 → 应用给出 8 位码 → 浏览器里点一下确认 → 这里自动登录。<b>token 不用你复制</b>。</div>' +
+      cidBlock +
+      '<label class="gh-lbl">Client ID' + (hasCid ? '（已保存，可修改）' : '') + '</label>' +
+      '<input class="gh-in" id="ghClientId" type="text" placeholder="Ov23li…（创建后复制过来）" value="' + esc(st.clientId) + '">' +
       '<div class="gh-row" style="margin-top:12px">' +
-      '<button type="button" class="gh-btn primary" data-act="device-start"' + (st.busy ? " disabled" : "") + '>获取设备码</button>' +
+      '<button type="button" class="gh-btn primary" data-act="device-start"' + (st.busy ? " disabled" : "") + '>🌐 开始浏览器登录</button>' +
       '</div>' +
       (st.device ? '<div class="gh-card"><div class="gh-desc">在浏览器打开下面的地址，输入这串码：</div>' +
         '<div class="gh-code-big">' + esc(st.device.user_code) + '</div>' +
@@ -690,7 +700,7 @@
       st.device = null; st.logged = false; st.user = null;
       st.repo = null; st.repos = []; st.repoQ = ""; st.repoLoading = false;
       st.relRepo = ""; st.relTagMode = ""; st.relTagNew = ""; st.relReleases = [];
-      st.pushRepo = ""; st.job = null; st.tab = "repos"; st.loginTab = "pat";
+      st.pushRepo = ""; st.job = null; st.tab = "repos"; st.loginTab = "device";
       st.errField = ""; st.errMsg = ""; st.pwdShow = false; st.pwdCache = "";
       if (lr.warning) say(lr.warning, "err");
       else say("已退出登录" + (lr.last_user ? "（@" + lr.last_user + "）" : "") +
@@ -706,9 +716,17 @@
       st.busy = false;
       if (!d || !d.ok) { say((d && d.error) || "申请失败", "err"); render(); return; }
       st.device = d; st.clientId = d.client_id || cid;
-      say("拿到设备码，去浏览器授权（" + Math.round((d.expires_in || 900) / 60) + " 分钟内有效）");
+      try { await navigator.clipboard.writeText(d.user_code); } catch (e) {}
+      say("设备码 " + d.user_code + " 已复制，正在打开浏览器…（" + Math.round((d.expires_in || 900) / 60) + " 分钟内有效）", "ok");
       render();
+      try { window.open(d.verification_uri || "https://github.com/login/device", "_blank"); } catch (e) {}
       startDevicePoll();
+      return;
+    }
+
+    if (act === "open-oauth-new") {
+      try { window.open("https://github.com/settings/applications/new", "_blank"); } catch (e) {}
+      say("已打开创建页：记得勾 Enable Device Flow，注册后复制 Client ID", "ok");
       return;
     }
 
