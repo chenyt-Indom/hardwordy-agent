@@ -1,5 +1,10 @@
 {
   "rejected": [],
-  "installed": {},
-  "checked_at": 1795883596
+  "installed": {
+    "memory": {
+      "version": "2.2.2",
+      "at": 1795884499
+    }
+  },
+  "checked_at": 1795884510
 }

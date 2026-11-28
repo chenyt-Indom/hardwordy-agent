@@ -43,6 +43,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 from . import config
 
@@ -86,6 +87,23 @@ def _tools_path(sid: str) -> str:
     return os.path.join(_dir(), "tools_%s.json" % _safe_id(sid))
 
 
+def _migrate_cache(old_sid: str, new_sid: str) -> None:
+    """服务器 id 变更时，把旧的工具缓存文件改名到新 id。
+
+    不这么做的话，修好 id 之后重启会读不到缓存，前端显示「0 个工具」，
+    要等用户再点一次「测试连接」才恢复 —— 看起来像把功能改坏了。
+    """
+    try:
+        if not old_sid or not new_sid or old_sid == new_sid:
+            return
+        src = _tools_path(old_sid)
+        dst = _tools_path(new_sid)
+        if os.path.exists(src) and not os.path.exists(dst):
+            os.replace(src, dst)
+    except Exception:                                # noqa: BLE001
+        logger.warning("迁移工具缓存失败（不影响使用）", exc_info=True)
+
+
 def _read_json(path: str, default):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -107,7 +125,14 @@ def _write_json(path: str, obj) -> None:
 
 
 def _safe_id(s: str) -> str:
-    return re.sub(r"[^0-9a-zA-Z_]", "_", str(s or ""))[:48]
+    raw = str(s or "")
+    out = re.sub(r"[^0-9a-zA-Z_]", "_", raw)[:48]
+    # 坑：中文服务器名（「知识图谱记忆」）会被整体替换成下划线，id 变成 "______"，
+    # 对外工具名就成了 mcp_________add_observations —— 看不出是哪个服务器，
+    # 模型选工具时也容易混。纯下划线时用 crc32 生成稳定短 id（同名永远同 id）。
+    if out and not out.strip("_"):
+        out = "srv%06x" % (zlib.crc32(raw.encode("utf-8")) & 0xFFFFFF)
+    return out
 
 
 # =====================================================================
@@ -121,11 +146,28 @@ def load_servers() -> list:
             continue
         s = dict(s)
         s["id"] = str(s.get("id") or _safe_id(s.get("name") or "server"))
+        # 自愈：老版本给中文名的服务器生成了 "______" 这种全下划线 id，
+        # 工具名就变成 mcp_________xxx。清单插件都带 hub_key（fetch / memory），
+        # 用它当 id 既稳定又可读，顺手把工具缓存迁过去。
+        if not s["id"].strip("_"):
+            _hk = _safe_id(str(s.get("hub_key") or "").strip())
+            if _hk:
+                _migrate_cache(s["id"], _hk)
+                s["id"] = _hk
         s["name"] = str(s.get("name") or s["id"])
         s["transport"] = "http" if str(s.get("transport") or "").lower().startswith("http") else "stdio"
         s["enabled"] = bool(s.get("enabled", True))
         s["auto"] = bool(s.get("auto", True))
         s["timeout"] = int(s.get("timeout") or 30)
+        # 自愈：早期版本把 pypi 插件的 command 写成裸 "python"。Windows 上
+        # shutil.which("python") 会命中 WindowsApps 的商店占位符，进程一起来就退出，
+        # 前端只能看到「读流已关闭」。这里统一换成应用自己的解释器，旧配置也能直接跑。
+        if str(s.get("runtime") or "") == "pypi" and \
+                str(s.get("command") or "").strip().lower() in (
+                    "python", "python3", "py", "python.exe", "python3.exe"):
+            _exe = py_exe()
+            if _exe:
+                s["command"] = _exe
         out.append(s)
     return out
 
@@ -145,7 +187,10 @@ def upsert_server(spec: dict) -> dict:
     """新增或按 id 更新。返回落盘后的条目。"""
     spec = dict(spec or {})
     name = str(spec.get("name") or "").strip()
-    sid = str(spec.get("id") or "").strip() or _safe_id(name)
+    sid = str(spec.get("id") or "").strip()
+    if not sid:
+        # 清单插件带 hub_key，用它当 id 比从中文名转下划线可读得多
+        sid = _safe_id(str(spec.get("hub_key") or "").strip()) or _safe_id(name)
     if not sid:
         raise ValueError("缺少服务器 id / name")
     items = load_servers()

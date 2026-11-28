@@ -17,6 +17,24 @@
       "runtime": "pypi",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
       "id": "____"
+    },
+    {
+      "name": "知识图谱记忆",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "env": {},
+      "timeout": 60,
+      "enabled": true,
+      "auto": true,
+      "hub_key": "memory",
+      "pkg": "@modelcontextprotocol/server-memory",
+      "runtime": "npm",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+      "id": "______"
     }
   ]
 }
