@@ -818,6 +818,27 @@ def _score_sig(s):
         ("ts:%.3f" % float(v)) if isinstance(v, (int, float)) else "")
 
 
+def _part_score(s, k):
+    """取某个分项的分数，兼容两种形态。
+
+    · 完整评分：{"static": {"score": -39.5, "findings": [...]}}
+    · 扁平摘要：{"static": -39.5}（last_score.json 就是这种）
+    取不到一律返回 None —— **绝不当 0**。
+
+    ★ 2026-11-28 实测：judge() 原来直接 `(s.get(k) or {}).get("score")`，
+      拿到扁平摘要（float）时抛 AttributeError: 'float' object has no attribute
+      'get'，被上层 try/except 吞掉 → 那一轮**根本没记账**，账本静默少一轮。
+    """
+    v = (s or {}).get(k)
+    if isinstance(v, dict):
+        return v.get("score")
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
+
+
 def _score_scope(s):
     """这份评分**量到了哪几项**（static / regress / func）。
 
@@ -827,8 +848,7 @@ def _score_scope(s):
     """
     got = []
     for k in ("static", "regress", "func"):
-        v = (s or {}).get(k)
-        if isinstance(v, dict) and v.get("score") is not None:
+        if _part_score(s, k) is not None:
             got.append(k)
     return tuple(got)
 
@@ -854,14 +874,23 @@ def judge(before, after):
                 "should_rollback": False,
                 "note": ("两次评分的口径不同（%s → %s），差额不可比，本轮不计进退"
                          % ("+".join(_sb) or "空", "+".join(_sa) or "空"))}
+    # ★ 2026-11-28 补：能力分（ability）不在上面三项 scope 里，但它是 total 的
+    #   一部分。一侧有 ability、另一侧整块没有 → 相减出来的差额同样是「没量到」。
+    #   实测事故：95.71 → 192.28 那 +96.57，一半来自「能力从 None 变成 105/16」。
+    _ab_b, _ab_a = (before or {}).get("ability"), (after or {}).get("ability")
+    if isinstance(_ab_b, dict) != isinstance(_ab_a, dict):
+        return {"verdict": "incomparable", "delta": None, "pct": None,
+                "before": b, "after": a, "per_part": {},
+                "should_rollback": False,
+                "note": "两次评分一次有能力分明细、一次没有，差额不可比，本轮不计进退"}
     delta = round(float(a) - float(b), 2)
     pct = round(delta / float(b) * 100.0, 2) if b else None
     verdict = "improved" if delta > 0 else ("regressed" if delta < 0 else "flat")
     # 分项进退：让用户看到是哪一块掉了
     per = {}
     for k in ("static", "regress", "func"):
-        vb = ((before or {}).get(k) or {}).get("score")
-        va = ((after or {}).get(k) or {}).get("score")
+        vb = _part_score(before, k)
+        va = _part_score(after, k)
         if vb is None or va is None:
             per[k] = None
         else:
@@ -932,7 +961,9 @@ def _append_log(lines):
 
 def _static_findings(part):
     """从 static 分项里取 findings 明细（兼容老记录，没有就返回空）。"""
-    fl = (part or {}).get("findings")
+    if not isinstance(part, dict):      # ★ 扁平摘要里 static 就是个数字
+        return []
+    fl = part.get("findings")
     if not isinstance(fl, list):
         return []
     return [f for f in fl if isinstance(f, dict)]
@@ -1007,14 +1038,20 @@ def explain_delta(before, after, actions=None):
     suspects = suspects[:8]
 
     # 回归 / 功能两块
-    rg_b = (before or {}).get("regress") or {}
-    rg_a = (after or {}).get("regress") or {}
+    # ★ 2026-11-28：扁平摘要里分项是数字，不能直接 .get()（会抛 AttributeError，
+    #   整轮归因失败 → 账本静默少一条）。
+    rg_b = (before or {}).get("regress")
+    rg_b = rg_b if isinstance(rg_b, dict) else {}
+    rg_a = (after or {}).get("regress")
+    rg_a = rg_a if isinstance(rg_a, dict) else {}
     rg_added = [x for x in (rg_a.get("failed_items") or [])
                 if x not in (rg_b.get("failed_items") or [])]
     rg_fixed = [x for x in (rg_b.get("failed_items") or [])
                 if x not in (rg_a.get("failed_items") or [])]
-    fn_b = (before or {}).get("func") or {}
-    fn_a = (after or {}).get("func") or {}
+    fn_b = (before or {}).get("func")
+    fn_b = fn_b if isinstance(fn_b, dict) else {}
+    fn_a = (after or {}).get("func")
+    fn_a = fn_a if isinstance(fn_a, dict) else {}
     fn_added = [x for x in (fn_a.get("syntax_bad") or [])
                 if x not in (fn_b.get("syntax_bad") or [])]
     fn_fixed = [x for x in (fn_b.get("syntax_bad") or [])
@@ -1024,8 +1061,8 @@ def explain_delta(before, after, actions=None):
 
     per = {}
     for k in ("static", "regress", "func"):
-        vb = ((before or {}).get(k) or {}).get("score")
-        va = ((after or {}).get(k) or {}).get("score")
+        vb = _part_score(before, k)
+        va = _part_score(after, k)
         per[k] = None if (vb is None or va is None) else round(float(va) - float(vb), 2)
 
     # ★ 2026-11-24 修：total = quality(static/regress/func) + ability(无上限)。
@@ -1034,8 +1071,10 @@ def explain_delta(before, after, actions=None):
     #   17:42 +4.00、18:11 +3.00 连续三条都是这个形态（涨的全是 ability 里的
     #   fix_landed / lesson_fixed 计数）。这里把 ability 逐项 diff 补进来，
     #   归因才闭合：涨在哪一项、从几条到几条，一眼能读出来。
-    ab_b = ((before or {}).get("ability") or {})
-    ab_a = ((after or {}).get("ability") or {})
+    ab_b = (before or {}).get("ability")
+    ab_b = ab_b if isinstance(ab_b, dict) else {}
+    ab_a = (after or {}).get("ability")
+    ab_a = ab_a if isinstance(ab_a, dict) else {}
     ab_map = {}
     for _side, _src in (("b", ab_b), ("a", ab_a)):
         for _r in (_src.get("rows") or []):
@@ -1045,9 +1084,26 @@ def explain_delta(before, after, actions=None):
                                            "unit": _r.get("unit")})
                 _cell[_side] = _r
     ab_diff = []
+    ab_unmeasured = []
     for _k, _v in ab_map.items():
-        _rb, _ra = (_v.get("b") or {}), (_v.get("a") or {})
-        _sb, _sa = float(_rb.get("score") or 0.0), float(_ra.get("score") or 0.0)
+        _rb, _ra = _v.get("b"), _v.get("a")
+        # ★ 2026-11-28 修（曲线右端那条垂直陡升的根因）：
+        #   原来写 `float(x.get("score") or 0.0)` —— 某一侧**没量到**（None / 整行缺失）
+        #   被当成「量到 0 分」，于是「None→105」被算成 +105.00 的假涨幅。
+        #   实测：账本因此凭空多记 +96.57（95.71 → 192.28），归因还写成
+        #   「能力·回归用例通过+105.00（None→105）」—— 涨的全是「上次没测」。
+        #   现在：任一侧没量到 → 不进差额，单独记进 ab_unmeasured，summary 里明说。
+        if not isinstance(_rb, dict) or not isinstance(_ra, dict):
+            ab_unmeasured.append({"key": _k, "label": _v.get("label"),
+                                  "missing": ("before" if not isinstance(_rb, dict)
+                                              else "after")})
+            continue
+        _sb_raw, _sa_raw = _rb.get("score"), _ra.get("score")
+        if _sb_raw is None or _sa_raw is None:
+            ab_unmeasured.append({"key": _k, "label": _v.get("label"),
+                                  "missing": ("before" if _sb_raw is None else "after")})
+            continue
+        _sb, _sa = float(_sb_raw), float(_sa_raw)
         _d = round(_sa - _sb, 2)
         if _d:
             ab_diff.append({"key": _k, "label": _v.get("label"), "delta": _d,
@@ -1068,9 +1124,16 @@ def explain_delta(before, after, actions=None):
                        x["count_before"], x["count_after"]))
     # 兜底：ability 合计变了但逐项没差（老记录缺 rows 时）—— 也不能说「没变化」
     if not ab_diff:
-        _ab_d = round(float(ab_a.get("score") or 0.0) - float(ab_b.get("score") or 0.0), 2)
-        if _ab_d:
-            bits.append("能力合计%+.2f" % _ab_d)
+        _ab_sb, _ab_sa = ab_b.get("score"), ab_a.get("score")
+        # ★ 2026-11-28：同上的道理，兜底也不能把 None 当 0。
+        if _ab_sb is not None and _ab_sa is not None:
+            _ab_d = round(float(_ab_sa) - float(_ab_sb), 2)
+            if _ab_d:
+                bits.append("能力合计%+.2f" % _ab_d)
+    if ab_unmeasured:
+        bits.append("能力·%s 本轮未量到（不计差额，不当 0）"
+                    % "、".join(str(x.get("label") or x.get("key"))
+                               for x in ab_unmeasured[:3]))
     if new_codes:
         top = suspects[0] if suspects else None
         if top:
@@ -1436,7 +1499,11 @@ def commit_round(before=None, after=None, actions=None, rollback=None,
         v["note"] = "同一份评分已记过账（%+.2f），本轮不重复累加" % _dup
     if delta is None:
         cum = cum_before
-        verdict = "unknown"
+        # ★ 2026-11-28 修：原来这里无条件写 "unknown"，把 judge 已经判好的
+        #   "incomparable"（两次口径不同、差额不可比）盖掉了。后果：账本上
+        #   只剩一个「未知」，用户看到「本轮 +0.00」却查不到为什么不加 ——
+        #   ledger.jsonl 第 88 行（11-28 08:23）就是这么丢的。
+        verdict = v.get("verdict") or "unknown"
     else:
         cum = round(cum_before + float(delta), 2)
         verdict = v.get("verdict")
@@ -1465,6 +1532,7 @@ def commit_round(before=None, after=None, actions=None, rollback=None,
         "delta": delta, "pct": v.get("pct"), "verdict": verdict,
         "before": v.get("before"), "after": v.get("after"),
         "per_part": v.get("per_part"), "rollback": rollback or None,
+        "judge_note": v.get("note"),
         "note": str(note or "")[:600],
         "explain": {"summary": ex["summary"], "suspects": ex["suspects"],
                     "new_codes": ex["new_codes"][:20],
