@@ -13139,6 +13139,46 @@ def _warm_intent_router():
     threading.Thread(target=_go, daemon=True, name="warm-intent").start()
 
 
+# ---------------------------------------------------------------- 启动自检
+# 用户 2026-11-29 要求：每次启动自动验证「全部依赖是否接通」（MCP + 向量 +
+# 知识库索引 + 本地模型），异步跑不阻塞界面；失败自动重试一次、前端给「一键重连」；
+# 同时报两份召回率（MCP 工具自动调用 / 技能 + 知识库向量召回），结果落盘 + 写日志。
+# ⚠️ 必须写在 module 级：上次误插进 _warm_intent_router 的函数体里，
+#    装饰器要等那个函数被调用才执行，路由和 startup 钩子都没注册上（实测踩过）。
+@app.on_event("startup")
+def _boot_selfcheck():
+    """启动后异步跑一遍全量自检（延迟 2.5 秒，别抢启动的 IO）。"""
+    try:
+        from . import bootcheck as _bc
+        if _bc.start():
+            logger.info("启动自检已排队（后台跑，不阻塞界面）")
+    except Exception as e:                              # noqa: BLE001
+        logger.warning("启动自检没起来：%s", e)
+
+
+@app.get("/api/bootcheck/latest")
+def api_bootcheck_latest():
+    """最近一次启动自检结果（顶栏状态灯 / 启动卡片读它）。"""
+    from . import bootcheck as _bc
+    return _bc.latest()
+
+
+@app.post("/api/bootcheck/run")
+def api_bootcheck_run():
+    """立即重跑一次自检（不等下次启动）。"""
+    from . import bootcheck as _bc
+    started = _bc.run_async(force_recall=True)
+    return {"ok": True, "started": bool(started),
+            "running": bool(_bc.latest().get("running"))}
+
+
+@app.post("/api/bootcheck/reconnect")
+def api_bootcheck_reconnect():
+    """一键重连：丢掉所有 MCP 连接 + 强制重探向量，再跑全量自检（同步返回）。"""
+    from . import bootcheck as _bc
+    return _bc.reconnect()
+
+
 @app.on_event("startup")
 def _loop_post_verify():
     """闭环最后一环：改完自动重启之后，再量一次分确认「重启后仍然正常」。

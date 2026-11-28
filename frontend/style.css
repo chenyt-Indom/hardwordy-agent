@@ -8054,6 +8054,44 @@ html[data-theme="light"] .iter-site:hover {
 }
 .narr-item-del:hover { opacity: 1; }
 
+/* ---------------------------------------------------------------- 启动自检
+   用户 2026-11-29 要求：顶栏一个状态灯（悬停看明细）+ 每次启动在消息区推一张卡片。
+   ⚠️ 只加小控件，不碰任何布局骨架（宽高 / flex / position 一律不动）；
+      颜色全部走已有变量，深色/浅色主题都能跟着变。 */
+.boot-pill { display: inline-flex; align-items: center; gap: 6px; }
+.boot-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted); flex: 0 0 auto;
+}
+.boot-dot.ok { background: var(--green); }
+.boot-dot.warn { background: #e3b341; }
+.boot-dot.bad { background: var(--danger); }
+.boot-dot.idle { animation: bootPulse 1.2s ease-in-out infinite; }
+@keyframes bootPulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+
+.bc-card { font-size: 13px; line-height: 1.6; max-width: 560px; }
+.bc-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.bc-card.ok .bc-head b { color: var(--green); }
+.bc-card.warn .bc-head b { color: #e3b341; }
+.bc-card.bad .bc-head b { color: var(--danger); }
+.bc-sub { color: var(--muted); font-size: 12px; }
+.bc-row { display: flex; gap: 6px; align-items: baseline; }
+.bc-k { flex: 0 0 14px; width: 14px; }
+.bc-name { flex: 0 0 auto; font-weight: 600; }
+.bc-v { color: var(--text); opacity: .82; word-break: break-all; }
+.bc-recall {
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px dashed var(--line-soft); color: var(--text); opacity: .9;
+}
+.bc-acts { margin-top: 8px; display: flex; gap: 8px; }
+.bc-btn {
+  border: 1px solid var(--border); background: var(--panel2); color: var(--text);
+  border-radius: 6px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+}
+.bc-btn:hover { border-color: var(--accent); }
+.bc-btn.primary { border-color: var(--accent); color: var(--accent); }
+.bc-btn:disabled { opacity: .55; cursor: default; }
+
 /* 表格 / 代码块：同上，避免长内容把整条消息拉宽 */
 .bubble .md-table-wrap { max-width: 100%; overflow-x: auto; }
 .bubble table { max-width: 100%; }

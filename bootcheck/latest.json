@@ -1,0 +1,69 @@
+{
+  "ok": true,
+  "at": "2026-11-29 01:51:28",
+  "boot_id": "20261129015128-67984",
+  "elapsed_ms": 250,
+  "status": "green",
+  "summary": "4/4 项通过",
+  "checks": [
+    {
+      "id": "mcp",
+      "name": "MCP 插件",
+      "ok": true,
+      "level": "ok",
+      "detail": "网页抓取（1 个工具）、知识图谱记忆（9 个工具）",
+      "ms": 38,
+      "servers": 2,
+      "failed": 0
+    },
+    {
+      "id": "vector",
+      "name": "向量检索后端",
+      "ok": true,
+      "level": "ok",
+      "detail": "onnx / bge-small-zh-v1.5 / 512 维",
+      "ms": 2
+    },
+    {
+      "id": "kb",
+      "name": "知识库索引",
+      "ok": true,
+      "level": "ok",
+      "detail": "1 篇 / 6 块，试检索返回 0 条",
+      "ms": 2
+    },
+    {
+      "id": "llm",
+      "name": "对话模型",
+      "ok": true,
+      "level": "ok",
+      "detail": "qwen3-vl:8b · 本地 · 就绪",
+      "ms": 204
+    }
+  ],
+  "recall": {
+    "ts": 1795888284.4624932,
+    "at": "2026-11-29 01:51:24",
+    "cached": true,
+    "mcp": {
+      "n": 10,
+      "hit": 10,
+      "rate": 1.0,
+      "miss": []
+    },
+    "skill": {
+      "n": 12,
+      "hit": 12,
+      "rate": 1.0,
+      "miss": []
+    },
+    "kb": {
+      "n": 1,
+      "hit": 1,
+      "rate": 1.0,
+      "miss": [],
+      "proxy": true
+    },
+    "skill_kb": 1.0
+  }
+}
