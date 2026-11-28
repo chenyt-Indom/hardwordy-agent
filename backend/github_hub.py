@@ -42,6 +42,9 @@ API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 UA = "local-multimodal-agent"
 _SEC_FILE = "secrets.json"
+# 打开就是「已勾好权限」的建 token 页面：用户只需点 Generate → 复制
+TOKEN_NEW_URL = ("https://github.com/settings/tokens/new"
+                 "?scopes=repo,read:user,user:email&description=hardwordy-github")
 
 # 任务表（和 mcp_hub 一样：后台跑、前端轮询百分比）
 _JOBS: dict = {}
@@ -281,21 +284,20 @@ def login(account: str, password: str) -> dict:
     """
     acc = str(account or "").strip()
     pwd = str(password or "").strip()
-    if not acc:
-        return {"ok": False, "field": "account",
-                "error": "请输入 GitHub 用户名或邮箱"}
+    # 账号栏是「选填」：不填就按 token 的主人自动识别，避免用户被这一栏卡住
     if not pwd:
-        return {"ok": False, "field": "password",
-                "error": "请输入密码（GitHub 已停用账号密码登录，这一栏要填 Personal Access Token）"}
+        return {"ok": False, "field": "password", "need_token": True,
+                "help_url": TOKEN_NEW_URL,
+                "error": "请填密码 / Personal Access Token"}
     # 明显的「真密码」形态：既不是 ghp_/github_pat_ 前缀，也不是 20 位以上的 token 串
     looks_token = bool(re.match(r"^(gh[pousr]_|github_pat_)", pwd)) or \
         bool(len(pwd) >= 20 and re.match(r"^[A-Za-z0-9_\-]+$", pwd))
     if not looks_token:
-        return {"ok": False, "field": "password",
-                "error": "这看起来像账号密码，但 GitHub 在 2021 年就关闭了密码登录接口，"
-                         "任何密码都会被拒。请在密码栏粘贴 Personal Access Token"
-                         "（ghp_… 或 github_pat_…）：GitHub → Settings → Developer settings → "
-                         "Personal access tokens。"}
+        return {"ok": False, "field": "password", "need_token": True, "looks_password": True,
+                "help_url": TOKEN_NEW_URL,
+                "error": "这是账号密码，GitHub 已于 2021 年停用密码登录（任何密码都登不进去）。"
+                         "改填 Personal Access Token：点下面的按钮，权限已勾好，"
+                         "点 Generate → 复制 ghp_ 开头那串 → 粘回来即可。"}
     ok, data = _api("GET", "/user", token=pwd, timeout=20)
     if not ok:
         return {"ok": False, "field": "password",
@@ -310,12 +312,14 @@ def login(account: str, password: str) -> dict:
                 matched = any(str((m or {}).get("email") or "").lower() == acc.lower()
                               for m in mails)
             if ok2 and not matched:
-                return {"ok": False, "field": "account",
+                return {"ok": False, "field": "account", "owner": login_name,
+                        "can_use_owner": True,
                         "error": "账号对不上：这个 token 属于 @%s，不是你填的 %s。"
                                  % (login_name, acc)}
             # 邮箱读不到（token 没 user:email 权限）就不拦，避免误伤
         else:
-            return {"ok": False, "field": "account",
+            return {"ok": False, "field": "account", "owner": login_name,
+                    "can_use_owner": True,
                     "error": "账号对不上：这个 token 属于 @%s，不是 %s。"
                              "改账号，或换一个属于该账号的 token。" % (login_name, acc)}
     _set_token(pwd, data)

@@ -85,25 +85,30 @@ def reset():
 
 G._api = fake_api
 
-print("[1] 输入校验：明显不对的输入不发网络请求")
+print("[1] 输入校验：账号可选，明显不对的密码不发网络请求")
 reset()
 r = G.login("", GOOD)
-ok(r.get("ok") is False and r.get("field") == "account", "空账号 → field=account")
-ok("用户名" in str(r.get("error")) or "账号" in str(r.get("error")),
-   "空账号的提示指向账号栏")
+ok(r.get("ok") is True, "空账号也能登录（账号栏选填，按 token 主人自动识别）")
+ok((r.get("user") or {}).get("login") == "OctoCat", "空账号时返回 token 真实主人")
+reset()
 r = G.login("   ", GOOD)
-ok(r.get("ok") is False and r.get("field") == "account", "纯空格账号 → 也算空")
+ok(r.get("ok") is True, "纯空格账号 → 同样按选填处理")
+reset()
 r = G.login("octocat", "")
 ok(r.get("ok") is False and r.get("field") == "password", "空密码 → field=password")
+ok(bool(r.get("help_url")), "缺密码时给出「一键生成 token」的链接")
 r = G.login("octocat", "   ")
 ok(r.get("ok") is False and r.get("field") == "password", "纯空格密码 → 也算空")
 r = G.login("octocat", "MyPassw0rd!")
 ok(r.get("ok") is False and r.get("field") == "password", "真人密码形态 → 拒绝")
 ok("2021" in str(r.get("error")) or "token" in str(r.get("error")).lower(),
    "并且说清 GitHub 已停用密码登录、要填 token")
+ok(bool(r.get("help_url")), "真密码被拒时也给出可直接点的生成 token 链接")
+ok(r.get("looks_password") is True, "标记了「这是账号密码」方便前端高亮说明")
 r = G.login("octocat", "abc")
 ok(r.get("ok") is False and r.get("field") == "password", "太短的串 → 拒绝")
-ok(len(calls) == 0, "以上全部在本地拒绝，一次网络请求都没发（实际 %d 次）" % len(calls))
+ok(len(calls) == 0, "空密码/真密码/太短串：全部本地拒绝，一次网络请求都没发（实际 %d 次）" % len(calls))
+reset()
 
 print("[2] token 校验 + 账号核对")
 reset()
@@ -123,6 +128,8 @@ reset()
 r = G.login("someoneelse", GOOD)
 ok(r.get("ok") is False and r.get("field") == "account", "账号对不上 → field=account")
 ok("OctoCat" in str(r.get("error")), "提示里说清 token 实际属于谁")
+ok(r.get("owner") == "OctoCat" and r.get("can_use_owner") is True,
+   "带回 token 真实主人，前端能一键改用 @OctoCat 登录")
 ok(not os.path.exists(_sec_file), "账号对不上时**绝不落盘**（关键：防止登错号）")
 
 reset()
@@ -222,6 +229,17 @@ ok('lr.warning' in gh, "登出时会把「清不掉」的警告显示出来")
 ok("lr.still_env" in gh and "refreshStatus()" in gh,
    "env token 清不掉时保持真实登录状态，不假装登出成功")
 ok("gh-login" in gh and ".gh-in.bad" in gh, "登录表单样式与红框都在")
+# 2026-11-29 用户反馈「无法登录」后的新增：把 token 这条路做成能一次走通的
+ok('data-act="open-token-page"' in gh, "有「生成 token（权限已勾好）」按钮")
+ok("GitHub 账号（选填）" in gh, "账号栏标明是选填")
+ok("请先填 GitHub 账号" not in gh, "前端不再因为账号为空就拦住登录")
+ok("settings/tokens/new" in gh and "scopes=repo" in gh,
+   "生成 token 的链接预填了 repo 等权限")
+ok('addEventListener("paste"' in gh, "粘贴 token 后会自动提交")
+ok("help_url" in gh, "前端会接住后端给的一键生成链接")
+ok('data-act="use-owner"' in gh, "账号对不上时可一键改用 token 真实主人登录")
+ok("TOKEN_NEW_URL" in open(os.path.join(ROOT, "backend", "github_hub.py"),
+                          encoding="utf-8").read(), "后端有统一的建 token 链接常量")
 
 print("[8] 真实网络：无效 token 必须被 GitHub 拒绝（能联网才跑）")
 reset()

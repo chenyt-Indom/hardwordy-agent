@@ -47,6 +47,7 @@
     ready: false, logged: false, user: null, enc: "", clientId: "",
     tab: "repos", loginTab: "pat",
     account: "", pwdShow: false, errField: "", errMsg: "", lastUser: "", pwdCache: "",
+    helpUrl: "", owner: "",
     repos: [], repoScope: "mine", repoQ: "", repoLoading: false,
     repo: null,            // {full, items, path, releases}
     relRepo: "", relTagMode: "", relTagNew: "", relTitle: "", relBody: "",
@@ -324,6 +325,21 @@
     var n = document.getElementById("ghStatus");
     n.className = "gh-status " + (st.msgKind || "");
     n.textContent = st.msg || "登录信息只存在本机（加密），不会上传到任何第三方。";
+
+    // 粘完 token 自动提交：省掉「再点一次登录」
+    var pin = document.getElementById("ghPassword");
+    if (pin && !pin.getAttribute("data-paste")) {
+      pin.setAttribute("data-paste", "1");
+      pin.addEventListener("paste", function () {
+        setTimeout(function () {
+          var v = (document.getElementById("ghPassword") || {}).value || "";
+          if (v.trim().length >= 20 && !st.busy) {
+            var b = document.querySelector('[data-act="login-submit"]');
+            if (b && b.click) b.click();
+          }
+        }, 150);
+      });
+    }
   }
 
   function viewLogin() {
@@ -335,31 +351,33 @@
     if (t === "pat") {
       return head +
         '<div class="gh-login">' +
-        '<label class="gh-lbl">GitHub 账号</label>' +
+        '<label class="gh-lbl">GitHub 账号（选填）</label>' +
         '<input class="gh-in' + (st.errField === "account" ? " bad" : "") + '" id="ghAccount" type="text"' +
-        ' placeholder="用户名或邮箱，例如 octocat" autocomplete="username" spellcheck="false" value="' + esc(st.account) + '">' +
-        '<label class="gh-lbl">密码</label>' +
+        ' placeholder="用户名或邮箱；留空则按 token 自动识别" autocomplete="username" spellcheck="false" value="' + esc(st.account) + '">' +
+        '<label class="gh-lbl">密码 / Personal Access Token</label>' +
         '<div class="gh-pwd">' +
         '<input class="gh-in' + (st.errField === "password" ? " bad" : "") + '" id="ghPassword" type="' +
-        (st.pwdShow ? "text" : "password") + '" placeholder="粘贴 Personal Access Token（ghp_… / github_pat_…）"' +
+        (st.pwdShow ? "text" : "password") + '" placeholder="粘贴 ghp_… / github_pat_…（粘贴后自动登录）"' +
         ' autocomplete="current-password" spellcheck="false" value="' + esc(st.pwdCache) + '">' +
         '<button type="button" class="gh-eye" data-act="pwd-eye" title="显示 / 隐藏密码">' +
         (st.pwdShow ? "🙈" : "👁") + '</button>' +
         '</div>' +
         '<div class="gh-err" id="ghLoginErr">' + esc(st.errMsg) + '</div>' +
+        (st.owner && st.errField === "account"
+          ? '<div class="gh-row"><button type="button" class="gh-btn" data-act="use-owner">' +
+            '改用 @' + esc(st.owner) + ' 登录</button></div>' : '') +
         '<div class="gh-row">' +
         '<button type="button" class="gh-btn primary" data-act="login-submit"' + (st.busy ? " disabled" : "") + '>' +
         (st.busy ? "登录中…" : "登录 GitHub") + '</button>' +
+        '<button type="button" class="gh-btn" data-act="open-token-page">🔗 生成 token（权限已勾好）</button>' +
         (st.lastUser ? '<button type="button" class="gh-btn" data-act="fill-last">填入上次账号 @' +
           esc(st.lastUser) + '</button>' : '') +
         '</div>' +
-        '<div class="gh-note">⚠️ <b>GitHub 从 2021 年起就关闭了「账号 + 密码」登录接口</b>，任何真密码都会被拒。' +
-        '密码栏请填 <b>Personal Access Token</b>（相当于 GitHub 的专用密码）：' +
-        '<a href="https://github.com/settings/tokens" target="_blank">github.com/settings/tokens</a> → Generate new token。' +
-        '经典 token 勾 <b>repo</b>；细粒度 token 勾 <b>Contents</b> + <b>Releases</b> 读写。' +
-        '<br>账号栏填了会核对：token 属于别的账号会直接报错，防止登错号。' +
+        '<div class="gh-note">⚠️ <b>GitHub 从 2021 年起关闭了「账号 + 密码」登录</b>（VS Code、GitHub Desktop 同样是走 token / 浏览器授权，没有密码这条路）。' +
+        '点上面 <b>生成 token</b> → 页面里权限已勾好 → 滚到底点 <b>Generate token</b> → 复制 <b>ghp_</b> 开头那串 → 粘到密码栏，会自动登录。' +
+        '<br>账号栏可留空，登录后自动显示是谁；填了会核对，防登错号。' +
         '<br>token 用 ' + (st.enc === "dpapi" ? "<b>Windows DPAPI 加密</b>（绑当前用户）" : "<b>本机混淆存储</b>") +
-        ' 存在 data/secrets.json，接口不回显、日志打码；右上角「登出」一键删除。</div>' +
+        ' 存在 data/secrets.json，接口不回显；右上角「登出」一键删除。</div>' +
         '</div>';
     }
     return head +
@@ -600,18 +618,36 @@
       return;
     }
 
+    if (act === "use-owner") {
+      if (!st.owner) return;
+      st.account = st.owner; st.errField = ""; st.errMsg = "";
+      render();
+      var b2 = document.querySelector('[data-act="login-submit"]');
+      if (b2 && b2.click) b2.click();
+      return;
+    }
+
+    if (act === "open-token-page") {
+      var tkUrl = st.helpUrl ||
+        "https://github.com/settings/tokens/new?scopes=repo,read:user,user:email&description=hardwordy-github";
+      var w = null;
+      try { w = window.open(tkUrl, "_blank"); } catch (e) { w = null; }
+      if (!w) {
+        say("浏览器拦了新窗口，请手动打开这个地址：" + tkUrl, "err");
+        return;
+      }
+      say("已在新标签打开 GitHub：权限已勾好，点底部 Generate token，复制后粘回密码栏");
+      return;
+    }
+
     if (act === "login-submit") {
       var accInp = document.getElementById("ghAccount");
       var pwdInp = document.getElementById("ghPassword");
       var accV = (accInp ? accInp.value : (st.account || "")).trim();
       var pwdV = pwdInp ? pwdInp.value.trim() : "";
       st.account = accV;
-      if (!accV) {
-        st.errField = "account"; st.errMsg = "请先填 GitHub 账号（用户名或邮箱）";
-        render(); focusEl("ghAccount"); return;
-      }
       if (!pwdV) {
-        st.errField = "password"; st.errMsg = "请填密码（这一栏要填 Personal Access Token）";
+        st.errField = "password"; st.errMsg = "请填密码 / Personal Access Token";
         render(); focusEl("ghPassword"); return;
       }
       st.busy = true; st.errField = ""; st.errMsg = ""; st.pwdCache = pwdV;
@@ -621,6 +657,8 @@
       if (!lr2 || !lr2.ok) {
         st.errField = (lr2 && lr2.field) || "";
         st.errMsg = (lr2 && lr2.error) || "登录失败";
+        if (lr2 && lr2.help_url) st.helpUrl = lr2.help_url;
+        st.owner = (lr2 && lr2.owner) || "";
         say(st.errMsg, "err");
         render();
         focusEl(st.errField === "account" ? "ghAccount" : "ghPassword");
