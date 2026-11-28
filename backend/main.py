@@ -11313,10 +11313,15 @@ def mcp_update(body: dict):
 
 
 @app.get("/api/mcp/job")
-def mcp_job(sid: str = ""):
-    """查任务进度：percent / stage / done / result。"""
+def mcp_job(sid: str = "", job: str = ""):
+    """查任务进度：percent / stage / done / result。
+
+    ⚠️ 同时接受 sid 与 job 两个参数名：前端 mcp.js 用 sid、github.js 曾用 job。
+       只认 sid 时，github.js 传 job 会让这里拿到空串 → 一律返回
+       「没有这个任务（可能已过期）」，用户在 GitHub 面板点「接入」永远失败。
+    """
     from . import mcp_hub as _mh
-    return _mh.job_status(sid)
+    return _mh.job_status(sid or job)
 
 
 @app.get("/api/mcp/recommend")

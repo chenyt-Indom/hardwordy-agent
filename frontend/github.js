@@ -902,7 +902,9 @@
 
   async function pollMcpJob(jid, onTick) {
     for (var i = 0; i < 900; i++) {
-      var r = await get("/api/mcp/job?job=" + encodeURIComponent(jid));
+      // ⚠️ 参数名必须是 sid：后端 /api/mcp/job 读的是 sid（github.js 之前写 job，
+      //    后端收到空串 → 永远「没有这个任务（可能已过期）」，接入 100% 失败）
+      var r = await get("/api/mcp/job?sid=" + encodeURIComponent(jid));
       if (!r || !r.ok) throw new Error((r && r.error) || "读任务失败");
       var j = r.job || {};
       if (onTick) onTick(j);

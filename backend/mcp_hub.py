@@ -666,6 +666,26 @@ def _resolve_item(item_key: str):
             return {"key": key, "name": pkg, "runtime": "npm", "pkg": pkg,
                     "desc": "", "args": ["-y", pkg], "need": [], "env": {},
                     "homepage": "https://www.npmjs.com/package/" + pkg}
+    # GitHub 实时搜索结果（key = gh:owner/repo）—— 之前不认，点「接入」直接报
+    # 「清单里没有这个插件」，等于 GitHub 面板搜到的东西一个都装不上。
+    # 这类条目本身只有仓库、没有启动命令，所以先按**仓库名**去 npm 找同名包：
+    # 很多 MCP 插件仓库就是 npm 包，找到就能直接按 npm 装；找不到就明确告诉
+    # 用户去 README 取配置（走「尝试导入」），而不是含糊地说清单里没有。
+    if key.startswith("gh:"):
+        full = key[3:].strip()
+        if re.match(r"^[\w.-]+/[\w.-]+$", full):
+            repo = full.split("/")[-1]
+            try:
+                for x in _npm_search(repo, terms={repo}):
+                    p = str(x.get("pkg") or "").lower()
+                    if p == repo.lower() or p.endswith("/" + repo.lower()):
+                        return x
+            except Exception:                       # noqa: BLE001
+                logger.warning("按仓库名找同名 npm 包失败（不影响后面的提示）",
+                               exc_info=True)
+            return {"key": key, "name": repo, "runtime": "git", "pkg": "",
+                    "desc": "", "args": [], "need": [], "env": {},
+                    "homepage": "https://github.com/" + full}
     return None
 
 
@@ -714,6 +734,12 @@ def install(item_key: str, params: dict = None, job_id: str = "",
             return {"ok": False,
                     "error": "依赖安装失败：%s" % (tail or "pip 退出码非 0")}
     else:
+        if str(item.get("runtime") or "") == "git":
+            return {"ok": False,
+                    "error": "这是 GitHub 仓库，不是现成的包 —— 本机拿不到它的启动命令，"
+                             "没法一键装。两种办法：① 打开仓库看 README 里的 mcpServers "
+                             "配置，回到「插件 → 尝试导入」贴仓库链接自动提取；"
+                             "② 在 npm 市场里搜它的包名（很多插件同时发了 npm 包）。"}
         return {"ok": False, "error": "这种类型暂不支持一键安装"}
 
     _step(job_id, 18, "写入插件配置…")
