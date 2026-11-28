@@ -646,11 +646,34 @@ def _fill_args(item: dict, params: dict) -> list:
     return out
 
 
+def _resolve_item(item_key: str):
+    """把 item_key 解析成可安装的条目。
+
+    支持两种：
+      · 内置清单 key（filesystem / sqlite …）
+      · `npm:包名`（市场里实时搜到的 npm 结果，用户直接点接入）
+    ⚠️ 不解析成条目就会报「清单里没有这个插件」—— 市场里 npm 结果的
+       key 就是 `npm:xxx`，不做这一步等于那些卡片点了没用（实测踩到）。
+    """
+    key = str(item_key or "").strip()
+    item = _BY_KEY.get(key)
+    if item:
+        return item
+    if key.startswith("npm:"):
+        pkg = key[4:].strip()
+        # 允许 @scope/name，别把非法包名拼进命令
+        if pkg and re.match(r"^(@[a-z0-9._-]+/)?[a-z0-9._-]+$", pkg, re.I):
+            return {"key": key, "name": pkg, "runtime": "npm", "pkg": pkg,
+                    "desc": "", "args": ["-y", pkg], "need": [], "env": {},
+                    "homepage": "https://www.npmjs.com/package/" + pkg}
+    return None
+
+
 def install(item_key: str, params: dict = None, job_id: str = "",
             fetch=None) -> dict:
     """按清单条目装一个插件：写配置 → 起进程 → 拉工具 → 建索引。"""
     from . import mcp as _mcp
-    item = _BY_KEY.get(str(item_key or ""))
+    item = _resolve_item(item_key)
     if not item:
         return {"ok": False, "error": "清单里没有这个插件：%s" % item_key}
     params = params or {}
@@ -764,71 +787,469 @@ def update_async(sid: str) -> dict:
 # =====================================================================
 #  市场：内置清单 + GitHub 实时搜索
 # =====================================================================
-def _github_search(query: str, fetch=None, limit: int = 12) -> list:
-    """GitHub 搜索仓库。没网/超限就返回空，不报错（市场里标注"未联网"）。"""
-    fetch = fetch or _http_json
-    q = urllib.parse.quote("%s mcp server in:name,description,readme" % (query or "mcp"))
-    url = ("https://api.github.com/search/repositories?q=%s"
-           "&sort=stars&order=desc&per_page=%d" % (q, max(1, min(limit, 20))))
-    try:
-        d = fetch(url)
-    except Exception as e:                          # noqa: BLE001
-        logger.info("GitHub 搜索失败（忽略）：%s", e)
-        return []
+# =====================================================================
+#  查询扩展：中文 ↔ 英文、口语 ↔ 术语
+# =====================================================================
+# 为什么需要（2026-11-29 实测）：旧实现把整个查询当**一个子串**去匹配，
+# 于是「数据库 查询」「database」「browser」「抓取网页」「分析数据」全部 0 条 ——
+# 20 个常见查询里 6 个直接空白，用户看到的就是"干脆没有"。
+# 词表只负责**召回**（宁多勿漏），排序交给 _score_item 打分。
+_SYN = {
+    "数据库": ["database", "db", "sql", "sqlite", "postgres", "mysql", "redis"],
+    "数据": ["data", "database", "sql", "dataset"],
+    "查询": ["query", "sql", "search", "select"],
+    "分析": ["analysis", "analytics", "query", "stats"],
+    "统计": ["stats", "analysis", "metrics"],
+    "搜索": ["search", "query", "brave", "web"],
+    "检索": ["search", "retrieval", "query"],
+    "网页": ["web", "http", "url", "fetch", "browser"],
+    "抓取": ["fetch", "scrape", "crawl", "http", "url"],
+    "爬虫": ["crawl", "scrape", "fetch", "browser"],
+    "浏览器": ["browser", "puppeteer", "playwright", "chrome"],
+    "自动化": ["automation", "puppeteer", "playwright"],
+    "文件": ["file", "filesystem", "fs", "directory", "folder"],
+    "目录": ["directory", "folder", "filesystem"],
+    "读写": ["read", "write", "file"],
+    "记忆": ["memory", "knowledge", "graph"],
+    "知识图谱": ["memory", "knowledge", "graph"],
+    "地图": ["map", "maps", "geo", "location", "route"],
+    "路线": ["route", "directions", "map"],
+    "导航": ["navigation", "map", "route"],
+    "位置": ["location", "geo", "map"],
+    "时间": ["time", "date", "timezone", "clock"],
+    "时区": ["timezone", "time"],
+    "日期": ["date", "time", "calendar"],
+    "消息": ["message", "chat", "slack", "im"],
+    "聊天": ["chat", "slack", "message"],
+    "团队": ["team", "slack", "collaboration"],
+    "代码": ["code", "git", "github", "repository"],
+    "仓库": ["repo", "repository", "git", "github"],
+    "提交": ["commit", "git", "diff"],
+    "版本": ["version", "git", "diff"],
+    "思考": ["thinking", "reasoning", "plan"],
+    "推理": ["reasoning", "thinking"],
+    "规划": ["plan", "planning", "thinking"],
+    "测试": ["test", "testing", "debug"],
+    "调试": ["debug", "test", "inspect"],
+    "缓存": ["cache", "redis"],
+    "键值": ["key-value", "redis", "kv"],
+    "邮件": ["email", "mail", "smtp"],
+    "日历": ["calendar", "schedule", "event"],
+    "日程": ["calendar", "schedule"],
+    "笔记": ["note", "notion", "obsidian", "memo"],
+    "文档": ["doc", "document", "markdown", "notion"],
+    "表格": ["excel", "sheet", "spreadsheet", "csv"],
+    "图片": ["image", "vision", "picture", "screenshot"],
+    "截图": ["screenshot", "image", "browser"],
+    "音频": ["audio", "tts", "speech", "voice"],
+    "视频": ["video", "youtube"],
+    "翻译": ["translate", "translation"],
+    "天气": ["weather", "forecast"],
+    "金融": ["finance", "stock", "market"],
+    "股票": ["stock", "finance", "ticker"],
+    "运维": ["devops", "ops", "infra", "kubernetes"],
+    "容器": ["docker", "kubernetes", "container"],
+    "日志": ["log", "logging", "observability"],
+    "监控": ["monitor", "observability", "metrics"],
+    "安全": ["security", "scan", "vulnerability"],
+    "云": ["cloud", "aws", "azure", "gcp"],
+    "通知": ["notification", "alert", "webhook"],
+}
+# 英文 → 中文反向也补上（用户用英文搜中文条目时同样能命中）
+_SYN_REV = {}
+for _zh, _ens in list(_SYN.items()):
+    for _en in _ens:
+        _SYN_REV.setdefault(_en, []).append(_zh)
+
+_SPLIT = re.compile(r"[\s,，。、;；/|+·]+")
+_VEC_CACHE = {"vecs": None}
+
+
+def _terms(q: str):
+    """把查询拆成词并做同义扩展。返回 (原始词, 全部词集合)。
+
+    ⚠️ 中文没有空格，「帮我查数据库」这种整串必须能被拆出「数据库」，
+       所以除了按分隔符切，还要在长串里找已知词。
+    """
+    q = str(q or "").strip().lower()
+    if not q:
+        return [], set()
+    raw = [t for t in _SPLIT.split(q) if t]
+    terms = set(raw)
+    for t in raw:
+        if t in _SYN:
+            terms.update(_SYN[t])
+        if t in _SYN_REV:
+            terms.update(_SYN_REV[t])
+        for zh, ens in _SYN.items():            # 长中文串里含已知词
+            if len(zh) >= 2 and zh != t and zh in t:
+                terms.add(zh)
+                terms.update(ens)
+        for en, zhs in _SYN_REV.items():        # 长英文串里含已知词
+            if len(en) >= 3 and en != t and en in t:
+                terms.add(en)
+                terms.update(zhs)
+    # 复数 / 词形：⚠️ 不能无脑去 s —— redis→redi、analysis→analysi、
+    # postgres→postgr 都会变成别的词的子串，导致重复加分（实测虚高）。
+    for t in list(terms):
+        if len(t) > 5 and t.endswith("es") and not t.endswith(("sses", "uses")):
+            terms.add(t[:-2])
+        elif len(t) > 4 and t.endswith("s") and not t.endswith(("ss", "us", "is", "es")):
+            terms.add(t[:-1])
+    terms.discard("")
+    return raw, terms
+
+
+def _en_terms(terms, limit: int = 3) -> list:
+    """挑出能拿去 npm / GitHub 检索的英文词（长词优先）。"""
     out = []
-    for r in ((d or {}).get("items") or []):
-        name = str(r.get("full_name") or "")
-        if not name:
+    for t in sorted(terms, key=lambda x: (-len(x), x)):
+        if len(t) < 3 or not t.isascii():
             continue
-        out.append({
-            "key": "gh:" + name,
-            "name": str(r.get("name") or name),
-            "runtime": "git",
-            "pkg": "",
-            "desc": str(r.get("description") or "")[:220],
-            "tags": ["github", "第三方"],
-            "stars": int(r.get("stargazers_count") or 0),
-            "homepage": str(r.get("html_url") or ""),
-            "args": [], "need": [],
-            "source": "github",
-        })
+        if not re.match(r"^[a-z0-9][a-z0-9._-]*$", t):
+            continue
+        if t not in out:
+            out.append(t)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _score_item(c: dict, raw: list, terms: set):
+    """命中打分：字段权重不同（名字 > 标签 > 描述 > 包名）。返回 (分数, 命中词)。"""
+    name = str(c.get("name") or "").lower()
+    desc = str(c.get("desc") or "").lower()
+    tags = " ".join(str(t) for t in (c.get("tags") or [])).lower()
+    pkg = str(c.get("pkg") or "").lower()
+    score = 0.0
+    hits = []
+    for t in terms:
+        w = 1.0 if len(t) >= 4 else 0.75 if len(t) == 3 else 0.55
+        if t in name:
+            score += 3.0 * w
+        elif t in tags:
+            score += 2.0 * w
+        elif t in desc:
+            score += 1.2 * w
+        elif t in pkg:
+            score += 1.0 * w
+        else:
+            continue
+        hits.append(t)
+    for t in raw:                               # 整串命中的额外加权
+        if t and t in (name + " " + tags + " " + desc):
+            score += 2.0
+            if t not in hits:
+                hits.append(t)
+    return score, hits
+
+
+def _catalog_vecs():
+    """内置清单的向量（只算一次，之后走缓存）。不可用返回 None。"""
+    if _VEC_CACHE["vecs"] is not None:
+        return _VEC_CACHE["vecs"]
+    try:
+        from . import embed as _emb
+        if not _emb.available():
+            return None
+        texts = [c["name"] + "。" + c["desc"] + "。" + "、".join(c.get("tags") or [])
+                 for c in CATALOG]
+        v = _emb.embed_texts(texts)
+        if v is None:
+            return None
+        _VEC_CACHE["vecs"] = v
+        return v
+    except Exception:                               # noqa: BLE001
+        logger.debug("市场向量不可用", exc_info=True)
+        return None
+
+
+def _vec_scores(q: str) -> dict:
+    """查询与每条内置清单的余弦相似度。向量不可用返回 {}。"""
+    vecs = _catalog_vecs()
+    if vecs is None:
+        return {}
+    try:
+        import numpy as _np
+        from . import embed as _emb
+        qv = _emb.embed_texts([q[:600]], is_query=True)
+        if qv is None or not len(qv):
+            return {}
+        a = _np.asarray(vecs, dtype="float32")
+        b = _np.asarray(qv[0], dtype="float32").reshape(-1)
+        na = _np.linalg.norm(a, axis=1) + 1e-9
+        nb = float(_np.linalg.norm(b)) + 1e-9
+        sims = (a @ b) / (na * nb)
+        return {CATALOG[i]["key"]: float(sims[i]) for i in range(len(CATALOG))}
+    except Exception:                               # noqa: BLE001
+        logger.debug("市场向量打分失败", exc_info=True)
+        return {}
+
+
+def _relevant(blob: str, terms) -> bool:
+    """结果是否真的和查询相关（至少命中一个英文查询词）。
+
+    ⚠️ 实测：只按"含 mcp"过滤时，搜「天气」会返回 @storybook/addon-mcp、
+       mcp-handler 这类只是名字带 mcp 的包。必须再做一层相关性过滤。
+    没有可用英文词（纯中文且词表没覆盖）时放行，避免把结果全过滤掉。
+    """
+    for t in (terms or ()):
+        if not t:
+            continue
+        if t.isascii():
+            if len(t) >= 3 and t in blob:
+                return True
+        elif len(t) >= 2 and t in blob:
+            # ⚠️ 中文词也要算：中文作者的仓库常写「数据库 MCP 服务器」，
+            #    只看英文词会把这类**真相关**的结果误杀（实测踩到）。
+            return True
+    return False
+
+
+def _has_en(terms) -> bool:
+    return any(len(t) >= 3 and t.isascii() for t in (terms or ()))
+
+
+_SEARCH_CACHE = {}          # (source, query) -> (时间戳, 结果列表)
+_SEARCH_TTL = 300           # 5 分钟内重复搜同一个词不再打外网
+_LAST_ERR = {}              # source -> 最近一次失败原因（给前端如实说明）
+
+
+def _fanout(urls, fetch, label: str, workers: int = 3) -> list:
+    """并行拉多个 URL。串行 3 次要 9 秒，实测用户等不起。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    errs = []
+
+    def _one(u):
+        try:
+            return fetch(u)
+        except Exception as e:                      # noqa: BLE001
+            msg = "%s: %s" % (type(e).__name__, e)
+            # GitHub 未登录搜索只有 10 次/分钟，超了就是 403 —— 这跟"没结果"
+            # 是两回事，必须分开报，否则用户以为真的没有插件。
+            if "rate limit" in str(e).lower() or "403" in str(e):
+                msg = "GitHub 限速（未登录每小时只能搜 10 次），稍等几分钟再搜"
+            errs.append(msg)
+            logger.info("%s 失败（忽略）：%s", label, e)
+            return None
+
+    if not urls:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(urls)))) as ex:
+        out = list(ex.map(_one, urls))
+    _LAST_ERR[label] = errs[0] if errs else ""
+    return out
+
+
+def _cache_get(source: str, query: str):
+    v = _SEARCH_CACHE.get((source, query))
+    if not v:
+        return None
+    ts, items = v
+    if time.time() - ts > _SEARCH_TTL:
+        _SEARCH_CACHE.pop((source, query), None)
+        return None
+    return items
+
+
+def _cache_put(source: str, query: str, items: list) -> None:
+    # 只缓存有结果的：空结果多半是限速/断网，缓存住会让用户白等 5 分钟
+    if not items:
+        return
+    if len(_SEARCH_CACHE) > 200:
+        _SEARCH_CACHE.clear()
+    _SEARCH_CACHE[(source, query)] = (time.time(), items)
+
+
+def _github_search(query: str, fetch=None, limit: int = 20, terms=None) -> list:
+    """GitHub 搜索仓库（多查询合并去重）。
+
+    ⚠️ 只留名字/描述里带 mcp 的：实测搜「mcp server database」时，
+       `t8y2/dbx`（一个数据库客户端）排第一，跟 MCP 无关。
+    没网/超限返回空，不报错（市场里标注"未联网"）。
+    """
+    fetch = fetch or _http_json
+    ck = (query or "") + "|" + ",".join(sorted(terms or []))
+    hit = _cache_get("github", ck)
+    if hit is not None:
+        return hit
+    qs = []
+    if query:
+        qs.append(query)
+    for t in _en_terms(terms or set()):
+        cand = "mcp " + t
+        if cand not in qs:
+            qs.append(cand)
+    # ⚠️ 只发 2 个查询：未登录的 GitHub 搜索只有 10 次/分钟，
+    #    一次搜索发 3 个，用户连搜几次就 403（实测踩到）。
+    qs = qs[:2] or ["mcp"]
+    urls = []
+    for s in qs:
+        q = urllib.parse.quote("%s mcp server in:name,description,readme" % s)
+        urls.append("https://api.github.com/search/repositories?q=%s"
+                    "&sort=stars&order=desc&per_page=%d" % (q, max(1, min(limit, 30))))
+    need_rel = _has_en(terms)
+    out, seen = [], set()
+    for d in _fanout(urls, fetch, "GitHub 搜索"):
+        for r in ((d or {}).get("items") or []):
+            name = str(r.get("full_name") or "")
+            if not name or name in seen:
+                continue
+            blob = (name + " " + str(r.get("description") or "")).lower()
+            if "mcp" not in blob:
+                continue
+            # 清单仓库（awesome-xxx）不是插件本体，用户装不了
+            if name.lower().startswith("awesome") or "awesome-" in name.lower():
+                continue
+            if need_rel and not _relevant(blob, terms):
+                continue
+            seen.add(name)
+            out.append({
+                "key": "gh:" + name,
+                "name": str(r.get("name") or name),
+                "runtime": "git",
+                "pkg": "",
+                "desc": str(r.get("description") or "")[:220],
+                "tags": ["github", "第三方"],
+                "stars": int(r.get("stargazers_count") or 0),
+                "homepage": str(r.get("html_url") or ""),
+                "args": [], "need": [],
+                "source": "github",
+            })
+    out.sort(key=lambda x: -x["stars"])
+    _cache_put("github", ck, out)
+    return out
+
+
+def _npm_search(query: str, fetch=None, limit: int = 20, terms=None) -> list:
+    """npm 注册表搜索（实时）。
+
+    ⚠️ 注册表搜索很宽松：搜「mcp server database」会把 firebase-tools、
+       `@modelcontextprotocol/sdk` 这类**不是 MCP 服务器**的包带进来。
+       所以必须按"名字或描述里含 mcp"过滤，并排除 sdk / 核心库。
+    返回条目带 args=["-y", 包名]，可以直接走安装流程。
+    """
+    fetch = fetch or _http_json
+    ck = (query or "") + "|" + ",".join(sorted(terms or []))
+    hit = _cache_get("npm", ck)
+    if hit is not None:
+        return hit
+    qs = ["mcp " + t for t in _en_terms(terms or set(), limit=2)]
+    if query and query.isascii():
+        qs.append(query)
+    if not qs:
+        qs = ["mcp server"]
+    urls = [("https://registry.npmjs.org/-/v1/search?text=%s&size=%d"
+             % (urllib.parse.quote(s), max(1, min(limit, 40))))
+            for s in qs[:3]]
+    need_rel = _has_en(terms)
+    out, seen = [], set()
+    bad = ("@modelcontextprotocol/sdk", "@modelcontextprotocol/server",
+           "@modelcontextprotocol/core")
+    for d in _fanout(urls, fetch, "npm 搜索"):
+        for o in ((d or {}).get("objects") or []):
+            p = o.get("package") or {}
+            name = str(p.get("name") or "")
+            desc = str(p.get("description") or "")
+            if not name or name in seen or name in bad:
+                continue
+            blob = (name + " " + desc).lower()
+            if "mcp" not in blob:
+                continue
+            if need_rel and not _relevant(blob, terms):
+                continue
+            seen.add(name)
+            links = p.get("links") or {}
+            out.append({
+                "key": "npm:" + name,
+                "name": name,
+                "runtime": "npm",
+                "pkg": name,
+                "desc": desc[:220],
+                "tags": ["npm", "第三方"],
+                "stars": 0,
+                "homepage": str(links.get("npm") or links.get("homepage") or ""),
+                "args": ["-y", name],
+                "need": [],
+                "source": "npm",
+                "version": str(p.get("version") or ""),
+            })
+    _cache_put("npm", ck, out)
     return out
 
 
 def catalog(query: str = "", include_github: bool = True,
             fetch=None, limit: int = 40) -> dict:
-    """市场列表：内置清单（按关键词过滤）+ GitHub 搜索结果。"""
-    q = str(query or "").strip().lower()
+    """市场列表：内置清单（多词/同义/向量召回）+ npm + GitHub 实时搜索。
+
+    ## 召回策略（2026-11-29 重写，起因：实测大量查询 0 命中）
+    1. 拆词 + 同义扩展（中↔英）：「数据库 查询」「database」都能命中内置条目；
+    2. 逐词打分排序（名字 > 标签 > 描述 > 包名），不再整串子串匹配；
+    3. 向量补漏：词表覆盖不到的（「帮我看看天气」）靠语义相似度捞回来；
+    4. 实时源：npm 注册表（过滤出真 MCP 包，可直接装）+ GitHub（多查询合并）；
+    5. 兜底：全空时返回全部内置并标 `fallback`，绝不返回空列表。
+    """
+    q = str(query or "").strip()
     installed = installed_keys()
     st = load_state()
     rejected = set(st.get("rejected") or [])
+    raw, terms = _terms(q)
 
-    def hit(c):
-        if not q:
-            return True
-        blob = (c["name"] + " " + c["desc"] + " " + " ".join(c.get("tags") or [])).lower()
-        return q in blob
+    if q:
+        vmap = _vec_scores(q)
+        scored = []
+        for c in CATALOG:
+            s, hits = _score_item(c, raw, terms)
+            sim = float(vmap.get(c["key"], 0.0))
+            if sim >= 0.52:                         # 语义只补漏，别盖过精确命中
+                s += sim * 2.0
+                if not hits:
+                    hits = ["语义"]
+            if s > 0:
+                scored.append((s, c, hits))
+        scored.sort(key=lambda x: (-x[0], x[1]["name"]))
+    else:
+        scored = [(0.0, c, []) for c in CATALOG]
 
-    items = []
-    for c in CATALOG:
-        if not hit(c):
-            continue
+    def _decorate(c, s, hits):
         d = dict(c)
         d["installed"] = c["key"] in installed
         d["rejected"] = c["key"] in rejected
         d["source"] = "builtin"
         d["stars"] = 0
-        items.append(d)
+        d["score"] = round(float(s), 3)
+        d["match"] = list(hits)[:6]
+        return d
 
-    gh = []
+    items = [_decorate(c, s, hits) for s, c, hits in scored]
+
+    npm_items, gh_items = [], []
+    notes = []
     if include_github and q:
-        known = {c["pkg"] for c in CATALOG if c.get("pkg")}
-        for g in _github_search(q, fetch=fetch):
-            if any(k and k in (g.get("homepage") or "") for k in known):
-                continue
-            gh.append(g)
-    return {"ok": True, "items": items[:limit], "github": gh[:12],
-            "total": len(items), "installed_count": len(installed)}
+        _LAST_ERR.clear()                           # 别把上一轮的错误带过来
+        known = {str(c.get("pkg") or "").lower() for c in CATALOG if c.get("pkg")}
+        npm_items = [x for x in _npm_search(q, fetch=fetch, terms=terms)
+                     if x["pkg"].lower() not in known]
+        gh_items = [x for x in _github_search(q, fetch=fetch, terms=terms)
+                    if not any(k and k in (x.get("homepage") or "").lower() for k in known)]
+
+    fallback = False
+    if q and not items and not npm_items and not gh_items:
+        # 什么都没搜到：别给空白页，把全部内置列出来并明确标注
+        items = [_decorate(c, 0.0, []) for c in CATALOG]
+        fallback = True
+
+    if include_github and q:
+        if not npm_items and _LAST_ERR.get("npm 搜索"):
+            notes.append("npm 搜索失败：" + _LAST_ERR["npm 搜索"])
+        if not gh_items and _LAST_ERR.get("GitHub 搜索"):
+            notes.append("GitHub 没拿到结果：" + _LAST_ERR["GitHub 搜索"])
+
+    return {"ok": True, "items": items[:limit], "github": gh_items[:20],
+            "npm": npm_items[:20], "total": len(items),
+            "fallback": fallback, "terms": sorted(terms)[:12],
+            "notes": notes, "installed_count": len(installed)}
 
 
 # =====================================================================

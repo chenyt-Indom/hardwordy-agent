@@ -224,18 +224,27 @@ names2 = [x["name"] for x in cat2["items"]]
 ok("市场关键词过滤", "PostgreSQL" in names2 and "文件系统" not in names2, str(names2))
 
 def gh_fetch(url):
-    return {"items": [{"full_name": "acme/mcp-thing", "name": "mcp-thing",
-                       "description": "一个第三方 MCP", "stargazers_count": 42,
-                       "html_url": "https://github.com/acme/mcp-thing"}]}
+    # ⚠️ 2026-11-29 起市场会过滤「跟查询无关」的仓库（只名字带 mcp 的不算），
+    #    所以假数据描述必须真的和「搜索」相关，否则被正确过滤掉。
+    return {"items": [
+        {"full_name": "acme/mcp-search", "name": "mcp-search",
+         "description": "MCP search server for the web", "stargazers_count": 42,
+         "html_url": "https://github.com/acme/mcp-search"},
+        {"full_name": "acme/mcp-cn", "name": "mcp-cn",
+         "description": "一个中文搜索 MCP 服务器", "stargazers_count": 5,
+         "html_url": "https://github.com/acme/mcp-cn"},
+    ]}
 
+H._SEARCH_CACHE.clear()
 cat3 = H.catalog("搜索", include_github=True, fetch=gh_fetch)
-ok("GitHub 补充结果",
-   bool(cat3["github"]) and cat3["github"][0]["key"] == "gh:acme/mcp-thing",
-   str(cat3["github"]))
+keys3 = [x["key"] for x in cat3["github"]]
+ok("GitHub 补充结果", "gh:acme/mcp-search" in keys3, str(keys3))
+ok("中文描述的仓库不被误杀", "gh:acme/mcp-cn" in keys3, str(keys3))
 
 def gh_boom(url):
     raise RuntimeError("限流")
 
+H._SEARCH_CACHE.clear()          # 不清会命中上一步的缓存，测不到失败路径
 cat4 = H.catalog("搜索", include_github=True, fetch=gh_boom)
 ok("GitHub 挂了不影响内置清单", cat4["ok"] and cat4["github"] == [],
    str(cat4.get("github")))

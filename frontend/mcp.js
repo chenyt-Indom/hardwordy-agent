@@ -179,6 +179,7 @@
           '<span class="mcp-head-acts">' +
             '<button type="button" class="mcp-btn" data-act="add">＋ 手动添加</button>' +
             '<button type="button" class="mcp-btn" data-act="import">从链接导入</button>' +
+            '<button type="button" class="mcp-btn" data-act="github">🐙 GitHub</button>' +
             '<button type="button" class="mcp-btn" data-act="close">关闭</button>' +
           '</span>' +
         '</div>' +
@@ -442,10 +443,24 @@
     let h = '<div class="mcp-search">' +
       '<input id="mcpQ" value="' + esc(q) + '" placeholder="搜插件：文件、数据库、浏览器、GitHub…">' +
       '<button type="button" class="mcp-btn primary" data-act="search">搜索</button></div>';
-    if (!cat.items || !cat.items.length) {
-      h += '<div class="mcp-empty">没有匹配的内置插件。</div>';
+    const nB = (cat.items || []).length, nN = (cat.npm || []).length;
+    const nG = (cat.github || []).length;
+    if (q) {
+      h += '<div class="mcp-src">「' + esc(q) + "」共 " + (nB + nN + nG) +
+        " 条：内置 " + nB + " · npm " + nN + " · GitHub " + nG + "</div>";
+    }
+    if (cat.fallback) {
+      h += '<div class="mcp-empty">没有精确匹配，下面是全部内置插件。</div>';
+    }
+    (cat.notes || []).forEach((n) => { h += '<div class="mcp-empty">' + esc(n) + "</div>"; });
+    if (!nB) {
+      if (!cat.fallback) h += '<div class="mcp-empty">没有匹配的内置插件。</div>';
     } else {
       h += (cat.items || []).map((x) => recCard(x, "market")).join("");
+    }
+    if (nN) {
+      h += '<div class="mcp-src">npm 上搜到的 MCP 插件（可直接接入，装完工具会自动出现）</div>' +
+        cat.npm.map((x) => recCard(x, "npm")).join("");
     }
     if (cat.github && cat.github.length) {
       h += '<div class="mcp-src">GitHub 上的第三方结果（点进去看 README，用「从链接导入」接入）</div>' +
@@ -561,6 +576,12 @@
     const id = t.getAttribute("data-id") || "";
 
     if (act === "close") return hide();
+    if (act === "github") {
+      hide();
+      if (window.__ghPanel) window.__ghPanel.open();
+      else alert("GitHub 面板还没加载（刷新一下页面：Ctrl+F5）");
+      return;
+    }
     if (act === "tab") { tab = t.getAttribute("data-tab"); view = "tabs"; return render(); }
     if (act === "back") { view = "tabs"; job = null; return render(); }
     if (act === "add") { editing = { transport: "stdio", timeout: 30 }; view = "edit"; return render(); }
@@ -605,7 +626,8 @@
 
     if (act === "install") {
       const key = t.getAttribute("data-key");
-      const item = (cat.items || []).concat(recs).find((x) => x.key === key);
+      const item = (cat.items || []).concat(cat.npm || []).concat(recs)
+        .find((x) => x.key === key);
       if (!item) return say("找不到这个插件条目", "err");
       installTarget = item; installParams = {}; job = null;
       const needCount = (item.need || []).length + Object.keys(item.env || {}).length;

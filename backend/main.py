@@ -19186,6 +19186,226 @@ def job_todos(body: dict):
     return {"ok": True, "text": text, "todos": jobplan.split_todos(text)}
 
 
+# =====================================================================
+#  GitHub 面板（2026-11-29 用户要求：前端登录 + 浏览 + 版本上传 + 插件）
+# =====================================================================
+#  · token 加密保存在 data/secrets.json（Windows 走 DPAPI），接口绝不回显
+#  · 上传分两步：先把文件收到本机临时目录（拿 tmp id），再起后台 job 推给
+#    GitHub —— 前端才有真实进度条，大文件也不会把请求卡死
+#  · 全部是「用户点了才做」，没有任何后台自动操作
+
+_GH_TMP: dict = {}
+
+
+def _gh_tmp_dir() -> str:
+    p = config.data("data", "_gh_upload")
+    try:
+        os.makedirs(p, exist_ok=True)
+    except Exception:
+        logger.debug("建临时目录失败", exc_info=True)
+    return p
+
+
+@app.get("/api/github/status")
+def gh_status():
+    """登录状态 + 当前账号（只报登录名，不回显 token）。"""
+    from . import github_hub as _ghb
+    try:
+        return _ghb.status()
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/github/token")
+def gh_token(body: dict):
+    """PAT 登录：存之前先拿 /user 校验一遍，错的 token 不落盘。"""
+    from . import github_hub as _ghb
+    try:
+        return _ghb.save_token(str((body or {}).get("token") or ""))
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/github/logout")
+def gh_logout():
+    from . import github_hub as _ghb
+    return _ghb.logout()
+
+
+@app.post("/api/github/client_id")
+def gh_client_id(body: dict):
+    """记住 OAuth App 的 client_id（Device Flow 用），只存本机。"""
+    from . import github_hub as _ghb
+    return _ghb.save_client_id(str((body or {}).get("client_id") or ""))
+
+
+@app.post("/api/github/device/start")
+def gh_device_start(body: dict):
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.device_start(str(b.get("client_id") or ""),
+                             str(b.get("scope") or "repo read:user"))
+
+
+@app.post("/api/github/device/poll")
+def gh_device_poll(body: dict):
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.device_poll(str(b.get("client_id") or ""),
+                            str(b.get("device_code") or ""))
+
+
+@app.get("/api/github/repos")
+def gh_repos(scope: str = "mine", q: str = "", page: int = 1):
+    """scope=mine 我的仓库（含私有）；scope=public 全站搜索。"""
+    from . import github_hub as _ghb
+    try:
+        return _ghb.list_repos(scope, q, page)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/github/repo")
+def gh_repo(full: str):
+    from . import github_hub as _ghb
+    return _ghb.repo_info(full)
+
+
+@app.get("/api/github/contents")
+def gh_contents(full: str, path: str = ""):
+    from . import github_hub as _ghb
+    return _ghb.contents(full, path)
+
+
+@app.get("/api/github/releases")
+def gh_releases(full: str):
+    from . import github_hub as _ghb
+    return _ghb.releases(full)
+
+
+@app.get("/api/github/tags")
+def gh_tags(full: str):
+    from . import github_hub as _ghb
+    return _ghb.tags(full)
+
+
+@app.post("/api/github/release/create")
+def gh_release_create(body: dict):
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.create_release(str(b.get("repo") or ""), str(b.get("tag") or ""),
+                               str(b.get("name") or ""), str(b.get("body") or ""),
+                               str(b.get("target") or ""),
+                               bool(b.get("draft")), bool(b.get("prerelease")))
+
+
+@app.post("/api/github/release/update")
+def gh_release_update(body: dict):
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.update_release(str(b.get("repo") or ""), b.get("id"),
+                               b.get("patch") or {})
+
+
+@app.post("/api/github/release/delete")
+def gh_release_delete(body: dict):
+    """删 Release（tag 会留着，免得误删代码历史）。"""
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.delete_release(str(b.get("repo") or ""), b.get("id"))
+
+
+@app.post("/api/github/upload")
+async def gh_upload(file: UploadFile = File(...)):
+    """把要发布的文件先收到本机临时目录，返回一个 tmp id（前端拿不到真实路径）。"""
+    import tempfile
+    name = os.path.basename(str(getattr(file, "filename", "") or "asset.bin"))
+    if not name:
+        name = "asset.bin"
+    import uuid as _uuid
+    tid = "t%d_%s" % (int(time.time() * 1000), _uuid.uuid4().hex[:6])
+    dest = os.path.join(_gh_tmp_dir(), tid + "_" + name)
+    size = 0
+    try:
+        with open(dest, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                size += len(chunk)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "存临时文件失败：%s" % e}
+    _GH_TMP[tid] = {"path": dest, "name": name, "size": size,
+                    "at": time.time()}
+    # 只留最近 20 个，避免临时目录越长越大
+    for k in sorted(_GH_TMP, key=lambda x: _GH_TMP[x]["at"])[:-20]:
+        try:
+            os.remove(_GH_TMP[k]["path"])
+        except Exception:
+            pass
+        _GH_TMP.pop(k, None)
+    return {"ok": True, "tmp": tid, "name": name, "size": size}
+
+
+@app.post("/api/github/release/publish")
+def gh_release_publish(body: dict):
+    """建 Release + 上传附件（后台 job，前端轮询 /api/github/job）。"""
+    from . import github_hub as _ghb
+    b = body or {}
+    tid = str(b.get("tmp") or "")
+    info = _GH_TMP.get(tid) or {}
+    path = str(info.get("path") or "")
+    if tid and not path:
+        return {"ok": False, "error": "临时文件已过期，请重新选一次文件"}
+    r = _ghb.publish_async(str(b.get("repo") or ""), str(b.get("tag") or ""),
+                           str(b.get("name") or ""), str(b.get("body") or ""),
+                           path, str(info.get("name") or ""),
+                           bool(b.get("draft")), bool(b.get("prerelease")),
+                           str(b.get("target") or ""), bool(b.get("reuse", True)))
+    if r.get("ok") and tid:
+        # job 跑完再删；这里挂个清理线程，避免占用磁盘
+        def _clean():
+            for _ in range(600):
+                time.sleep(1)
+                st = _ghb.job_status(r["job"])
+                if (st.get("job") or {}).get("done"):
+                    break
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+            _GH_TMP.pop(tid, None)
+        threading.Thread(target=_clean, daemon=True).start()
+    return r
+
+
+@app.post("/api/github/push")
+def gh_push(body: dict):
+    """用登录的 token 把工作区项目推上去（token 不写进 .git/config）。"""
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.push_async(str(b.get("repo") or ""), str(b.get("branch") or "main"),
+                           str(b.get("message") or ""), str(b.get("project") or ""))
+
+
+@app.get("/api/github/plugins")
+def gh_plugins(q: str = "", limit: int = 20):
+    """GitHub 上的 MCP 插件（复用 MCP 市场的召回）。"""
+    from . import github_hub as _ghb
+    try:
+        return _ghb.search_plugins(q, limit)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/github/job")
+def gh_job(job: str):
+    """发布 / 推送任务的进度。"""
+    from . import github_hub as _ghb
+    return _ghb.job_status(job)
+
+
 @app.get("/api/plan/status/{job_id}")
 def plan_status(job_id: str):
     """侧栏进度条轮询这个：返回每步状态、总体百分比、成品列表。"""
