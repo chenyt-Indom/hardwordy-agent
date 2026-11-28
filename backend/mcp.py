@@ -64,6 +64,40 @@ MAX_RESULT_CHARS = 8000
 # 之后用真实工具描述校准（见 _feature_tests/test_mcp_*.py）。
 ROUTE_FLOOR = 0.40
 ROUTE_TOP = 8
+# 关键词加分：向量分数本身区分度只有 0.02~0.05（实测 8 个 memory 工具
+# 全挤在 0.40~0.67），单靠向量等于随机排序 —— 「读取记忆图谱」会把
+# add_observations 排第一、「记住我喜欢喝美式咖啡」直接一个都不给。
+# 这里给常见工具补中文意图词，命中就加分，把排序拉回正确方向。
+# 没有任何关键词命中、只能靠向量时，只保留和最高分相差不超过这个值的工具。
+# 向量分区分度只有 0.02~0.05，不设相对门槛等于把整台服务器的工具全给模型。
+ROUTE_REL_GAP = 0.12
+
+# 工具名 -> 中文意图词（空格分隔，至少两字，避免单字误命中）
+_INTENT_WORDS = {
+    "fetch": "抓取 网页 网址 链接 读取网页 打开网页 内容 url http",
+    "create_entities": "新建 创建 实体 记录 概念",
+    "create_relations": "关系 关联 连接 谁和谁 属于 之间",
+    "add_observations": "记住 记一下 添加 补充 记录 事实 笔记 存到 保存",
+    "delete_entities": "删除 移除 实体 清掉",
+    "delete_observations": "删除 移除 清掉 观察 记录",
+    "delete_relations": "删除 移除 断开 关系",
+    "read_graph": "读取 查看 全部 整个 图谱 都有什么 列出",
+    "search_nodes": "搜索 查找 找一下 查询 有没有 关于 搜一下",
+    # ⚠️ 不要放「打开」：中文里「打开这个网址」几乎都指抓网页，
+    #    放这里会让 open_nodes 以 0.0006 的差距抢走 fetch（实测踩过）。
+    "open_nodes": "按名 详情 某个 具体 节点",
+}
+# 动作动词（强信号）：出现基本就说明用户要干这件事
+# 名词（弱信号）：「图谱」「网页」这种几乎每句都会带，权重必须低 ——
+# 否则「把这条信息存到知识图谱里」会被 read_graph 抢走（实测踩过）。
+_STRONG_WORDS = {
+    "记住", "记一下", "存到", "保存", "添加", "补充", "抓取",
+    "搜索", "查找", "搜一下", "找一下", "新建", "创建",
+    "删除", "移除", "读取网页", "打开网页",
+}
+_KW_STRONG = 0.25
+_KW_WEAK = 0.12
+_KW_CAP = 0.30
 
 _LOCK = threading.RLock()
 _CLIENTS = {}          # server_id -> client 实例
@@ -87,6 +121,18 @@ def _tools_path(sid: str) -> str:
     return os.path.join(_dir(), "tools_%s.json" % _safe_id(sid))
 
 
+def _legacy_tools_path(sid: str) -> str:
+    """旧版 _safe_id 只做 re.sub、没有 crc32 兜底，用它算出的缓存文件名。
+
+    ⚠️ 必须单独算：给 _safe_id 加兜底之后，_tools_path("______") 会变成
+    tools_srvXXXXXX.json，而磁盘上老文件叫 tools_______.json —— 直接拿
+    _tools_path 当源路径会「找不到源文件」，迁移静默失败，重启后缓存读不到，
+    前端显示 0 个工具、语义路由也全空（实测踩过）。
+    """
+    raw = re.sub(r"[^0-9a-zA-Z_]", "_", str(sid or ""))[:48]
+    return os.path.join(_dir(), "tools_%s.json" % raw)
+
+
 def _migrate_cache(old_sid: str, new_sid: str) -> None:
     """服务器 id 变更时，把旧的工具缓存文件改名到新 id。
 
@@ -96,7 +142,9 @@ def _migrate_cache(old_sid: str, new_sid: str) -> None:
     try:
         if not old_sid or not new_sid or old_sid == new_sid:
             return
-        src = _tools_path(old_sid)
+        src = _legacy_tools_path(old_sid)
+        if not os.path.exists(src):
+            src = _tools_path(old_sid)
         dst = _tools_path(new_sid)
         if os.path.exists(src) and not os.path.exists(dst):
             os.replace(src, dst)
@@ -795,9 +843,27 @@ def _sig() -> str:
 
 
 def _tool_text(spec: dict, t: dict) -> str:
-    """一个工具用于检索的画像文本。名称 + 描述 + 服务器名。"""
+    """一个工具用于检索的画像文本。名称 + 描述 + 服务器名 + 中文意图词。
+
+    ⚠️ 中文意图词不是锦上添花：MCP 工具的描述基本都是英文，用中文向量模型
+    直接比中文提问，分数全挤在 0.4~0.6、排序等于随机（实测过）。
+    """
     desc = str(t.get("description") or "").replace("\n", " ")[:400]
-    return ("%s %s %s" % (spec.get("name") or spec["id"], t.get("name") or "", desc)).strip()
+    kw = _INTENT_WORDS.get(str(t.get("name") or ""), "")
+    return ("%s %s %s %s" % (spec.get("name") or spec["id"],
+                             t.get("name") or "", kw, desc)).strip()
+
+
+def _kw_score(tool_name: str, text: str) -> float:
+    """该工具的中文意图词在提问里命中多少分（动作词重、名词轻，带封顶）。
+
+    至少两字才算，避免「找」「存」这类单字误命中。
+    """
+    sc = 0.0
+    for w in _INTENT_WORDS.get(str(tool_name or ""), "").split():
+        if len(w) >= 2 and w in text:
+            sc += _KW_STRONG if w in _STRONG_WORDS else _KW_WEAK
+    return min(sc, _KW_CAP)
 
 
 def invalidate_route() -> None:
@@ -853,16 +919,43 @@ def route(text: str, top: int = ROUTE_TOP, floor: float = ROUTE_FLOOR) -> list:
     except Exception:
         logger.warning("MCP 路由查询向量化失败", exc_info=True)
         return []
-    order = sorted(range(len(C["meta"])), key=lambda i: -float(sim[i]))
-    out = []
-    for i in order[:max(1, top)]:
+    scored = []
+    for i, (spec, t) in enumerate(C["meta"]):
         s = float(sim[i])
-        if s < floor:
-            continue
+        kw = _kw_score(t.get("name"), text)
+        if kw:
+            s += kw
+        scored.append((s, kw > 0, i))
+    # 关键词命中的优先排前面：它们的向量分可能不高，但信号是确定的，
+    # 不能被纯向量猜出来的工具挤到 top 之外。
+    scored.sort(key=lambda x: (-(1 if x[1] else 0), -x[0]))
+    kw_any = any(k for _, k, _ in scored)
+    best = scored[0][0] if scored else 0.0
+    # ⚠️ 关键区分：**有词表的工具**没命中 = 确定不相关（它的意图词一个都没出现）；
+    #    **没词表的工具**（用户自己装的插件，我没写中文词）不能这么判 ——
+    #    一刀切会把新插件永远排除，自动调用对它们彻底失效（实测踩过：
+    #    假服务器的 echo/add 全部被踢掉，测试直接红）。
+    #    对它们只能用向量，且只在「彼此之间」比相对差距，不跟有词表的比。
+    _vec_best = max((s for s, kw, i in scored
+                     if str(C["meta"][i][1].get("name")) not in _INTENT_WORDS),
+                    default=0.0)
+    out = []
+    for s, kw, i in scored:
+        if len(out) >= max(1, top):
+            break
         spec, t = C["meta"][i]
+        if str(t.get("name")) in _INTENT_WORDS:
+            if kw_any:
+                if not kw:
+                    continue
+            elif s < floor or s < best - ROUTE_REL_GAP:
+                continue
+        else:
+            if s < floor or s < _vec_best - ROUTE_REL_GAP:
+                continue
         out.append({"name": make_name(spec["id"], t["name"]),
                     "sid": spec["id"], "tool": t["name"],
-                    "score": round(s, 4)})
+                    "score": round(min(s, 0.9999), 4)})
     return out
 
 
@@ -904,8 +997,21 @@ def schemas_for_round(text: str = "", limit: int = 8) -> list:
             if (spec["id"], t["name"]) in idx:
                 picked.append((spec, t))
     if not picked:
-        # 兜底：按服务器顺序取前 limit 个，保证"至少能用"
-        picked = pairs[:limit]
+        # ⚠️ 这里踩过坑：原来「没命中就按顺序取前 limit 个」当兜底，
+        #    结果「今天天气怎么样」也塞给模型 10 个 MCP 工具 —— 无关工具在场，
+        #    模型反而容易乱选（把「天气」当成要查记忆）。改成：
+        #      · 没有 text（不知道用户要什么）/ 向量不可用 → 全量，保证「至少能用」；
+        #      · 有 text 但确实没命中 → 只给 mcp_list_tools，让模型自己查。
+        if not text:
+            picked = pairs[:limit]
+        else:
+            try:
+                _vec_ok = _build_route().get("vec") is not None
+            except Exception:                        # noqa: BLE001
+                _vec_ok = False
+            if _vec_ok:
+                return [_MCP_LIST_SCHEMA]
+            picked = pairs[:limit]
     out = [_to_schema(spec, t) for spec, t in picked[:limit]]
     # 附带一个「清单」工具：路由没命中时，模型还能主动查有哪些插件可用。
     # 只占约 120 token，换来"不会因为没命中就完全看不到插件能力"。

@@ -59,11 +59,19 @@ end = src.find("\ndef ", start + 10)
 disp = src[start:end if end > 0 else len(src)]
 branches = set(re.findall(r'name == "([a-z_][a-z0-9_]+)"', disp))
 has_startswith_selfdev = 'name.startswith("selfdev_")' in disp
+# MCP 工具名是动态生成的（mcp_<server>__<tool>），不可能写成字面分支，
+# 走的是 startswith("mcp_") 统一转发。⚠️ 2026-11-29 补：之前本机 MCP
+# 缓存读不到、一个 mcp 工具都没声明，所以这条从没被触发过；缓存修好后
+# 它们真的出现在 declared 里，被误判成「声明了却没实现」。
+has_startswith_mcp = 'name.startswith("mcp_")' in disp
 
 orphan = sorted(n for n in declared
-                if n not in branches and not (n.startswith("selfdev_") and has_startswith_selfdev))
+                if n not in branches
+                and not (n.startswith("selfdev_") and has_startswith_selfdev)
+                and not (n.startswith("mcp_") and has_startswith_mcp))
 ok(not orphan, "没有「声明了却没实现」的工具（漏的：%s）" % (orphan or "无"))
 ok(has_startswith_selfdev, "selfdev_* 走 startswith 统一分发")
+ok(has_startswith_mcp, "mcp_* 走 startswith 统一转发")
 
 print("")
 print("[2] 有分支但从不声明的工具，只能是设计性隐藏")
@@ -72,9 +80,13 @@ never = sorted(b for b in branches if b not in declared)
 #   只有用户配了 MCP 服务器时才会被声明（见 mcp.schemas_for_round），
 #   而这个测试跑在"一个 MCP 都没配"的环境里，所以看起来"从不声明"。
 #   验证它真的能声明：test_mcp_wiring_20261128.py 里有断言。
-expected_never = ["load_skill", "mcp_list_tools", "write_code"]
-ok(never == expected_never,
-   "死分支只有 load_skill / mcp_list_tools / write_code（实际：%s）" % (never or "无"))
+# mcp_list_tools 是否「从不声明」取决于本机有没有配 MCP 服务器：
+# 配了就会被 schemas_for_round 带出来（见 mcp.py 末尾 append(_MCP_LIST_SCHEMA)）。
+expected_never = {"load_skill", "write_code"}
+if "mcp_list_tools" not in declared:
+    expected_never.add("mcp_list_tools")
+ok(set(never) == expected_never,
+   "死分支只有 load_skill / write_code（+ 未配 MCP 时的 mcp_list_tools）（实际：%s）" % (never or "无"))
 
 print("")
 print("[3] write_code 未启用时 dispatch 必须劝回，不能真的执行")
