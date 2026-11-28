@@ -19226,10 +19226,24 @@ def gh_token(body: dict):
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+@app.post("/api/github/login")
+def gh_login(body: dict):
+    """账号 + 密码登录。密码栏实际是 Personal Access Token（GitHub 已停用密码认证）。"""
+    from . import github_hub as _ghb
+    b = body or {}
+    try:
+        return _ghb.login(str(b.get("account") or ""), str(b.get("password") or ""))
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
 @app.post("/api/github/logout")
 def gh_logout():
     from . import github_hub as _ghb
-    return _ghb.logout()
+    try:
+        return _ghb.logout()
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
 @app.post("/api/github/client_id")

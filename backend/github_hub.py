@@ -241,6 +241,7 @@ def status() -> dict:
     if not t:
         return {"ok": True, "logged_in": False, "has_token": False,
                 "enc": "dpapi" if os.name == "nt" else "obf",
+                "last_user": str((saved.get("github_user") or {}).get("login") or ""),
                 "client_id": str(saved.get("github_client_id") or "")}
     ok, data = _api("GET", "/user", token=t, timeout=15)
     if not ok:
@@ -269,13 +270,75 @@ def save_token(token: str) -> dict:
             "enc": "dpapi" if os.name == "nt" else "obf"}
 
 
+def login(account: str, password: str) -> dict:
+    """账号 + 密码登录窗口的后端。
+
+    ⚠️ 事实：GitHub 自 2021-03-13 起**关闭了账号密码认证**，REST API 只认 token。
+    所以这个窗口的「密码」栏必须填 Personal Access Token；「账号」栏填用户名或邮箱，
+    用来核对「你登的确实是自己想要的那个账号」—— 填了就必须和 token 的主人一致。
+
+    返回里 field 指明是哪一栏出错，前端好把红框打在对应输入框上。
+    """
+    acc = str(account or "").strip()
+    pwd = str(password or "").strip()
+    if not acc:
+        return {"ok": False, "field": "account",
+                "error": "请输入 GitHub 用户名或邮箱"}
+    if not pwd:
+        return {"ok": False, "field": "password",
+                "error": "请输入密码（GitHub 已停用账号密码登录，这一栏要填 Personal Access Token）"}
+    # 明显的「真密码」形态：既不是 ghp_/github_pat_ 前缀，也不是 20 位以上的 token 串
+    looks_token = bool(re.match(r"^(gh[pousr]_|github_pat_)", pwd)) or \
+        bool(len(pwd) >= 20 and re.match(r"^[A-Za-z0-9_\-]+$", pwd))
+    if not looks_token:
+        return {"ok": False, "field": "password",
+                "error": "这看起来像账号密码，但 GitHub 在 2021 年就关闭了密码登录接口，"
+                         "任何密码都会被拒。请在密码栏粘贴 Personal Access Token"
+                         "（ghp_… 或 github_pat_…）：GitHub → Settings → Developer settings → "
+                         "Personal access tokens。"}
+    ok, data = _api("GET", "/user", token=pwd, timeout=20)
+    if not ok:
+        return {"ok": False, "field": "password",
+                "error": "登录失败：%s" % _scrub(str(data))}
+    login_name = str((data or {}).get("login") or "")
+    # 账号核对：用户名忽略大小写；邮箱则查 /user/emails 比对
+    if acc and login_name and login_name.lower() != acc.lower():
+        if "@" in acc:
+            ok2, mails = _api("GET", "/user/emails", token=pwd, timeout=15)
+            matched = False
+            if ok2 and isinstance(mails, list):
+                matched = any(str((m or {}).get("email") or "").lower() == acc.lower()
+                              for m in mails)
+            if ok2 and not matched:
+                return {"ok": False, "field": "account",
+                        "error": "账号对不上：这个 token 属于 @%s，不是你填的 %s。"
+                                 % (login_name, acc)}
+            # 邮箱读不到（token 没 user:email 权限）就不拦，避免误伤
+        else:
+            return {"ok": False, "field": "account",
+                    "error": "账号对不上：这个 token 属于 @%s，不是 %s。"
+                             "改账号，或换一个属于该账号的 token。" % (login_name, acc)}
+    _set_token(pwd, data)
+    return {"ok": True, "user": _public_user(data),
+            "enc": "dpapi" if os.name == "nt" else "obf",
+            "account_checked": bool(acc)}
+
+
 def logout() -> dict:
+    """真登出：删掉本机 token 与账号缓存，并如实报告有没有清不掉的来源。"""
+    src = token_source()
     d = _sec_read()
-    d.pop("github_token", None)
-    d.pop("github_user", None)
-    d.pop("github_saved", None)
+    last = str((d.get("github_user") or {}).get("login") or "")
+    had = bool(d.get("github_token") or d.get("github_user"))
+    for k in ("github_token", "github_user", "github_saved"):
+        d.pop(k, None)
     _sec_write(d)
-    return {"ok": True, "logged_in": False}
+    res = {"ok": True, "logged_in": False, "cleared": had, "last_user": last}
+    if src == "env":
+        res["warning"] = ("本机还设着环境变量 GITHUB_TOKEN，它优先级高于本机保存的 token，"
+                          "所以仍会显示已登录。要彻底退出，请删掉这个环境变量后重启应用。")
+        res["still_env"] = True
+    return res
 
 
 def save_client_id(cid: str) -> dict:

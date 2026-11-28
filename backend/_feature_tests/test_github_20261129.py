@@ -132,6 +132,7 @@ finally:
 print("[7] 后端路由都注册了")
 want = [
     ("get", "/api/github/status"), ("post", "/api/github/token"),
+    ("post", "/api/github/login"),
     ("post", "/api/github/logout"), ("post", "/api/github/client_id"),
     ("post", "/api/github/device/start"), ("post", "/api/github/device/poll"),
     ("get", "/api/github/repos"), ("get", "/api/github/repo"),
@@ -161,7 +162,7 @@ gh_js = open(os.path.join(ROOT, "frontend", "github.js"), encoding="utf-8").read
 idx = open(os.path.join(ROOT, "frontend", "index.html"), encoding="utf-8").read()
 mcp_js = open(os.path.join(ROOT, "frontend", "mcp.js"), encoding="utf-8").read()
 ok("window.__ghPanel" in gh_js, "github.js 暴露了 window.__ghPanel")
-for ep in ["/api/github/status", "/api/github/token", "/api/github/release/publish",
+for ep in ["/api/github/status", "/api/github/login", "/api/github/release/publish",
            "/api/github/push", "/api/github/plugins", "/api/github/job"]:
     ok(ep in gh_js, "github.js 调用了 %s" % ep)
 ok("/static/github.js" in idx, "index.html 加载了 github.js")

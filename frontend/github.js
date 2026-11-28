@@ -16,6 +16,11 @@
       .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var focusEl = function (id) {
+    var n = document.getElementById(id);
+    if (!n || !n.focus) return;
+    try { n.focus(); if (n.select) n.select(); } catch (e) { /* 忽略 */ }
+  };
   var fmtSize = function (n) {
     n = Number(n || 0);
     if (n > 1048576) return (n / 1048576).toFixed(1) + " MB";
@@ -41,6 +46,7 @@
   var st = {
     ready: false, logged: false, user: null, enc: "", clientId: "",
     tab: "repos", loginTab: "pat",
+    account: "", pwdShow: false, errField: "", errMsg: "", lastUser: "", pwdCache: "",
     repos: [], repoScope: "mine", repoQ: "", repoLoading: false,
     repo: null,            // {full, items, path, releases}
     relRepo: "", relTagMode: "", relTagNew: "", relTitle: "", relBody: "",
@@ -107,7 +113,16 @@
       ".gh-file span{color:var(--muted);font-size:11.5px}",
       ".gh-log{font-family:Consolas,Menlo,monospace;font-size:11.5px;color:#9fb0c8;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow:auto}",
       ".gh-tabline{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}",
-      ".gh-tabline .gh-btn.on{border-color:var(--accent);color:var(--accent)}"
+      ".gh-tabline .gh-btn.on{border-color:var(--accent);color:var(--accent)}",
+      ".gh-login{max-width:470px;margin:4px auto 0}",
+      ".gh-in.bad{border-color:var(--danger)}",
+      ".gh-pwd{position:relative}",
+      ".gh-pwd .gh-in{padding-right:40px}",
+      ".gh-eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--muted);cursor:pointer;font-size:14px;padding:4px 7px;border-radius:6px;line-height:1}",
+      ".gh-eye:hover{color:var(--accent);background:var(--panel2)}",
+      ".gh-err{font-size:12px;color:var(--danger);margin-top:7px;line-height:1.6;min-height:17px}",
+      ".gh-note{font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:10px;padding:9px 11px;background:var(--panel2);border:1px solid var(--border);border-radius:9px}",
+      ".gh-note b{color:var(--text)}"
     ].join("\n");
     document.head.appendChild(s);
   }
@@ -134,6 +149,14 @@
     el.querySelector(".gh-box").addEventListener("submit", function (e) { e.preventDefault(); });
     el.querySelector(".gh-box").addEventListener("input", onInput);
     el.querySelector(".gh-box").addEventListener("change", onChange);
+    el.querySelector(".gh-box").addEventListener("keydown", function (e) {
+      if (e.key !== "Enter") return;
+      var id = e.target && e.target.id;
+      if (id !== "ghAccount" && id !== "ghPassword") return;
+      e.preventDefault();
+      var btn = el.querySelector('[data-act="login-submit"]');
+      if (btn && !btn.disabled) btn.click();
+    });
     return el;
   }
 
@@ -144,7 +167,7 @@
     var n = el && document.getElementById("ghStatus");
     if (!n) return;
     n.className = "gh-status " + (st.msgKind || "");
-    n.textContent = st.msg || "Token 只存在本机（加密），不会上传到任何第三方。";
+    n.textContent = st.msg || "登录信息只存在本机（加密），不会上传到任何第三方。";
   }
 
   async function open() {
@@ -165,9 +188,14 @@
     st.user = r.user || null;
     st.enc = r.enc || "";
     st.clientId = r.client_id || "";
+    st.lastUser = r.last_user || st.lastUser || "";
     if (r.error) say(r.error, "err");
     else if (st.logged) say("已登录 " + (st.user && st.user.login ? "@" + st.user.login : ""), "ok");
-    else say(r.has_token ? "保存的 token 已失效，请重新登录" : "还没登录 GitHub", r.has_token ? "err" : "");
+    else if (r.has_token) {
+      st.errField = "password";
+      st.errMsg = "本机保存的 token 已失效（被撤销或过期），请重新登录";
+      say(st.errMsg, "err");
+    } else say("还没登录 GitHub —— 填账号和密码（token）后点「登录 GitHub」", "");
     render();
     if (st.logged) loadRepos();
   }
@@ -295,25 +323,43 @@
 
     var n = document.getElementById("ghStatus");
     n.className = "gh-status " + (st.msgKind || "");
-    n.textContent = st.msg || "Token 只存在本机（加密），不会上传到任何第三方。";
+    n.textContent = st.msg || "登录信息只存在本机（加密），不会上传到任何第三方。";
   }
 
   function viewLogin() {
     var t = st.loginTab;
     var head = '<div class="gh-tabline">' +
-      '<button type="button" class="gh-btn' + (t === "pat" ? " on" : "") + '" data-act="login-tab" data-t="pat">Personal Access Token</button>' +
+      '<button type="button" class="gh-btn' + (t === "pat" ? " on" : "") + '" data-act="login-tab" data-t="pat">账号密码登录</button>' +
       '<button type="button" class="gh-btn' + (t === "device" ? " on" : "") + '" data-act="login-tab" data-t="device">设备码登录（OAuth）</button>' +
       '</div>';
     if (t === "pat") {
       return head +
-        '<label class="gh-lbl">粘贴 GitHub Token</label>' +
-        '<input class="gh-in" id="ghToken" type="password" placeholder="ghp_… 或 github_pat_…" autocomplete="off">' +
-        '<div class="gh-hint">在哪拿：GitHub → Settings → Developer settings → Personal access tokens。' +
-        '经典 token 勾 <b>repo</b>（读写仓库、发布 Release）；细粒度 token 需要 Contents + Releases 读写权限。' +
-        '<br>token 会用 ' + (st.enc === "dpapi" ? "<b>Windows DPAPI 加密</b>（绑当前用户）" : "<b>本机混淆存储</b>") +
-        ' 存在 data/secrets.json，接口不回显。</div>' +
-        '<div class="gh-row" style="margin-top:12px">' +
-        '<button type="button" class="gh-btn primary" data-act="save-token"' + (st.busy ? " disabled" : "") + '>保存并登录</button>' +
+        '<div class="gh-login">' +
+        '<label class="gh-lbl">GitHub 账号</label>' +
+        '<input class="gh-in' + (st.errField === "account" ? " bad" : "") + '" id="ghAccount" type="text"' +
+        ' placeholder="用户名或邮箱，例如 octocat" autocomplete="username" spellcheck="false" value="' + esc(st.account) + '">' +
+        '<label class="gh-lbl">密码</label>' +
+        '<div class="gh-pwd">' +
+        '<input class="gh-in' + (st.errField === "password" ? " bad" : "") + '" id="ghPassword" type="' +
+        (st.pwdShow ? "text" : "password") + '" placeholder="粘贴 Personal Access Token（ghp_… / github_pat_…）"' +
+        ' autocomplete="current-password" spellcheck="false" value="' + esc(st.pwdCache) + '">' +
+        '<button type="button" class="gh-eye" data-act="pwd-eye" title="显示 / 隐藏密码">' +
+        (st.pwdShow ? "🙈" : "👁") + '</button>' +
+        '</div>' +
+        '<div class="gh-err" id="ghLoginErr">' + esc(st.errMsg) + '</div>' +
+        '<div class="gh-row">' +
+        '<button type="button" class="gh-btn primary" data-act="login-submit"' + (st.busy ? " disabled" : "") + '>' +
+        (st.busy ? "登录中…" : "登录 GitHub") + '</button>' +
+        (st.lastUser ? '<button type="button" class="gh-btn" data-act="fill-last">填入上次账号 @' +
+          esc(st.lastUser) + '</button>' : '') +
+        '</div>' +
+        '<div class="gh-note">⚠️ <b>GitHub 从 2021 年起就关闭了「账号 + 密码」登录接口</b>，任何真密码都会被拒。' +
+        '密码栏请填 <b>Personal Access Token</b>（相当于 GitHub 的专用密码）：' +
+        '<a href="https://github.com/settings/tokens" target="_blank">github.com/settings/tokens</a> → Generate new token。' +
+        '经典 token 勾 <b>repo</b>；细粒度 token 勾 <b>Contents</b> + <b>Releases</b> 读写。' +
+        '<br>账号栏填了会核对：token 属于别的账号会直接报错，防止登错号。' +
+        '<br>token 用 ' + (st.enc === "dpapi" ? "<b>Windows DPAPI 加密</b>（绑当前用户）" : "<b>本机混淆存储</b>") +
+        ' 存在 data/secrets.json，接口不回显、日志打码；右上角「登出」一键删除。</div>' +
         '</div>';
     }
     return head +
@@ -321,7 +367,7 @@
       '<input class="gh-in" id="ghClientId" type="text" placeholder="Ov23li…" value="' + esc(st.clientId) + '">' +
       '<div class="gh-hint">需要你自己建一个 OAuth App（免费）：GitHub → Settings → Developer settings → OAuth Apps → New OAuth App，' +
       'Homepage 填 http://127.0.0.1，Callback 随便填（设备码流程不用回调），把 Client ID 贴到上面。' +
-      '<br>没有 Client ID 就先用左边的 Token 登录。</div>' +
+      '<br>没有 Client ID 就先用左边的「账号密码登录」。</div>' +
       '<div class="gh-row" style="margin-top:12px">' +
       '<button type="button" class="gh-btn primary" data-act="device-start"' + (st.busy ? " disabled" : "") + '>获取设备码</button>' +
       '</div>' +
@@ -488,7 +534,17 @@
   function onInput(e) {
     var id = e.target && e.target.id;
     if (!id) return;
-    if (id === "ghRepoQ") st.repoQ = e.target.value;
+    if (id === "ghAccount") {
+      st.account = e.target.value;
+      if (st.errField) {
+        st.errField = ""; st.errMsg = "";
+        var errBox = document.getElementById("ghLoginErr");
+        if (errBox) errBox.textContent = "";
+        var bads = el ? el.querySelectorAll(".gh-in.bad") : [];
+        for (var bi = 0; bi < bads.length; bi++) bads[bi].classList.remove("bad");
+      }
+    }
+    else if (id === "ghRepoQ") st.repoQ = e.target.value;
     else if (id === "ghRelTagNew") { st.relTagNew = e.target.value; st.relTagMode = e.target.value; }
     else if (id === "ghRelTitle") st.relTitle = e.target.value;
     else if (id === "ghRelBody") st.relBody = e.target.value;
@@ -526,24 +582,81 @@
 
     if (act === "login-tab") { st.loginTab = t.getAttribute("data-t"); render(); return; }
 
-    if (act === "save-token") {
-      var inp = document.getElementById("ghToken");
-      var tk = inp ? inp.value.trim() : "";
-      if (!tk) { say("先粘贴一个 token", "err"); return; }
-      st.busy = true; render(); say("正在校验 token…");
-      var r = await post("/api/github/token", { token: tk });
+    if (act === "pwd-eye") {
+      var eyeVal = (document.getElementById("ghPassword") || {}).value || "";
+      st.pwdShow = !st.pwdShow;
+      render();
+      var eyeInp = document.getElementById("ghPassword");
+      if (eyeInp) { eyeInp.value = eyeVal; if (eyeInp.focus) eyeInp.focus(); }
+      return;
+    }
+
+    if (act === "fill-last") {
+      st.account = st.lastUser || "";
+      st.errField = ""; st.errMsg = "";
+      render();
+      var lastInp = document.getElementById("ghPassword");
+      if (lastInp && lastInp.focus) lastInp.focus();
+      return;
+    }
+
+    if (act === "login-submit") {
+      var accInp = document.getElementById("ghAccount");
+      var pwdInp = document.getElementById("ghPassword");
+      var accV = (accInp ? accInp.value : (st.account || "")).trim();
+      var pwdV = pwdInp ? pwdInp.value.trim() : "";
+      st.account = accV;
+      if (!accV) {
+        st.errField = "account"; st.errMsg = "请先填 GitHub 账号（用户名或邮箱）";
+        render(); focusEl("ghAccount"); return;
+      }
+      if (!pwdV) {
+        st.errField = "password"; st.errMsg = "请填密码（这一栏要填 Personal Access Token）";
+        render(); focusEl("ghPassword"); return;
+      }
+      st.busy = true; st.errField = ""; st.errMsg = ""; st.pwdCache = pwdV;
+      render(); say("正在向 GitHub 校验账号…");
+      var lr2 = await post("/api/github/login", { account: accV, password: pwdV });
       st.busy = false;
-      if (!r || !r.ok) { say((r && r.error) || "登录失败", "err"); render(); return; }
-      say("登录成功：" + ((r.user || {}).login || ""), "ok");
+      if (!lr2 || !lr2.ok) {
+        st.errField = (lr2 && lr2.field) || "";
+        st.errMsg = (lr2 && lr2.error) || "登录失败";
+        say(st.errMsg, "err");
+        render();
+        focusEl(st.errField === "account" ? "ghAccount" : "ghPassword");
+        return;
+      }
+      st.logged = true;
+      st.user = lr2.user || null;
+      st.lastUser = (lr2.user || {}).login || accV;
+      st.errField = ""; st.errMsg = ""; st.pwdCache = "";
       await refreshStatus();
+      say("登录成功：@" + (((lr2.user || {}).login) || accV), "ok");
+      render();
       return;
     }
 
     if (act === "logout") {
-      if (!window.confirm("退出后本机保存的 token 会被删掉，确定？")) return;
-      await post("/api/github/logout", {});
-      st.logged = false; st.user = null; st.repo = null; st.repos = [];
-      say("已退出登录");
+      if (!window.confirm("退出登录会删掉本机保存的 token，确定？")) return;
+      st.busy = true; render();
+      var lr = await post("/api/github/logout", {});
+      st.busy = false;
+      if (!lr || !lr.ok) { say((lr && lr.error) || "登出失败", "err"); render(); return; }
+      if (lr.still_env) {
+        // 本机保存的 token 已删，但环境变量还在、仍算登录 —— 别假装登出成功
+        say(lr.warning || "环境变量 GITHUB_TOKEN 还在，仍处于登录状态", "err");
+        await refreshStatus();
+        return;
+      }
+      stopDevicePoll();
+      st.device = null; st.logged = false; st.user = null;
+      st.repo = null; st.repos = []; st.repoQ = ""; st.repoLoading = false;
+      st.relRepo = ""; st.relTagMode = ""; st.relTagNew = ""; st.relReleases = [];
+      st.pushRepo = ""; st.job = null; st.tab = "repos"; st.loginTab = "pat";
+      st.errField = ""; st.errMsg = ""; st.pwdShow = false; st.pwdCache = "";
+      if (lr.warning) say(lr.warning, "err");
+      else say("已退出登录" + (lr.last_user ? "（@" + lr.last_user + "）" : "") +
+               "，本机 token 已删除", "ok");
       render();
       return;
     }

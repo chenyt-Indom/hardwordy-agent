@@ -119,6 +119,8 @@ def check(path):
 
 TARGETS = [
     os.path.join(_ROOT, "frontend", "mcp.js"),
+    os.path.join(_ROOT, "frontend", "github.js"),
+    os.path.join(_ROOT, "frontend", "bootcheck.js"),
 ]
 
 bad = 0
