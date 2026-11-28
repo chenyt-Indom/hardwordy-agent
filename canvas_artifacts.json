@@ -1,25 +1,21 @@
 {
  "version": 1,
- "saved_at": 1795896512.680683,
+ "saved_at": 1795897799.0843225,
  "items": [
   {
-   "id": "a1nthdp2",
+   "id": "a18u99mf",
    "kind": "doc",
-   "title": "面板「接入插件」失败修复报告.docx",
+   "title": "download?rel=MCP%20%E6%8F%92%E4%BB%B6%E3%80%8C%E6%B5%8B%E8%AF%95%E8%BF%9E%E6%8",
    "thumb": "",
-   "path": "面板「接入插件」失败修复报告.docx",
-   "ts": 1795896490.388,
+   "path": "/api/doclib/download?rel=MCP%20%E6%8F%92%E4%BB%B6%E3%80%8C%E6%B5%8B%E8%AF%95%E8%BF%9E%E6%8E%A5%E5%A4%B1%E8%B4%A5%20%20%E6%97%A0%E8%BF%9B%E5%BA%A6%E6%9D%A1%E3%80%8D%E4%BF%AE%E5%A4%8D%E6%8A%A5%E5%91%8A.docx",
+   "ts": 1795897774.446,
    "status": "done",
-   "tool": "edit_office",
+   "tool": "make_docx",
    "note": ""
-  },
-  {
-   "id": "a1xpc4tv",
-   "kind": "doc",
-   "title": "download?rel=GitHub%20%E9%9D%A2%E6%9D%BF%E3%80%8C%E6%8E%A5%E5%85%A5%E6%8F%92%E",
-   "thumb": "",
-   "path": "/api/doclib/download?rel=GitHub%20%E9%9D%A2%E6%9D%BF%E3%80%8C%E6%8E%A5%E5%85%A5%E6%8F%92%E4%BB%B6%E3%80%8D%E5%A4%B1%E8%B4%A5%E4%BF%AE%E5%A4%8D%E6%8A%A5%E5%91%8A.docx",
-   "ts": 1795896488.715,
+  }
+ ]
+}E3%80%8C%E6%B5%8B%E8%AF%95%E8%BF%9E%E6%8E%A5%E5%A4%B1%E8%B4%A5%20%20%E6%97%A0%E8%BF%9B%E5%BA%A6%E6%9D%A1%E3%80%8D%E4%BF%AE%E5%A4%8D%E6%8A%A5%E5%91%8A.docx",
+   "ts": 1795897774.446,
    "status": "done",
    "tool": "make_docx",
    "note": ""

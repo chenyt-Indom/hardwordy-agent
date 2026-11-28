@@ -11226,6 +11226,35 @@ def mcp_test(body: dict):
     from . import mcp as _m
     b = dict(body or {})
     sid = str(b.get("id") or "")
+    # job=1：后台跑 + 推阶段进度。stdio 首次启动要几秒到几十秒，
+    # 同步等的话前端只有一行「测试中…」，用户以为卡死了（2026-11-29 反馈）。
+    if b.get("job"):
+        from . import mcp_hub as _H
+
+        jid = _H.new_job("test", "测试连接")
+
+        def _run():
+            try:
+                _H._step(jid, 8, "校验配置…")
+                s = sid
+                if b.get("command") or b.get("url") or b.get("name"):
+                    s = _m.upsert_server(b)["id"]
+                if not s:
+                    _H._finish(jid, False, "缺少 id")
+                    return
+                _H._step(jid, 25, "启动插件进程（stdio 首次要几秒）…")
+                tools = _m.list_tools(s, refresh=True)
+                _H._step(jid, 90, "发现 %d 个工具…" % len(tools))
+                _H._finish(jid, True, "", {
+                    "id": s, "count": len(tools),
+                    "tools": [{"name": t.get("name"),
+                               "desc": str(t.get("description") or "")[:160]}
+                              for t in tools]})
+            except Exception as e:                  # noqa: BLE001
+                _H._finish(jid, False, "%s: %s" % (type(e).__name__, e))
+
+        threading.Thread(target=_run, daemon=True, name="mcp-test").start()
+        return {"ok": True, "job": jid}
     try:
         if b.get("command") or b.get("url") or b.get("name"):
             sid = _m.upsert_server(b)["id"]

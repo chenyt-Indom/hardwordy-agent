@@ -216,6 +216,15 @@ def load_servers() -> list:
             _exe = py_exe()
             if _exe:
                 s["command"] = _exe
+        # 自愈：README 里抄来的占位符（`<你的用户名>` / `%LOCALAPPDATA%` / `~`）
+        # 读出来就换成真实路径，用户不用自己去改配置。
+        try:
+            if s.get("command"):
+                s["command"] = expand_placeholders(s["command"])
+            if isinstance(s.get("args"), list):
+                s["args"] = [expand_placeholders(str(a)) for a in s["args"]]
+        except Exception:                       # noqa: BLE001
+            logger.warning("展开 MCP 配置里的占位符失败（保留原值）", exc_info=True)
         out.append(s)
     return out
 
@@ -258,6 +267,10 @@ def upsert_server(spec: dict) -> dict:
     if merged["transport"] == "stdio":
         merged.pop("url", None)
         merged.pop("headers", None)
+        # 落盘前展开占位符：存进配置文件的就是真实路径，前端显示也不带 `<...>`
+        merged["command"] = expand_placeholders(merged.get("command") or "")
+        merged["args"] = [expand_placeholders(str(a))
+                          for a in (merged.get("args") or [])]
     else:
         merged.pop("command", None)
         merged.pop("args", None)
@@ -316,10 +329,42 @@ def py_exe() -> str:
     return exe or ""
 
 
+_PLACEHOLDER_USER = re.compile(
+    r"<(?:\u4f60\u7684\u7528\u6237\u540d|\u7528\u6237\u540d|username|user|username_placeholder)>",
+    re.I)
+
+
+def expand_placeholders(text: str) -> str:
+    """把命令 / 参数里的占位符换成真实路径。
+
+    用户从 README 复制配置时，作者常写 `C:\\Users\\<你的用户名>\\xxx.exe`
+    或 `%LOCALAPPDATA%`。原样存下来 _resolve_exe 必然判「文件不存在」，
+    用户看到「找不到命令」—— 明明装了也说没装（2026-11-29 实测踩到，
+    kurocat 那条配置就是字面量的 `<你的用户名>`）。
+    """
+    s = str(text or "")
+    if not s:
+        return s
+    home = os.path.expanduser("~")
+    user = os.path.basename(home.rstrip("\\/")) or ""
+    if user:
+        s = _PLACEHOLDER_USER.sub(user, s)
+    for k in ("${USERPROFILE}", "$USERPROFILE", "${HOME}", "$HOME"):
+        s = s.replace(k, home)
+    if s.startswith("~"):
+        s = home + os.sep + s[1:].lstrip("\\/")
+    try:
+        s = os.path.expandvars(s)      # %LOCALAPPDATA% / ${APPDATA}
+    except Exception:                  # noqa: BLE001
+        logger.warning("展开环境变量失败（保留原值）", exc_info=True)
+    return s
+
+
 def _resolve_exe(cmd: str) -> str:
     """找可执行文件。Windows 上 npx 是 npx.CMD，直接 Popen 会报 WinError 193。"""
     if not cmd:
         return ""
+    cmd = expand_placeholders(cmd)
     if os.path.isabs(cmd):
         return cmd if os.path.exists(cmd) else ""
     p = shutil.which(cmd)
@@ -351,13 +396,24 @@ class _StdioClient:
 
     # ---------------- 进程 ----------------
     def _build_cmd(self) -> list:
-        exe = _resolve_exe(str(self.spec.get("command") or ""))
+        raw = str(self.spec.get("command") or "")
+        exe = _resolve_exe(raw)
         if not exe:
+            shown = expand_placeholders(raw)
+            # 完整路径 vs 命令名：两种失败原因完全不同，提示不能混。
+            # 以前一律说「缺 node/python 运行时」，用户装了 KuroCat 也被告知去装 node。
+            if os.path.isabs(shown) or re.match(r"^[A-Za-z]:[\\/]", shown):
+                raise RuntimeError(
+                    "本机没有这个程序：`%s`。它是完整路径而不是命令名，"
+                    "说明没装、或装在别的地方。三种处理：① 先装上它再点「测试连接」；"
+                    "② 装在别处 → 点「编辑」把命令改成真实路径；"
+                    "③ 它本身提供 HTTP 服务 → 把连接方式改成 http 并填地址。"
+                    % shown)
             raise RuntimeError(
                 "找不到命令 `%s`。stdio 类型的 MCP 服务器需要本机装好对应运行时"
                 "（node/npx、python/uvx…）。装好后再点「测试连接」。"
-                % (self.spec.get("command") or ""))
-        args = [str(a) for a in (self.spec.get("args") or [])]
+                % (shown or raw))
+        args = [expand_placeholders(str(a)) for a in (self.spec.get("args") or [])]
         # .cmd/.bat 必须交给 cmd 执行，否则 Popen 直接 193。
         # 用列表而不是 shell=True：参数不会被 shell 二次解析，避免注入。
         if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
@@ -1196,6 +1252,11 @@ def status() -> dict:
             "command": s.get("command") or "", "args": s.get("args") or [],
             "url": s.get("url") or "",
             "tool_count": len(tools),
+            # 命令指向的程序本机不存在（如 README 里抄来的路径、软件没装）——
+            # 前端据此标「程序未安装」，比只说「未连接」有用得多。
+            "command_missing": bool(
+                s.get("transport") == "stdio" and s.get("command")
+                and not _resolve_exe(str(s.get("command") or ""))),
             "tools": [t.get("name") for t in tools][:50],
             "connected": bool(c and c.alive()),
         })

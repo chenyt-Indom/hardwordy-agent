@@ -3,7 +3,7 @@
     {
       "name": "网页抓取",
       "transport": "stdio",
-      "command": "python",
+      "command": "C:\\Users\\19853\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
       "args": [
         "-m",
         "mcp_server_fetch"
@@ -16,7 +16,7 @@
       "pkg": "mcp-server-fetch",
       "runtime": "pypi",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
-      "id": "____"
+      "id": "fetch"
     },
     {
       "name": "知识图谱记忆",
@@ -34,7 +34,20 @@
       "pkg": "@modelcontextprotocol/server-memory",
       "runtime": "npm",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
-      "id": "______"
+      "id": "memory"
+    },
+    {
+      "name": "kurocat",
+      "transport": "stdio",
+      "timeout": 30,
+      "command": "C:\\Users\\<你的用户名>\\AppData\\Local\\KuroCat\\KuroCat.exe",
+      "args": [
+        "--mcp"
+      ],
+      "env": {},
+      "id": "kurocat",
+      "enabled": true,
+      "auto": true
     }
   ]
 }

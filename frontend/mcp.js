@@ -293,7 +293,7 @@
       const chips = [
         s.transport === "http" ? "http" : "stdio",
         (s.tool_count || 0) + " 个工具",
-        s.connected ? "已连接" : "未连接"
+        s.connected ? "已连接" : (s.command_missing ? "程序未安装" : "未连接")
       ];
       let tag = s.enabled
         ? '<span class="mcp-chip on">启用中</span>'
@@ -492,6 +492,8 @@
         '<option value="http"' + (isHttp ? " selected" : "") + ">http（远程地址）</option></select>" +
       '<div id="mcpFStdioBox"' + (isHttp ? " hidden" : "") + ">" +
         '<label>命令</label><input id="mcpFCmd" value="' + esc(d.command || "") + '" placeholder="npx">' +
+        '<div class="hint">从 README 抄来的路径可以直接贴：<code>&lt;你的用户名&gt;</code>、' +
+        '<code>%LOCALAPPDATA%</code>、<code>~</code> 保存时会自动换成真实路径。</div>' +
         '<label>参数（每行一个）</label><textarea id="mcpFArgs">' + esc(args) + "</textarea>" +
         '<label>环境变量（每行 KEY=VALUE）</label><textarea id="mcpFEnv">' + esc(env) + "</textarea>" +
       "</div>" +
@@ -675,14 +677,16 @@
 
     if (act === "test") {
       say("连接测试中（stdio 首次启动要几秒）…", "info");
-      const r = await post("/api/mcp/test", { id: id });
-      toolsCache[id] = null;
-      if (r.ok) {
-        say("连接成功，发现 " + r.count + " 个工具", "ok");
-      } else {
-        say("连接失败：" + (r.error || ""), "err");
-      }
-      return refreshAll();
+      const r = await post("/api/mcp/test", { id: id, job: 1 });
+      if (!r || !r.ok) return say((r && r.error) || "测试启动失败", "err");
+      watchJob(r.job, async (j) => {
+        toolsCache[id] = null;
+        const cnt = (j.result && j.result.count) || 0;
+        say(j.ok ? "连接成功，发现 " + cnt + " 个工具"
+                 : "连接失败：" + (j.error || ""), j.ok ? "ok" : "err");
+        await refreshAll();
+      });
+      return render();
     }
 
     if (act === "tools") {
@@ -753,11 +757,22 @@
       say("保存中…", "info");
       const r = await post("/api/mcp/save", body);
       if (!r.ok) return say("保存失败：" + (r.error || ""), "err");
-      const tr = await post("/api/mcp/test", { id: r.server.id });
       view = "tabs"; tab = "installed";
-      say(tr.ok ? "已保存，连接成功，发现 " + tr.count + " 个工具"
-                : "已保存，但连接失败：" + (tr.error || ""), tr.ok ? "ok" : "err");
-      return refreshAll();
+      job = { id: "", percent: 5, stage: "已保存，正在测试连接…", done: false, ok: false };
+      render();
+      const tr = await post("/api/mcp/test", { id: r.server.id, job: 1 });
+      if (!tr || !tr.ok) {
+        job = null;
+        say("已保存，但测试启动失败：" + ((tr && tr.error) || ""), "err");
+        return refreshAll();
+      }
+      watchJob(tr.job, async (j) => {
+        toolsCache[r.server.id] = null;
+        const cnt = (j.result && j.result.count) || 0;
+        say(j.ok ? "已保存，连接成功，发现 " + cnt + " 个工具"
+                 : "已保存，但连接失败：" + (j.error || ""), j.ok ? "ok" : "err");
+        await refreshAll();
+      });
     }
 
     if (act === "doimport" || act === "importurl") {
