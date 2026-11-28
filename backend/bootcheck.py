@@ -34,8 +34,24 @@ CRITICAL = ("mcp", "vector", "llm")   # 这几项挂了 = 红；其余挂了 = �
 
 
 # ---------------------------------------------------------------- 路径 / IO
+# ★ 2026-11-29 修：测试会把**替身检查项**跑出来的 red/yellow 假报告写进生产
+#   目录（bootcheck/latest.json + bootcheck.log），把真实的启动自检记录冲掉，
+#   界面上就显示「自检未通过」。根因是输出目录写死成 config.data("bootcheck")，
+#   测试没有隔离手段，只能往生产目录写。
+#   现在给一个显式的输出目录覆盖：测试用 set_output_dir(临时目录)，跑完还原。
+#   生产路径行为完全不变（没人调 set_output_dir 时还是 data/bootcheck）。
+_OUT_DIR = {"dir": ""}
+
+
+def set_output_dir(path: str = "") -> str:
+    """临时把自检的落盘目录指到别处（测试用）；传空串 = 恢复生产目录。"""
+    old = _OUT_DIR.get("dir") or ""
+    _OUT_DIR["dir"] = str(path or "")
+    return old
+
+
 def _dir() -> str:
-    d = config.data("bootcheck")
+    d = _OUT_DIR.get("dir") or config.data("bootcheck")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -79,6 +95,7 @@ def _append_log(report: dict) -> None:
     try:
         line = json.dumps({
             "at": report.get("at"), "status": report.get("status"),
+            "source": report.get("source") or "boot",
             "elapsed_ms": report.get("elapsed_ms"),
             "checks": [{"id": c.get("id"), "ok": c.get("ok"),
                         "ms": c.get("ms"), "detail": c.get("detail")}
@@ -296,8 +313,13 @@ def get_recall(force: bool = False) -> dict:
 
 
 # ---------------------------------------------------------------- 总流程
-def run(retry: int = 1, with_recall: bool = True, force_recall: bool = False) -> dict:
-    """跑一遍全量自检，返回报告并落盘。"""
+def run(retry: int = 1, with_recall: bool = True, force_recall: bool = False,
+        source: str = "boot") -> dict:
+    """跑一遍全量自检，返回报告并落盘。
+
+    source="test" 表示这是回归测试跑的（配合 set_output_dir 隔离），
+    正常启动/手动自检都是 "boot"。
+    """
     t0 = time.time()
     results = []
     for cid, fn in CHECKS:
@@ -326,6 +348,7 @@ def run(retry: int = 1, with_recall: bool = True, force_recall: bool = False) ->
         "boot_id": "%s-%d" % (time.strftime("%Y%m%d%H%M%S"), os.getpid()),
         "elapsed_ms": int((time.time() - t0) * 1000),
         "status": status,
+        "source": source,
         "summary": "%d/%d 项通过" % (passed, len(results)),
         "checks": results,
         "recall": recall,

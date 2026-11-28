@@ -35,19 +35,6 @@
       "runtime": "npm",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
       "id": "memory"
-    },
-    {
-      "name": "kurocat",
-      "transport": "stdio",
-      "timeout": 30,
-      "command": "C:\\Users\\<你的用户名>\\AppData\\Local\\KuroCat\\KuroCat.exe",
-      "args": [
-        "--mcp"
-      ],
-      "env": {},
-      "id": "kurocat",
-      "enabled": true,
-      "auto": true
     }
   ]
 }

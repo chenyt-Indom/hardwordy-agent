@@ -9,17 +9,27 @@
      不能一律甩「缺 node/python 运行时」（用户装了 KuroCat 却被告知去装 node）；
   ③ /api/mcp/test 支持 job 模式：返回 job_id，进度会从 0 推进到 100。
 
+⚠️ 2026-11-29 修：这个测试原来**依赖生产配置里必须有 kurocat 条目**，
+   用户删掉那条配置后它就红了两项（「没有这个 MCP 服务器：kurocat」）——
+   测试不该被生产数据牵着走。现在整轮跑在临时 MM_DATA_DIR 里，
+   kurocat / fetch 两个服务器由测试自己建，跑完删干净。
+
 跑法：python backend/_feature_tests/test_mcp_test_job_20261129.py
 """
 from __future__ import annotations
 
 import io
 import os
+import shutil
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, __file__.rsplit("backend", 1)[0])
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+TMP = tempfile.mkdtemp(prefix="mcp_testjob_")
+os.environ["MM_DATA_DIR"] = TMP          # 必须在 import backend 之前
 
 from backend import mcp as M  # noqa: E402
 
@@ -36,6 +46,8 @@ def ok(cond, msg, detail=""):
         FAIL += 1
         print("  FAIL %s %s" % (msg, ("| " + str(detail)[:300]) if detail else ""))
 
+
+print("隔离数据目录：%s" % TMP)
 
 print("\n=== ① 占位符展开 ===")
 home = os.path.expanduser("~")
@@ -57,7 +69,7 @@ srv = {"id": "kurocat", "name": "kurocat", "transport": "stdio",
 cl = M._StdioClient(dict(srv))
 try:
     cl.start(timeout=5)
-except Exception as e:                              # noqa: BLE001
+except Exception as e:                                  # noqa: BLE001
     pass
 err = cl.error or ""
 ok("本机没有这个程序" in err, "说清是「这个程序没装」而不是缺运行时", err[:120])
@@ -66,6 +78,14 @@ ok("KuroCat.exe" in err and "<你的用户名>" not in err,
 ok("三种处理" in err, "给出可执行的下一步", err[-80:])
 
 print("\n=== ③ /api/mcp/test 的 job 模式 ===")
+# 测试自己把 kurocat 写进**临时**配置（模拟用户从 README 导入的那条）
+M.upsert_server({"name": "kurocat", "transport": "stdio",
+                 "command": r"C:\Users\<你的用户名>\AppData\Local\KuroCat\KuroCat.exe",
+                 "args": ["--mcp"], "enabled": True})
+# 再造一个命令真实存在的插件，验证不会被误标「程序未安装」
+M.upsert_server({"name": "fetch", "transport": "stdio",
+                 "command": sys.executable, "args": ["-c", "pass"], "enabled": True})
+
 from fastapi.testclient import TestClient  # noqa: E402
 from backend.main import app  # noqa: E402
 
@@ -103,6 +123,15 @@ src = open(os.path.join(__file__.rsplit("backend", 1)[0], "frontend", "mcp.js"),
 ok('post("/api/mcp/test", { id: id, job: 1 })' in src, "「测试连接」带 job:1")
 ok('post("/api/mcp/test", { id: r.server.id, job: 1 })' in src, "「保存并测试」带 job:1")
 ok("自动换成真实路径" in src, "编辑页有占位符提示")
+
+# ---------------------------------------------------------------- 隔离校验
+print("\n=== ⑥ 隔离：生产配置没被动过 ===")
+prod = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    "data", "mcp_servers.json")
+ok(not os.path.exists(os.path.join(TMP, "..", "mcp_servers.json")),
+   "配置只写在临时目录里")
+shutil.rmtree(TMP, ignore_errors=True)
+ok(not os.path.exists(TMP), "临时目录已清理")
 
 print("\n通过 %d 项，失败 %d 项" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

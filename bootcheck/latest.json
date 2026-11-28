@@ -1,21 +1,20 @@
 {
   "ok": true,
-  "at": "2026-11-29 04:30:00",
-  "boot_id": "20261129043000-55512",
-  "elapsed_ms": 2290,
-  "status": "red",
-  "summary": "3/4 项通过",
+  "at": "2026-11-29 04:37:01",
+  "boot_id": "20261129043701-55360",
+  "elapsed_ms": 292,
+  "status": "green",
+  "summary": "4/4 项通过",
   "checks": [
     {
       "id": "mcp",
       "name": "MCP 插件",
-      "ok": false,
-      "level": "fail",
-      "detail": "成功：网页抓取（1 个工具）、知识图谱记忆（9 个工具）；失败：kurocat：本机没有这个程序：`C:\\Users\\19853\\AppData\\Local\\KuroCat\\KuroCat.exe`。它是完整路径而不是命令名，说明没装、或装在别的地方。三种处理：① 先装上它再点「测试连接」；② 装在别处 → 点「编辑」把命令改成真实路径；③ 它本身提供 HTTP 服务 → 把连接方式改成 http",
-      "ms": 15,
-      "servers": 3,
-      "failed": 1,
-      "retried": true
+      "ok": true,
+      "level": "ok",
+      "detail": "网页抓取（1 个工具）、知识图谱记忆（9 个工具）",
+      "ms": 18,
+      "servers": 2,
+      "failed": 0
     },
     {
       "id": "vector",
@@ -23,7 +22,7 @@
       "ok": true,
       "level": "ok",
       "detail": "onnx / bge-small-zh-v1.5 / 512 维",
-      "ms": 2
+      "ms": 11
     },
     {
       "id": "kb",
@@ -31,7 +30,7 @@
       "ok": true,
       "level": "ok",
       "detail": "1 篇 / 6 块，试检索返回 0 条",
-      "ms": 2
+      "ms": 3
     },
     {
       "id": "llm",
@@ -39,12 +38,12 @@
       "ok": true,
       "level": "ok",
       "detail": "qwen3-vl:8b · 本地 · 就绪",
-      "ms": 990
+      "ms": 257
     }
   ],
   "recall": {
-    "ts": 1795897788.731303,
-    "at": "2026-11-29 04:29:48",
+    "ts": 1795898217.172545,
+    "at": "2026-11-29 04:36:57",
     "cached": true,
     "mcp": {
       "n": 10,

@@ -414,9 +414,16 @@
     return h;
   }
 
+  // 必填项数量：need 里带 auto 的（比如 SQLite 的 .db 路径）**不算必填** ——
+  // 留空由后端自动配好（用户 2026-11-29：「DB文件地址我不想要手动填啊」）。
+  function mustFill(x) {
+    const nd = (x.need || []).filter((n) => !n.auto).length;
+    return nd + Object.keys(x.env || {}).length;
+  }
+
   function recCard(x, src) {
     const rt = x.runtime === "pypi" ? "Python" : x.runtime === "git" ? "GitHub" : "npm";
-    const needs = (x.need || []).length;
+    const needs = (x.need || []).filter((n) => !n.auto).length;
     const envs = Object.keys(x.env || {}).length;
     const tip = (needs || envs)
       ? '<span class="mcp-chip warn">需填 ' + (needs + envs) + " 项配置</span>" : "";
@@ -527,9 +534,16 @@
     const envs = it.env || {};
     let fields = "";
     needs.forEach((nd) => {
-      fields += '<label>' + esc(nd.label || nd.key) + " *</label>" +
+      const auto = !!nd.auto;
+      fields += '<label>' + esc(nd.label || nd.key) + (auto ? "" : " *") + "</label>" +
         '<input data-param="' + esc(nd.key) + '" value="' +
-        esc(installParams[nd.key] || nd.default || "") + '">';
+        esc(installParams[nd.key] || nd.default || "") + '"' +
+        (auto ? ' placeholder="留空自动配置' +
+                 (nd.auto_value ? "：" + esc(nd.auto_value) : "") + '"' : "") + ">";
+      if (auto && nd.auto_value) {
+        fields += '<div class="hint">不填就用这个：<code>' + esc(nd.auto_value) +
+          "</code>（文件不存在会自动建好，不用你动手）</div>";
+      }
     });
     Object.keys(envs).forEach((k) => {
       fields += '<label>' + esc(k) + " — " + esc(envs[k]) + "</label>" +
@@ -632,7 +646,7 @@
         .find((x) => x.key === key);
       if (!item) return say("找不到这个插件条目", "err");
       installTarget = item; installParams = {}; job = null;
-      const needCount = (item.need || []).length + Object.keys(item.env || {}).length;
+      const needCount = mustFill(item);
       if (!needCount) { view = "install"; render(); return doInstall(); }
       view = "install"; return render();
     }
@@ -804,7 +818,8 @@
     el.querySelectorAll("[data-param]").forEach((inp) => {
       params[inp.getAttribute("data-param")] = inp.value.trim();
     });
-    const need = (it.need || []).filter((nd) => !params[nd.key]);
+    // 自动配置项（nd.auto）留空是**正常**的 —— 后端会自己配好，别在这里拦
+    const need = (it.need || []).filter((nd) => !params[nd.key] && !nd.auto);
     if (need.length) return say("还有必填项没填：" + need.map((x) => x.label || x.key).join("、"), "err");
     const envMiss = Object.keys(it.env || {}).filter((k) => !params[k]);
     if (envMiss.length) return say("这些密钥必须填：" + envMiss.join("、"), "err");
@@ -815,7 +830,10 @@
     watchJob(r.job, async (j) => {
       if (j.ok) {
         const res = j.result || {};
-        say("接入成功：" + it.name + "，发现 " + (res.count || 0) + " 个工具", "ok");
+        const af = res.auto_filled || {};
+        const afKeys = Object.keys(af);
+        say("接入成功：" + it.name + "，发现 " + (res.count || 0) + " 个工具" +
+            (afKeys.length ? "；已自动配置 " + afKeys.map((k) => af[k]).join("、") : ""), "ok");
         view = "tabs"; tab = "installed"; installTarget = null;
         recs = recs.filter((x) => x.key !== it.key);
         await refreshAll();
@@ -873,7 +891,7 @@
       const item = (cat.items || []).find((x) => x.key === key);
       if (!item) { say("没找到这个插件，去市场搜一下", "err"); return render(); }
       installTarget = item; installParams = {}; job = null;
-      const needCount = (item.need || []).length + Object.keys(item.env || {}).length;
+      const needCount = mustFill(item);
       if (!needCount) { view = "install"; render(); return doInstall(); }
       view = "install"; render();
       say("填好下面的配置，点「确认接入」", "info");

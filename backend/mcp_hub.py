@@ -131,7 +131,10 @@ CATALOG = [
         "desc": "对本地 SQLite 文件执行查询、看表结构、做数据分析。",
         "tags": ["数据库", "sqlite", "查询", "sql", "数据"],
         "args": ["mcp-server-sqlite", "--db-path", "{PATH}"],
-        "need": [{"key": "PATH", "label": ".db 文件路径", "default": ""}],
+        # auto=sqlite_db：留空时后端自动在 data/mcp/sqlite/ 下建一个空库并填进去。
+        # 用户原话（2026-11-29）：「DB文件地址我不想要手动填啊，接入时自动配置不好吗」
+        "need": [{"key": "PATH", "label": ".db 文件路径（留空自动创建）",
+                  "default": "", "auto": "sqlite_db"}],
         "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
     },
     {
@@ -628,14 +631,64 @@ def job_status(jid: str) -> dict:
         return {"ok": True, "job": dict(j)}
 
 
-def _fill_args(item: dict, params: dict) -> list:
-    """把模板里的 {XXX} 换成用户给的值。缺必填项直接报错，不猜。"""
+def auto_value(item: dict, nd: dict, create: bool = True) -> str:
+    """算某个 need 项的**自动配置值**（用户不用手填）。
+
+    为什么要有（2026-11-29 用户原话）：
+        「DB文件地址我不想要手动填啊，接入时自动配置不好吗」
+    之前 sqlite 的 --db-path 必须用户自己填一个 .db 路径，填不对还连不上。
+    现在 need 里写 `"auto": "sqlite_db"`，这里就给一个应用自己的可写路径，
+    并且**真的把空库建出来**（0 字节文件就是合法的空 SQLite 库，
+    mcp-server-sqlite 打开时会自动初始化表结构）。
+
+    create=False 只算路径、不落盘 —— 市场列表预览用，避免光看一眼就建文件。
+    """
+    kind = str((nd or {}).get("auto") or "").strip()
+    if not kind:
+        return ""
+    if kind != "sqlite_db":
+        logger.warning("未知的自动配置类型：%s（当作没配）", kind)
+        return ""
+    key = re.sub(r"[^\w.-]+", "_", str(item.get("key") or "mcp")).strip("._") or "mcp"
+    key = re.sub(r"\.{2,}", ".", key)          # 别让文件名里留 `..` 片段
+    try:
+        from . import config
+        if create:
+            p = config.data("mcp", "sqlite", key + ".db")   # data() 会顺手建父目录
+        else:
+            # 预览：只拼路径，连空目录都不建（用户只是看一眼列表）
+            p = os.path.join(config.data_root(), "mcp", "sqlite", key + ".db")
+    except Exception:                                   # noqa: BLE001
+        logger.warning("算自动 .db 路径失败", exc_info=True)
+        return ""
+    if create:
+        try:
+            if not os.path.exists(p):
+                with open(p, "ab"):
+                    pass
+        except OSError:
+            logger.warning("自动创建空库失败：%s", p, exc_info=True)
+            return ""
+    return p
+
+
+def _fill_args(item: dict, params: dict, auto_used: dict = None) -> list:
+    """把模板里的 {XXX} 换成用户给的值。
+
+    取值顺序：用户填的 → need 里的 default → **自动配置**（auto_value）。
+    只有三者都拿不到才报错 —— 别把「本该自动配的东西」当必填卡住用户。
+    auto_used 传了 dict 时，会把自动填的值记进去，安装完成后回给前端显示。
+    """
     params = params or {}
     vals = {}
     for nd in (item.get("need") or []):
         v = str(params.get(nd["key"]) or nd.get("default") or "").strip()
         if not v:
-            raise ValueError("缺少参数：%s" % nd.get("label") or nd["key"])
+            v = auto_value(item, nd)
+            if v and auto_used is not None:
+                auto_used[nd["key"]] = v
+        if not v:
+            raise ValueError("缺少参数：%s" % (nd.get("label") or nd["key"]))
         vals[nd["key"]] = v
     out = []
     for a in (item.get("args") or []):
@@ -697,10 +750,14 @@ def install(item_key: str, params: dict = None, job_id: str = "",
     if not item:
         return {"ok": False, "error": "清单里没有这个插件：%s" % item_key}
     params = params or {}
+    auto_used = {}
     try:
-        args = _fill_args(item, params)
+        args = _fill_args(item, params, auto_used)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
+    if auto_used:
+        logger.info("自动配置 %s：%s", item.get("key"),
+                    "、".join("%s=%s" % kv for kv in auto_used.items()))
 
     env = {}
     for k, desc in (item.get("env") or {}).items():
@@ -781,6 +838,7 @@ def install(item_key: str, params: dict = None, job_id: str = "",
 
     return {"ok": True, "id": srv["id"], "name": srv["name"],
             "count": len(tools),
+            "auto_filled": auto_used,
             "tools": [{"name": t.get("name"),
                        "desc": str(t.get("description") or "")[:160]}
                       for t in tools]}
@@ -1240,6 +1298,15 @@ def catalog(query: str = "", include_github: bool = True,
 
     def _decorate(c, s, hits):
         d = dict(c)
+        if d.get("need"):
+            nds = []
+            for nd in d["need"]:
+                nd2 = dict(nd)
+                if nd2.get("auto") and not nd2.get("default"):
+                    # 只算路径不落盘：光看一眼列表不该在磁盘上建文件
+                    nd2["auto_value"] = auto_value(c, nd2, create=False)
+                nds.append(nd2)
+            d["need"] = nds
         d["installed"] = c["key"] in installed
         d["rejected"] = c["key"] in rejected
         d["source"] = "builtin"
