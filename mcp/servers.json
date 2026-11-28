@@ -1,0 +1,22 @@
+{
+  "servers": [
+    {
+      "name": "网页抓取",
+      "transport": "stdio",
+      "command": "python",
+      "args": [
+        "-m",
+        "mcp_server_fetch"
+      ],
+      "env": {},
+      "timeout": 60,
+      "enabled": true,
+      "auto": true,
+      "hub_key": "fetch",
+      "pkg": "mcp-server-fetch",
+      "runtime": "pypi",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "id": "____"
+    }
+  ]
+}

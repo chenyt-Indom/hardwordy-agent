@@ -1909,10 +1909,12 @@
       // ★ 2026-11-23：taskcard.js = 「任务结束卡」（重启后复核「已验证」/「未通过」）。
       //   它自己轮询后端待播报队列、自己往 #messages 追加一条卡片，
       //   不改任何布局骨架，也不依赖 app.js 的内部函数。
-      ["/static/livecard.js", "/static/app.js", "/static/artifacts.js",
-       "/static/featpanel.js", "/static/jobplan.js",
-       "/static/iterjournal.js", "/static/taskcard.js",
-       "/static/mcp.js"].forEach(function (src) {
+      // ★ 2026-11-29：mcp.js 必须在 app.js **之前** —— app.js 渲染历史消息时
+      //   遇到 ```mcp_rec 要调 window.__mcpRecCard，晚了卡片会渲染成空白。
+      //   （mcp.js 自己在 DOM 里找 #mcpBtn，那时按钮已经在页面上了，安全。）
+      ["/static/livecard.js", "/static/mcp.js", "/static/app.js",
+       "/static/artifacts.js", "/static/featpanel.js", "/static/jobplan.js",
+       "/static/iterjournal.js", "/static/taskcard.js"].forEach(function (src) {
         document.write('<script src="' + src + '?v=' + v + '"><\/script>');
       });
     })();

@@ -45,6 +45,22 @@ _LEVEL_ORDER = {"high": 0, "mid": 1, "low": 2, "info": 3}
 # （已被 `_extract_all_locked` 取代，但文件不许改，只能跳过）。
 _SKIP_FILES = {"selfdev.py", "restore.py"}
 
+# 验证用的临时探针前缀（basename 以它开头 = 手搓来跑一次的脚本，不是产品代码）。
+# 教训「跑分退步（低于上一版）」：这些探针一旦被扫进静态分，改它没有意义，
+# 还会**永久压分**（每条 info 级 silent-except -0.5 分），而分数掉下去又会
+# 触发「跑分退步」教训 + 自动修复 —— 白烧 token，还可能把好代码改坏。
+# 所以：**所有**静态扫描入口都一律跳过它们（Python / JS / 前端引用计数），
+# 不能一个入口跳、另一个入口又把探针数进去（那等于没跳）。
+_SCRATCH_PREFIXES = ("_tmp_", "_probe_")
+
+
+def _is_scratch(p) -> bool:
+    """basename 以 _tmp_ / _probe_ 开头 → 临时探针，静态扫描一律跳过。"""
+    try:
+        return Path(p).name.startswith(_SCRATCH_PREFIXES)
+    except Exception:                                   # noqa: BLE001 拿不到 basename 就当产品代码
+        return False
+
 
 def _py_files():
     out = []
@@ -70,7 +86,7 @@ def _py_files():
         #   删之前它们各被算一条 info 级 silent-except（-0.5 分/条，合计 -1.5），
         #   是当时总分一直卡在 193.05 的直接原因；删掉后计分口径里就没有这三条了。
         #   下面这行前缀跳过仍然保留 —— 万一以后又有人手搓探针，也不会再进静态分。
-        if p.name.startswith(("_tmp_", "_probe_")):
+        if _is_scratch(p):
             continue
         try:
             if p.stat().st_size > _MAX_BYTES:
@@ -97,7 +113,7 @@ def _ref_files():
                  "sessions", "image_library", "dist", "vendor", "_internal"}
     try:
         for p in sorted(_ROOT.glob("*.py")):
-            if p.name.startswith(("_tmp_", "_probe_")):
+            if _is_scratch(p):
                 continue
             try:
                 if p.stat().st_size <= _MAX_BYTES:
@@ -108,6 +124,10 @@ def _ref_files():
             if p.suffix not in (".js", ".html"):
                 continue
             if any(x in p.parts for x in skip_dirs):
+                continue
+            # ★ 2026-11-29 补：`frontend/_tmp_x.js` 这种探针同样不是产品代码。
+            #   它会被算进引用计数，把「没人引用的死函数」判定搅乱。
+            if _is_scratch(p):
                 continue
             try:
                 if p.stat().st_size <= _MAX_BYTES:
@@ -122,6 +142,14 @@ def _ref_files():
 def _js_files():
     out = []
     for p in sorted(_FRONTEND.rglob("*.js")):
+        # ★ 2026-11-29 补（教训「跑分退步（低于上一版）」）：前端探针
+        #   （`frontend/_tmp_*.js` / `_probe_*.js`）也是手搓的临时文件，
+        #   原来是**唯一**没跳过的扫描入口 —— 它会被 `node --check` 和
+        #   「前端调了不存在的路由」查，一处语法错就报 high/mid，
+        #   于是一个跟产品无关的探针能把静态分压下去 → 判成「跑分退步」
+        #   → 触发一轮自动修复。前缀跳过必须**一律**，不留例外入口。
+        if _is_scratch(p):
+            continue
         try:
             if p.stat().st_size > _MAX_BYTES:
                 continue

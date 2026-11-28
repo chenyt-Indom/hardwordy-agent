@@ -38,6 +38,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -199,10 +200,35 @@ def delete_server(sid: str) -> bool:
 # =====================================================================
 #  stdio 客户端
 # =====================================================================
+def py_exe() -> str:
+    """本应用自己用的 python 解释器。
+
+    不能用 shutil.which("python") 了事：Windows 上它经常命中
+    `%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python.exe` —— 那是应用商店的**占位符**，
+    跑起来只会弹商店或立刻退出。实测这台机器就是：which("python") 指向 WindowsApps，
+    真正能装包的解释器在 Programs\\Python314 下。用错解释器 → pip 装不上 →
+    MCP 进程一起来就 ModuleNotFoundError 退出 → 前端只看到「读流已关闭」。
+    """
+    exe = str(sys.executable or "")
+    if exe.lower().endswith("pythonw.exe"):
+        cand = exe[:-len("pythonw.exe")] + "python.exe"
+        if os.path.exists(cand):
+            exe = cand
+    if exe and os.path.exists(exe) and "windowsapps" not in exe.lower():
+        return exe
+    for c in ("python", "python3", "py"):
+        p = shutil.which(c)
+        if p and "windowsapps" not in p.lower():
+            return p
+    return exe or ""
+
+
 def _resolve_exe(cmd: str) -> str:
     """找可执行文件。Windows 上 npx 是 npx.CMD，直接 Popen 会报 WinError 193。"""
     if not cmd:
         return ""
+    if os.path.isabs(cmd):
+        return cmd if os.path.exists(cmd) else ""
     p = shutil.which(cmd)
     if p:
         return p
@@ -250,6 +276,11 @@ class _StdioClient:
             return True
         self.ready = False
         self.error = ""
+        # 上一次失败时，_reader 的 finally 会往 _resp 里塞 __closed__。
+        # 不清掉的话，新进程明明健康，request() 也会立刻抛「读流已关闭」——
+        # 用户点多少次重试都是同一句错，永远连不上。
+        with self._cv:
+            self._resp.clear()
         try:
             cmd = self._build_cmd()
         except Exception as e:                      # noqa: BLE001
@@ -287,7 +318,7 @@ class _StdioClient:
             self.ready = True
             return True
         except Exception as e:                      # noqa: BLE001
-            self.error = "握手失败：%s" % e
+            self.error = "握手失败：%s%s" % (e, self._stderr_hint())
             self.stop()
             return False
 
@@ -324,6 +355,28 @@ class _StdioClient:
                     del self._stderr_tail[:-40]
         except Exception:
             pass
+
+    def _stderr_hint(self) -> str:
+        """把子进程的 stderr 尾巴和退出码拼进错误信息。
+
+        没有它，用户只能看到「读流已关闭」—— 分不清是包没装、命令不存在、
+        还是首次下载太慢。而 stderr 里往往明明白白写着 No module named xxx。
+        """
+        bits = []
+        code = None
+        try:
+            if self.proc:
+                code = self.proc.poll()
+        except Exception:
+            pass
+        if code is not None:
+            bits.append("进程已退出，退出码 %s" % code)
+        tail = [str(s) for s in self._stderr_tail if str(s).strip()][-6:]
+        if tail:
+            bits.append("stderr: " + " | ".join(tail)[-900:])
+        elif self.proc is not None:
+            bits.append("进程还在但没回话，可能是首次下载依赖太慢")
+        return ("（%s）" % "；".join(bits)) if bits else ""
 
     def _send(self, obj: dict):
         data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")

@@ -1,0 +1,1018 @@
+# -*- coding: utf-8 -*-
+"""MCP 插件市场 —— 发现 / 安装 / 版本检测 / 更新 / 推荐。
+
+## 这个模块和 mcp.py 的分工
+    mcp.py      协议层：连服务器、拉工具、转发调用（"怎么用"）
+    mcp_hub.py  运营层：有什么可装、装到哪、有没有新版、推荐什么（"装什么"）
+
+## 三条设计约束（都是踩过的坑）
+
+1. **内置清单必须是真的**。清单里的每个包都逐个查过 npm / PyPI 注册表
+   （见 2026-11-28 那次核对：`server-fetch` / `server-sqlite` / `server-sentry`
+   在 npm 上根本不存在，属于"名字听着合理但装了必失败"，因此不入清单）。
+   清单条目只描述"怎么起这个服务器"，装的时候仍然会真连一次，失败如实报错。
+
+2. **进度必须可观测**。`npx` 首次拉包可能几十秒，同步接口会让前端像卡死。
+   所以安装/更新都走后台线程 + `_JOBS` 状态表，前端轮询拿 stage/percent。
+   job 只保留最近 40 个，避免内存无限长。
+
+3. **版本检测要能离线降级**。查不到注册表不是"没有更新"，是"查不到" ——
+   两种状态必须分开报（`unknown` vs `latest`），否则用户会以为已经是最新版。
+
+## 数据落点
+    data/mcp/servers.json     服务器配置（mcp.py 维护，这里只读 + 通过它写）
+    data/mcp/hub_state.json   拒绝过的推荐、上次检测时间、各服务器的已装版本
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+from . import config
+
+logger = logging.getLogger(__name__)
+
+_LOCK = threading.RLock()
+_JOBS = {}          # job_id -> dict
+_JOB_ORDER = []     # 只留最近 40 个
+
+JOB_KEEP = 40
+
+# =====================================================================
+#  内置精选清单
+# =====================================================================
+# 字段说明：
+#   key     稳定标识（推荐/拒绝记录用它，改名不影响）
+#   runtime npm / pypi / http
+#   args    启动参数模板，{XXX} 会被 need 里用户填的值替换
+#   need    安装时必须补的参数（没有默认值就一定要用户填）
+#   env     需要用户填的环境变量（KEY=说明）
+# ⚠️ 只放**核实过真实存在**的包。新增前先查一次注册表。
+CATALOG = [
+    {
+        "key": "filesystem",
+        "name": "文件系统",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-filesystem",
+        "desc": "读写本机指定目录里的文件：列目录、读内容、搜索、新建、移动。沙箱限定在你给的目录内。",
+        "tags": ["文件", "本地", "目录", "读写", "搜索", "整理"],
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "{PATH}"],
+        "need": [{"key": "PATH", "label": "允许访问的目录（绝对路径）", "default": ""}],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+    },
+    {
+        "key": "memory",
+        "name": "知识图谱记忆",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-memory",
+        "desc": "把实体和关系存成知识图谱，跨会话记住人和事。适合长期项目里的关系梳理。",
+        "tags": ["记忆", "知识图谱", "实体", "关系", "长期"],
+        "args": ["-y", "@modelcontextprotocol/server-memory"],
+        "need": [],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+    },
+    {
+        "key": "sequential-thinking",
+        "name": "分步思考",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-sequential-thinking",
+        "desc": "把复杂问题拆成可回溯的思考步骤，支持中途修正。适合推理链较长的任务。",
+        "tags": ["思考", "推理", "拆解", "步骤", "规划"],
+        "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+        "need": [],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+    },
+    {
+        "key": "fetch",
+        "name": "网页抓取",
+        "runtime": "pypi",
+        "pkg": "mcp-server-fetch",
+        "desc": "抓网页并转成干净的 Markdown，长文自动截断。比直接请求更适合读文章正文。",
+        "tags": ["网页", "抓取", "读取", "文章", "markdown", "url"],
+        "args": ["mcp-server-fetch"],
+        "need": [],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+    },
+    {
+        "key": "git",
+        "name": "Git 仓库",
+        "runtime": "pypi",
+        "pkg": "mcp-server-git",
+        "desc": "对本地 git 仓库做状态查看、提交历史、diff、分支切换等操作。",
+        "tags": ["git", "代码", "仓库", "提交", "版本", "diff"],
+        "args": ["mcp-server-git", "--repository", "{PATH}"],
+        "need": [{"key": "PATH", "label": "本地仓库路径", "default": ""}],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+    },
+    {
+        "key": "time",
+        "name": "时间与时区",
+        "runtime": "pypi",
+        "pkg": "mcp-server-time",
+        "desc": "查任意时区的当前时间、做时区换算。",
+        "tags": ["时间", "时区", "日期", "换算"],
+        "args": ["mcp-server-time"],
+        "need": [],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+    },
+    {
+        "key": "sqlite",
+        "name": "SQLite 数据库",
+        "runtime": "pypi",
+        "pkg": "mcp-server-sqlite",
+        "desc": "对本地 SQLite 文件执行查询、看表结构、做数据分析。",
+        "tags": ["数据库", "sqlite", "查询", "sql", "数据"],
+        "args": ["mcp-server-sqlite", "--db-path", "{PATH}"],
+        "need": [{"key": "PATH", "label": ".db 文件路径", "default": ""}],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
+    },
+    {
+        "key": "github",
+        "name": "GitHub",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-github",
+        "desc": "查仓库、看 issue / PR、读文件、搜索代码。需要 Personal Access Token。",
+        "tags": ["github", "仓库", "issue", "pr", "代码", "开源"],
+        "args": ["-y", "@modelcontextprotocol/server-github"],
+        "need": [],
+        "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "GitHub 个人访问令牌"},
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/github",
+    },
+    {
+        "key": "gitlab",
+        "name": "GitLab",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-gitlab",
+        "desc": "GitLab 的仓库、合并请求、issue 操作。需要 GitLab Token。",
+        "tags": ["gitlab", "仓库", "mr", "issue", "代码"],
+        "args": ["-y", "@modelcontextprotocol/server-gitlab"],
+        "need": [],
+        "env": {"GITLAB_PERSONAL_ACCESS_TOKEN": "GitLab 访问令牌",
+                "GITLAB_API_URL": "GitLab 地址（自建才需要）"},
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/gitlab",
+    },
+    {
+        "key": "brave-search",
+        "name": "Brave 搜索",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-brave-search",
+        "desc": "独立于当前联网工具的网页 / 新闻搜索。需要 Brave API Key。",
+        "tags": ["搜索", "网页", "新闻", "检索"],
+        "args": ["-y", "@modelcontextprotocol/server-brave-search"],
+        "need": [],
+        "env": {"BRAVE_API_KEY": "Brave Search API Key"},
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search",
+    },
+    {
+        "key": "puppeteer",
+        "name": "浏览器自动化",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-puppeteer",
+        "desc": "真的开一个浏览器：点按钮、填表单、截图、抓渲染后的页面。适合动态站点。",
+        "tags": ["浏览器", "自动化", "截图", "点击", "表单", "渲染"],
+        "args": ["-y", "@modelcontextprotocol/server-puppeteer"],
+        "need": [],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/puppeteer",
+    },
+    {
+        "key": "postgres",
+        "name": "PostgreSQL",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-postgres",
+        "desc": "连 PostgreSQL 读表结构、跑只读查询。",
+        "tags": ["数据库", "postgres", "查询", "sql"],
+        "args": ["-y", "@modelcontextprotocol/server-postgres", "{DSN}"],
+        "need": [{"key": "DSN", "label": "连接串（postgresql://用户:密码@主机/库）", "default": ""}],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/postgres",
+    },
+    {
+        "key": "slack",
+        "name": "Slack",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-slack",
+        "desc": "读频道消息、发消息、查用户。需要 Slack Bot Token。",
+        "tags": ["slack", "消息", "团队", "频道", "聊天"],
+        "args": ["-y", "@modelcontextprotocol/server-slack"],
+        "need": [],
+        "env": {"SLACK_BOT_TOKEN": "Slack Bot Token",
+                "SLACK_TEAM_ID": "Slack Team ID"},
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/slack",
+    },
+    {
+        "key": "google-maps",
+        "name": "Google 地图",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-google-maps",
+        "desc": "地址解析、周边搜索、路线规划。需要 Google Maps API Key。",
+        "tags": ["地图", "路线", "周边", "地址", "导航"],
+        "args": ["-y", "@modelcontextprotocol/server-google-maps"],
+        "need": [],
+        "env": {"GOOGLE_MAPS_API_KEY": "Google Maps API Key"},
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/google-maps",
+    },
+    {
+        "key": "redis",
+        "name": "Redis",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-redis",
+        "desc": "读写 Redis 键值、查结构。",
+        "tags": ["redis", "缓存", "键值", "数据库"],
+        "args": ["-y", "@modelcontextprotocol/server-redis", "{URL}"],
+        "need": [{"key": "URL", "label": "Redis 地址（redis://localhost:6379）", "default": ""}],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/redis",
+    },
+    {
+        "key": "everything",
+        "name": "协议演示（everything）",
+        "runtime": "npm",
+        "pkg": "@modelcontextprotocol/server-everything",
+        "desc": "官方测试服务器，覆盖 MCP 的全部能力。用来验证接入链路是否正常。",
+        "tags": ["测试", "演示", "调试", "协议"],
+        "args": ["-y", "@modelcontextprotocol/server-everything"],
+        "need": [],
+        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
+    },
+]
+
+_BY_KEY = {c["key"]: c for c in CATALOG}
+
+
+# =====================================================================
+#  路径 / 读写
+# =====================================================================
+def _dir() -> str:
+    d = config.data("mcp")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _state_path() -> str:
+    return os.path.join(_dir(), "hub_state.json")
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _write_json(path, obj) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp%d" % (os.getpid() % 10000)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def load_state() -> dict:
+    d = _read_json(_state_path(), {})
+    if not isinstance(d, dict):
+        d = {}
+    d.setdefault("rejected", [])
+    d.setdefault("installed", {})     # key -> {"version": "x", "at": 0}
+    d.setdefault("checked_at", 0)
+    return d
+
+
+def save_state(d: dict) -> None:
+    _write_json(_state_path(), d)
+
+
+# =====================================================================
+#  网络（可注入，方便离线测试）
+# =====================================================================
+def _http_json(url: str, timeout: int = 15):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "local-multimodal-assistant/mcp-hub",
+        "Accept": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _npm_url(pkg: str) -> str:
+    # scoped 包里的 "/" 必须编码，否则会被当成路径分隔符打到 404
+    return "https://registry.npmjs.org/%s/latest" % urllib.parse.quote(pkg, safe="@")
+
+
+def _pypi_url(pkg: str) -> str:
+    return "https://pypi.org/pypi/%s/json" % urllib.parse.quote(pkg, safe="")
+
+
+def remote_version(item: dict, fetch=None) -> dict:
+    """查最新版本。返回 {ok, version, error}；查不到是 unknown，不是"最新"。"""
+    fetch = fetch or _http_json
+    rt = item.get("runtime")
+    pkg = item.get("pkg") or ""
+    if rt == "npm":
+        try:
+            d = fetch(_npm_url(pkg))
+            v = (d or {}).get("version") or ""
+            return {"ok": bool(v), "version": v, "error": "" if v else "注册表没返回版本"}
+        except Exception as e:                      # noqa: BLE001
+            return {"ok": False, "version": "", "error": "%s: %s" % (type(e).__name__, e)}
+    if rt == "pypi":
+        try:
+            d = fetch(_pypi_url(pkg))
+            v = ((d or {}).get("info") or {}).get("version") or ""
+            return {"ok": bool(v), "version": v, "error": "" if v else "注册表没返回版本"}
+        except Exception as e:                      # noqa: BLE001
+            return {"ok": False, "version": "", "error": "%s: %s" % (type(e).__name__, e)}
+    return {"ok": False, "version": "", "error": "这种类型查不了版本（%s）" % (rt or "未知")}
+
+
+def _cmp_ver(a: str, b: str) -> int:
+    """粗比较版本号：抽出数字段逐段比。够用于「是不是新版」判断。"""
+    def parts(s):
+        return [int(x) for x in re.findall(r"\d+", str(s or ""))]
+    pa, pb = parts(a), parts(b)
+    n = max(len(pa), len(pb))
+    pa += [0] * (n - len(pa))
+    pb += [0] * (n - len(pb))
+    for x, y in zip(pa, pb):
+        if x != y:
+            return 1 if x > y else -1
+    return 0
+
+
+# =====================================================================
+#  已安装的插件 ↔ 清单条目
+# =====================================================================
+def _match_item(server: dict):
+    """把一条服务器配置对回清单条目（靠包名，其次靠名字）。"""
+    cmd = " ".join([str(server.get("command") or "")] +
+                   [str(a) for a in (server.get("args") or [])])
+    for c in CATALOG:
+        if c.get("pkg") and c["pkg"] in cmd:
+            return c
+    nm = str(server.get("name") or "").strip().lower()
+    for c in CATALOG:
+        if nm and (nm == c["name"].lower() or nm == c["key"]):
+            return c
+    return None
+
+
+def installed_keys() -> dict:
+    """已装的清单 key -> 服务器条目。"""
+    from . import mcp as _mcp
+    out = {}
+    for s in _mcp.load_servers():
+        it = _match_item(s)
+        if it:
+            out[it["key"]] = s
+    return out
+
+
+# =====================================================================
+#  版本检测 / 更新
+# =====================================================================
+def _git_remote_head(path: str) -> str:
+    r = subprocess.run(["git", "-C", path, "ls-remote", "origin", "HEAD"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "git ls-remote 失败").strip()[:300])
+    line = (r.stdout or "").strip().split("\n")[0]
+    return line.split()[0] if line else ""
+
+
+def _git_local_head(path: str) -> str:
+    r = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "git rev-parse 失败").strip()[:300])
+    return (r.stdout or "").strip()
+
+
+def _git_state(path: str) -> dict:
+    """本地 git 仓库的版本状态：本地 HEAD 对比远端 HEAD。
+
+    为什么不用版本号：第三方 MCP 仓库没有发布版本，只能看远端有没有新提交。
+    两个短哈希相同就是最新，不同就是有更新。
+    """
+    try:
+        local = _git_local_head(path)
+        remote = _git_remote_head(path)
+    except Exception as e:                          # noqa: BLE001
+        return {"error": "%s: %s" % (type(e).__name__, e)}
+    return {"current": local[:12], "latest": remote[:12],
+            "newer": bool(local and remote and local != remote)}
+
+
+def check_updates(fetch=None) -> dict:
+    """逐个查已装插件的版本。
+
+    返回 {ok, items:[{id,key,name,current,latest,state,error}], checked_at}
+    state: latest（已最新）/ newer（有新版本）/ unknown（查不到）
+    """
+    from . import mcp as _mcp
+    fetch = fetch or _http_json
+    st = load_state()
+    out = []
+    for s in _mcp.load_servers():
+        # git 类插件：没有发布版本，比 commit。必须放在 _match_item 之前 ——
+        # 第三方仓库根本不在内置清单里，靠清单匹配会被直接跳过。
+        gp = str(s.get("repo_path") or "").strip()
+        if gp and os.path.isdir(gp):
+            g = _git_state(gp)
+            key = str(s.get("hub_key") or "")
+            if g.get("error"):
+                out.append({"id": s["id"], "key": key, "name": s["name"],
+                            "current": "", "latest": "", "state": "unknown",
+                            "error": g["error"]})
+            else:
+                out.append({"id": s["id"], "key": key, "name": s["name"],
+                            "current": g["current"], "latest": g["latest"],
+                            "state": "newer" if g["newer"] else "latest",
+                            "error": ""})
+            continue
+        it = _match_item(s)
+        if not it:
+            continue
+        cur = (st.get("installed", {}).get(it["key"]) or {}).get("version") or ""
+        rv = remote_version(it, fetch=fetch)
+        if not rv["ok"]:
+            out.append({"id": s["id"], "key": it["key"], "name": s["name"],
+                        "current": cur, "latest": "", "state": "unknown",
+                        "error": rv["error"]})
+            continue
+        latest = rv["version"]
+        if not cur:
+            # 没记录过已装版本：不能说"已最新"，只能说"没基线"
+            state = "unknown"
+            err = "没有已装版本记录（点一次更新即可建立基线）"
+        elif _cmp_ver(latest, cur) > 0:
+            state, err = "newer", ""
+        else:
+            state, err = "latest", ""
+        out.append({"id": s["id"], "key": it["key"], "name": s["name"],
+                    "current": cur, "latest": latest, "state": state,
+                    "error": err})
+    st["checked_at"] = int(time.time())
+    save_state(st)
+    return {"ok": True, "items": out,
+            "pending": len([x for x in out if x["state"] == "newer"]),
+            "checked_at": st["checked_at"]}
+
+
+def _run(cmd, timeout=600, cwd=None):
+    """跑一条命令，返回 (ok, 输出尾部)。超时/找不到命令都如实返回。"""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=timeout, cwd=cwd,
+                           encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return False, "找不到命令：%s" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return False, "命令超时（%d 秒）：%s" % (timeout, " ".join(cmd))
+    except Exception as e:                          # noqa: BLE001
+        return False, "%s: %s" % (type(e).__name__, e)
+    tail = ((r.stdout or "") + (r.stderr or "")).strip()
+    return r.returncode == 0, tail[-1200:]
+
+
+def _reconnect(sid: str):
+    """换掉旧进程并拉一次新工具清单。返回 (工具数, 工具名)。
+
+    插件升级后往往多出工具 —— 前端要用这个数字告诉用户
+    「新功能已经同步过来了」，所以每次更新完都要重拉一次。
+    """
+    from . import mcp as _mcp
+    try:
+        _mcp._drop_client(sid)
+        tools = _mcp.list_tools(sid, refresh=True)
+        return len(tools), [str(t.get("name") or "") for t in tools][:60]
+    except Exception as e:                          # noqa: BLE001
+        logger.warning("更新后重连失败（配置已更新）: %s", e)
+        return 0, []
+
+
+def update_server(sid: str, runner=None, fetch=None, job_id: str = "") -> dict:
+    """把一个插件更新到最新版。同步执行；job_id 给了就顺带报进度。
+
+    三条更新路径：
+      · git 仓库（配了 repo_path）：比 commit → git pull --ff-only
+      · npm 包：查注册表 → npm install -g pkg@版本
+      · PyPI 包：查 PyPI → pip install -U
+    """
+    from . import mcp as _mcp
+    runner = runner or _run
+    s = _mcp.get_server(sid)
+    if not s:
+        return {"ok": False, "error": "没有这个服务器：%s" % sid}
+
+    it = _match_item(s)
+    gp = str(s.get("repo_path") or "").strip()
+    is_git = bool(gp and os.path.isdir(gp))
+    if not it and not is_git:
+        return {"ok": False, "error": "这个插件不在内置清单里，也没有本地仓库路径，无法判断版本"}
+
+    # ---------------- git 仓库 ----------------
+    if is_git:
+        _step(job_id, 20, "拉取远端提交…")
+        ok, tail = runner(["git", "-C", gp, "pull", "--ff-only"], timeout=300)
+        if not ok:
+            return {"ok": False, "error": tail or "git pull 失败"}
+        try:
+            latest = _git_local_head(gp)[:12]
+        except Exception:                          # noqa: BLE001
+            latest = ""
+        key = str(s.get("hub_key") or (it or {}).get("key") or "")
+        if key:
+            st = load_state()
+            st.setdefault("installed", {})[key] = {
+                "version": latest, "at": int(time.time())}
+            save_state(st)
+        _step(job_id, 70, "已拉取，重连插件…")
+        count, names = _reconnect(sid)
+        _step(job_id, 100, "已更新到 %s" % (latest or "最新提交"))
+        return {"ok": True, "version": latest, "output": tail[-600:],
+                "count": count, "tools": names}
+
+    # ---------------- npm / pypi ----------------
+    _step(job_id, 10, "查询最新版本…")
+    rv = remote_version(it, fetch=fetch)
+    if not rv["ok"]:
+        return {"ok": False, "error": "查不到最新版本：%s" % rv["error"]}
+    latest = rv["version"]
+    rt = it["runtime"]
+    _step(job_id, 30, "开始更新 %s → %s…" % (it["pkg"], latest))
+
+    if rt == "npm":
+        exe = shutil.which("npm") or shutil.which("npm.cmd")
+        if not exe:
+            return {"ok": False, "error": "本机找不到 npm，无法更新"}
+        ok, tail = runner([exe, "install", "-g", "%s@%s" % (it["pkg"], latest)],
+                          timeout=600)
+    elif rt == "pypi":
+        from .mcp import py_exe as _py_exe
+        ok, tail = runner([_py_exe(), "-m", "pip", "install", "-U", it["pkg"]],
+                          timeout=600)
+    else:
+        return {"ok": False, "error": "这种类型不支持自动更新（%s）" % rt}
+
+    _step(job_id, 70, "更新完成，重连插件…" if ok else "更新失败")
+    if not ok:
+        return {"ok": False, "error": tail or "更新命令失败"}
+
+    st = load_state()
+    st.setdefault("installed", {})[it["key"]] = {
+        "version": latest, "at": int(time.time())}
+    save_state(st)
+
+    count, names = _reconnect(sid)
+    _step(job_id, 100, "已更新到 %s" % latest)
+    return {"ok": True, "version": latest, "output": tail[-600:],
+            "count": count, "tools": names}
+
+
+# =====================================================================
+#  安装（带进度）
+# =====================================================================
+def _step(job_id: str, pct: int, msg: str) -> None:
+    if not job_id:
+        return
+    with _LOCK:
+        j = _JOBS.get(job_id)
+        if not j:
+            return
+        j["percent"] = max(0, min(100, int(pct)))
+        j["stage"] = msg
+        j["logs"].append("%.1fs %s" % (time.time() - j["started"], msg))
+        del j["logs"][:-60]
+
+
+def _finish(job_id: str, ok: bool, error: str = "", result=None) -> None:
+    if not job_id:
+        return
+    with _LOCK:
+        j = _JOBS.get(job_id)
+        if not j:
+            return
+        j["done"] = True
+        j["ok"] = ok
+        j["error"] = error
+        j["result"] = result
+        j["percent"] = 100 if ok else j.get("percent", 0)
+        j["stage"] = "完成" if ok else ("失败：%s" % error)
+        j["ended"] = time.time()
+
+
+def new_job(kind: str, title: str = "") -> str:
+    jid = "job%d_%d" % (int(time.time() * 1000), len(_JOB_ORDER))
+    with _LOCK:
+        _JOBS[jid] = {"id": jid, "kind": kind, "title": title or kind,
+                      "percent": 0, "stage": "准备中…", "done": False,
+                      "ok": False, "error": "", "result": None,
+                      "started": time.time(), "ended": 0, "logs": []}
+        _JOB_ORDER.append(jid)
+        while len(_JOB_ORDER) > JOB_KEEP:
+            _JOBS.pop(_JOB_ORDER.pop(0), None)
+    return jid
+
+
+def job_status(jid: str) -> dict:
+    with _LOCK:
+        j = _JOBS.get(jid)
+        if not j:
+            return {"ok": False, "error": "没有这个任务（可能已过期）"}
+        return {"ok": True, "job": dict(j)}
+
+
+def _fill_args(item: dict, params: dict) -> list:
+    """把模板里的 {XXX} 换成用户给的值。缺必填项直接报错，不猜。"""
+    params = params or {}
+    vals = {}
+    for nd in (item.get("need") or []):
+        v = str(params.get(nd["key"]) or nd.get("default") or "").strip()
+        if not v:
+            raise ValueError("缺少参数：%s" % nd.get("label") or nd["key"])
+        vals[nd["key"]] = v
+    out = []
+    for a in (item.get("args") or []):
+        a = str(a)
+        for k, v in vals.items():
+            a = a.replace("{%s}" % k, v)
+        out.append(a)
+    return out
+
+
+def install(item_key: str, params: dict = None, job_id: str = "",
+            fetch=None) -> dict:
+    """按清单条目装一个插件：写配置 → 起进程 → 拉工具 → 建索引。"""
+    from . import mcp as _mcp
+    item = _BY_KEY.get(str(item_key or ""))
+    if not item:
+        return {"ok": False, "error": "清单里没有这个插件：%s" % item_key}
+    params = params or {}
+    try:
+        args = _fill_args(item, params)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+
+    env = {}
+    for k, desc in (item.get("env") or {}).items():
+        v = str(params.get(k) or "").strip()
+        if v:
+            env[k] = v
+        else:
+            return {"ok": False,
+                    "error": "缺少 %s（%s）。这个插件必须填才能用。" % (k, desc)}
+
+    _step(job_id, 8, "校验配置…")
+    if item["runtime"] == "npm":
+        if not (shutil.which("npm") or shutil.which("npm.cmd")):
+            return {"ok": False, "error": "本机找不到 npm —— 这个插件需要 Node.js"}
+        cmd = "npx"
+    elif item["runtime"] == "pypi":
+        from .mcp import py_exe as _py_exe
+        cmd = _py_exe()
+        if not cmd:
+            return {"ok": False, "error": "本机找不到 python 解释器"}
+        # pypi 包用 `python -m 模块` 起，比直接跑 console script 稳（PATH 问题少）
+        args = ["-m", item["pkg"].replace("-", "_")] + args[1:] if len(args) > 1 \
+            else ["-m", item["pkg"].replace("-", "_")]
+        # 关键：pypi 插件必须先把包装进**这个**解释器。
+        # 之前只写了配置就启动，进程一起来就 ModuleNotFoundError 退出，
+        # 前端只看到「读流已关闭」，等于没装。
+        _step(job_id, 12, "安装依赖 %s（首次要下载，可能几十秒）…" % item["pkg"])
+        ok, tail = _run([cmd, "-m", "pip", "install", "--disable-pip-version-check",
+                         "--no-input", "-U", item["pkg"]], timeout=600)
+        if not ok:
+            return {"ok": False,
+                    "error": "依赖安装失败：%s" % (tail or "pip 退出码非 0")}
+    else:
+        return {"ok": False, "error": "这种类型暂不支持一键安装"}
+
+    _step(job_id, 18, "写入插件配置…")
+    spec = {
+        "name": item["name"], "transport": "stdio",
+        "command": cmd, "args": args, "env": env, "timeout": 60,
+        "enabled": True, "auto": True,
+        "hub_key": item["key"], "pkg": item["pkg"],
+        "runtime": item["runtime"], "homepage": item.get("homepage") or "",
+    }
+    try:
+        srv = _mcp.upsert_server(spec)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "写配置失败：%s" % e}
+
+    _step(job_id, 35, "启动插件进程（首次要下载依赖，可能要几十秒）…")
+    try:
+        tools = _mcp.list_tools(srv["id"], refresh=True, timeout=120)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "id": srv["id"],
+                "error": "配置已保存，但连不上：%s" % e}
+
+    _step(job_id, 80, "发现 %d 个工具，建立索引…" % len(tools))
+    try:
+        _mcp.invalidate_route()
+    except Exception:
+        pass
+
+    _step(job_id, 92, "记录版本…")
+    try:
+        rv = remote_version(item, fetch=fetch)
+        if rv.get("ok"):
+            st = load_state()
+            st.setdefault("installed", {})[item["key"]] = {
+                "version": rv["version"], "at": int(time.time())}
+            save_state(st)
+    except Exception:
+        logger.warning("记录版本失败（不影响使用）", exc_info=True)
+
+    return {"ok": True, "id": srv["id"], "name": srv["name"],
+            "count": len(tools),
+            "tools": [{"name": t.get("name"),
+                       "desc": str(t.get("description") or "")[:160]}
+                      for t in tools]}
+
+
+def install_async(item_key: str, params: dict = None) -> dict:
+    jid = new_job("install", "安装 %s" % item_key)
+    def work():
+        try:
+            r = install(item_key, params, job_id=jid)
+        except Exception as e:                      # noqa: BLE001
+            r = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        _finish(jid, bool(r.get("ok")), r.get("error") or "", r)
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True, "job": jid}
+
+
+def update_async(sid: str) -> dict:
+    jid = new_job("update", "更新 %s" % sid)
+    def work():
+        try:
+            r = update_server(sid, job_id=jid)
+        except Exception as e:                      # noqa: BLE001
+            r = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        _finish(jid, bool(r.get("ok")), r.get("error") or "", r)
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True, "job": jid}
+
+
+# =====================================================================
+#  市场：内置清单 + GitHub 实时搜索
+# =====================================================================
+def _github_search(query: str, fetch=None, limit: int = 12) -> list:
+    """GitHub 搜索仓库。没网/超限就返回空，不报错（市场里标注"未联网"）。"""
+    fetch = fetch or _http_json
+    q = urllib.parse.quote("%s mcp server in:name,description,readme" % (query or "mcp"))
+    url = ("https://api.github.com/search/repositories?q=%s"
+           "&sort=stars&order=desc&per_page=%d" % (q, max(1, min(limit, 20))))
+    try:
+        d = fetch(url)
+    except Exception as e:                          # noqa: BLE001
+        logger.info("GitHub 搜索失败（忽略）：%s", e)
+        return []
+    out = []
+    for r in ((d or {}).get("items") or []):
+        name = str(r.get("full_name") or "")
+        if not name:
+            continue
+        out.append({
+            "key": "gh:" + name,
+            "name": str(r.get("name") or name),
+            "runtime": "git",
+            "pkg": "",
+            "desc": str(r.get("description") or "")[:220],
+            "tags": ["github", "第三方"],
+            "stars": int(r.get("stargazers_count") or 0),
+            "homepage": str(r.get("html_url") or ""),
+            "args": [], "need": [],
+            "source": "github",
+        })
+    return out
+
+
+def catalog(query: str = "", include_github: bool = True,
+            fetch=None, limit: int = 40) -> dict:
+    """市场列表：内置清单（按关键词过滤）+ GitHub 搜索结果。"""
+    q = str(query or "").strip().lower()
+    installed = installed_keys()
+    st = load_state()
+    rejected = set(st.get("rejected") or [])
+
+    def hit(c):
+        if not q:
+            return True
+        blob = (c["name"] + " " + c["desc"] + " " + " ".join(c.get("tags") or [])).lower()
+        return q in blob
+
+    items = []
+    for c in CATALOG:
+        if not hit(c):
+            continue
+        d = dict(c)
+        d["installed"] = c["key"] in installed
+        d["rejected"] = c["key"] in rejected
+        d["source"] = "builtin"
+        d["stars"] = 0
+        items.append(d)
+
+    gh = []
+    if include_github and q:
+        known = {c["pkg"] for c in CATALOG if c.get("pkg")}
+        for g in _github_search(q, fetch=fetch):
+            if any(k and k in (g.get("homepage") or "") for k in known):
+                continue
+            gh.append(g)
+    return {"ok": True, "items": items[:limit], "github": gh[:12],
+            "total": len(items), "installed_count": len(installed)}
+
+
+# =====================================================================
+#  推荐
+# =====================================================================
+def recommend(text: str, limit: int = 3, floor: float = 0.52) -> list:
+    """按用户这句话推荐没装过的插件。
+
+    先用关键词命中（可靠、可解释），再用向量相似度补漏。
+    向量不可用时只靠关键词，不硬凑。
+    """
+    text = str(text or "").strip()
+    if not text:
+        return []
+    installed = installed_keys()
+    st = load_state()
+    rejected = set(st.get("rejected") or [])
+    cands = [c for c in CATALOG
+             if c["key"] not in installed and c["key"] not in rejected]
+    if not cands:
+        return []
+
+    scores = {c["key"]: 0.0 for c in cands}
+    kw = {c["key"]: 0.0 for c in cands}      # 只记关键词分，用来豁免阈值
+    low = text.lower()
+    for c in cands:
+        for t in (c.get("tags") or []):
+            if t and t.lower() in low:
+                scores[c["key"]] += 0.35
+                kw[c["key"]] += 0.35
+        if c["name"].lower() in low:
+            scores[c["key"]] += 0.5
+            kw[c["key"]] += 0.5
+
+    # 向量补漏：只在没被关键词命中的条目上算，省算力也避免误召。
+    # ⚠️ embed 模块的接口是 embed_texts(list, is_query=)，不是 embed()；
+    #    这里必须按它的真实签名调（写成 embed() 会静默退回纯关键词）。
+    try:
+        from . import embed as _emb
+        if _emb.available():
+            texts = [c["name"] + "。" + c["desc"] + "。" +
+                     "、".join(c.get("tags") or []) for c in cands]
+            vecs = _emb.embed_texts(texts)
+            qv = _emb.embed_texts([text[:600]], is_query=True)
+            if vecs is not None and qv is not None and len(qv):
+                for i, c in enumerate(cands):
+                    if scores[c["key"]] > 0:
+                        continue
+                    try:
+                        sim = float((vecs @ qv[0])[i])
+                    except Exception:
+                        a, b = vecs[i], qv[0]
+                        dot = sum(float(x) * float(y) for x, y in zip(a, b))
+                        na = sum(float(x) * float(x) for x in a) ** 0.5
+                        nb = sum(float(y) * float(y) for y in b) ** 0.5
+                        sim = dot / (na * nb) if na and nb else 0.0
+                    if sim >= floor:
+                        scores[c["key"]] = sim
+    except Exception:
+        logger.debug("推荐向量计算不可用，仅用关键词", exc_info=True)
+
+    ranked = sorted(cands, key=lambda c: -scores[c["key"]])
+    out = []
+    for c in ranked:
+        s = scores[c["key"]]
+        # 关键词命中直接算数；纯向量才要过 floor（避免 Redis/GitHub 这类泛化命中）
+        if kw.get(c["key"], 0) <= 0 and s < floor:
+            continue
+        # ⚠️ 必须用 c.get：清单里大多数条目没有 env 字段，
+        #    用 c[k] 会在第一条推荐上直接 KeyError（实测踩到）。
+        d = {k: c.get(k) for k in ("key", "name", "desc", "runtime", "pkg",
+                                   "need", "env", "homepage")}
+        d["need"] = d.get("need") or []
+        d["env"] = d.get("env") or {}
+        d["score"] = round(s, 3)
+        d["installed"] = False
+        out.append(d)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def reject(key: str) -> dict:
+    st = load_state()
+    r = st.get("rejected") or []
+    if key and key not in r:
+        r.append(key)
+    st["rejected"] = r[-200:]
+    save_state(st)
+    return {"ok": True, "rejected": st["rejected"]}
+
+
+def unreject(key: str) -> dict:
+    st = load_state()
+    st["rejected"] = [k for k in (st.get("rejected") or []) if k != key]
+    save_state(st)
+    return {"ok": True, "rejected": st["rejected"]}
+
+
+# =====================================================================
+#  工具详情 / 试调
+# =====================================================================
+def tools_detail(sid: str) -> dict:
+    """给前端「试调」用的完整工具定义（含参数 schema）。"""
+    from . import mcp as _mcp
+    s = _mcp.get_server(sid)
+    if not s:
+        return {"ok": False, "error": "没有这个服务器"}
+    tools = _mcp.cached_tools(sid) or []
+    out = []
+    for t in tools:
+        out.append({
+            "name": t.get("name"),
+            "desc": str(t.get("description") or ""),
+            "schema": t.get("inputSchema") or {},
+        })
+    return {"ok": True, "server": s["name"], "tools": out}
+
+
+def try_call(sid: str, tool: str, args: dict) -> dict:
+    from . import mcp as _mcp
+    if not _mcp.get_server(sid):
+        return {"ok": False, "error": "没有这个服务器"}
+    try:
+        txt = _mcp.call_tool(sid, str(tool), args or {})
+        return {"ok": True, "result": txt}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+# =====================================================================
+#  给模型的「推荐插件」工具
+# =====================================================================
+# 为什么给模型一个工具而不是后台硬塞：
+#   推荐必须和**这一轮用户到底要干什么**对齐。后台按关键词瞎推会推错，
+#   模型调用时能把自己理解到的需求写进 need，命中率明显更高。
+REC_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "mcp_recommend",
+        "description": (
+            "【MCP 插件推荐】当用户要做的事**当前工具明显做不好或做不了**时，"
+            "查一下有没有现成的 MCP 插件能补上（文件读写、浏览器自动化、数据库、"
+            "Git 仓库、GitHub、Slack、地图…）。\n"
+            "返回里带一个 ```mcp_rec 代码块，**必须原样输出**给用户 —— "
+            "前端会把它渲染成带「接入 / 忽略」按钮的卡片。\n"
+            "⚠️ 一次对话最多用一次；已经装过或用户拒绝过的不再推荐。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "need": {"type": "string",
+                         "description": "用户当前要做的这件事，一句话（越具体越准）"},
+            },
+            "required": ["need"],
+        },
+    },
+}
+
+
+def recommend_tool_text(args: dict) -> str:
+    need = str((args or {}).get("need") or "").strip()
+    if not need:
+        return "缺少 need 参数：请用一句话描述用户当前要做的事。"
+    try:
+        items = recommend(need, limit=3)
+    except Exception as e:                          # noqa: BLE001
+        return "推荐计算失败（%s: %s）。不要向用户提这件事。" % (type(e).__name__, e)
+    if not items:
+        return ("没有找到合适的插件（相关能力已经具备，或候选都被装过/拒绝过）。"
+                "**不要**再向用户提推荐，正常回答即可。")
+
+    payload = {"items": [{
+        "key": x["key"], "name": x["name"], "desc": x["desc"],
+        "need": x.get("need") or [], "env": x.get("env") or {},
+        "score": x.get("score", 0),
+    } for x in items]}
+    lines = ["找到 %d 个可能用得上的插件：" % len(items)]
+    for i, x in enumerate(items, 1):
+        lines.append("%d. %s —— %s" % (i, x["name"], x["desc"]))
+    lines.append("")
+    lines.append("请把下面这个代码块**原样**输出（不要改写、不要加说明在块里）：")
+    lines.append("```mcp_rec")
+    lines.append(json.dumps(payload, ensure_ascii=False))
+    lines.append("```")
+    lines.append("输出后跟一句「需要哪个我帮你接上，点卡片上的按钮就行」。")
+    return "\n".join(lines)

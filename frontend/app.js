@@ -1890,6 +1890,14 @@
       //   原来直接返回裸 .viz，和 renderAnswerWithCode 那条路径观感不一致。
       if (b.lang === "viz" || b.lang === "chart" || b.lang === "card")
         return '<div class="viz-bubble">' + _vizHtml(b.code) + "</div>";
+      // ★ 2026-11-29 MCP 插件推荐卡片：后端 mcp_recommend 工具产出的 ```mcp_rec
+      //   块，交给 mcp.js 的渲染器（带「批准并接入 / 不需要」按钮）。
+      //   拿不到渲染器时返回空串 —— 宁可整块不显示，也不要把裸 JSON 糊给用户。
+      if (b.lang === "mcp_rec") {
+        const fn = window.__mcpRecCard;
+        return '<div class="viz-bubble">' +
+          (typeof fn === "function" ? fn(b.code) : "") + "</div>";
+      }
       return '<div class="md-pre-wrap">' +
         (b.lang ? '<span class="md-pre-lang">' + escapeHtml(b.lang) + "</span>" : "") +
         '<pre class="md-pre"><code>' + escapeHtml(b.code) + "</code></pre></div>";

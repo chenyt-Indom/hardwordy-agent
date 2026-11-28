@@ -11257,6 +11257,111 @@ def mcp_from_url(body: dict):
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+# =====================================================================
+#  MCP 插件市场 / 版本检测 / 推荐（2026-11-29）
+# =====================================================================
+#  ⚠️ 安装和更新都是**长任务**（npx 首次要下包，pip 要编译），所以走后台 job
+#     + 轮询，不在这里同步等 —— 同步会让前端像卡死，也显示不了进度条。
+
+@app.get("/api/mcp/catalog")
+def mcp_catalog(q: str = "", github: int = 1):
+    """市场列表：内置精选（已核实包名）+ GitHub 实时搜索补充。"""
+    # ⚠️ 别名必须避开 `_h`：本文件 13634 行有 `import html as _h`，
+    #    自检是按文件级别名表解析的，撞名会把 _h.escape 误判成 mcp_hub.escape。
+    from . import mcp_hub as _mh
+    try:
+        return _mh.catalog(q, include_github=bool(github))
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/mcp/updates")
+def mcp_updates():
+    """检查已装插件有没有新版（npm / PyPI / git 三条线）。"""
+    from . import mcp_hub as _mh
+    try:
+        return _mh.check_updates()
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/install")
+def mcp_install(body: dict):
+    """从市场装一个插件。立刻返回 job id，进度用 /api/mcp/job 轮询。"""
+    from . import mcp_hub as _mh
+    b = dict(body or {})
+    key = str(b.get("key") or "")
+    if not key:
+        return {"ok": False, "error": "缺少 key"}
+    try:
+        return _mh.install_async(key, b.get("params") or {})
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/update")
+def mcp_update(body: dict):
+    """把一个插件更新到最新版。同样走 job。"""
+    from . import mcp_hub as _mh
+    sid = str((body or {}).get("id") or "")
+    if not sid:
+        return {"ok": False, "error": "缺少 id"}
+    try:
+        return _mh.update_async(sid)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/mcp/job")
+def mcp_job(sid: str = ""):
+    """查任务进度：percent / stage / done / result。"""
+    from . import mcp_hub as _mh
+    return _mh.job_status(sid)
+
+
+@app.get("/api/mcp/recommend")
+def mcp_recommend(text: str = "", limit: int = 3):
+    """按一句话推荐插件（关键词 + 向量，阈值按真实分布校准过）。"""
+    from . import mcp_hub as _mh
+    try:
+        return {"ok": True, "items": _mh.recommend(text, limit=max(1, min(limit, 6)))}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "items": []}
+
+
+@app.post("/api/mcp/reject")
+def mcp_reject(body: dict):
+    """用户拒绝某条推荐 —— 之后不再推它。"""
+    from . import mcp_hub as _mh
+    key = str((body or {}).get("key") or "")
+    if not key:
+        return {"ok": False, "error": "缺少 key"}
+    return _mh.reject(key)
+
+
+@app.post("/api/mcp/unreject")
+def mcp_unreject(body: dict):
+    from . import mcp_hub as _mh
+    key = str((body or {}).get("key") or "")
+    return _mh.unreject(key)
+
+
+@app.get("/api/mcp/tools")
+def mcp_tools(sid: str = ""):
+    """某个服务器的完整工具定义（含 inputSchema），给「试调」生成表单。"""
+    from . import mcp_hub as _mh
+    return _mh.tools_detail(sid)
+
+
+@app.post("/api/mcp/try")
+def mcp_try(body: dict):
+    """手动试调一个插件工具。"""
+    from . import mcp_hub as _mh
+    b = dict(body or {})
+    return _mh.try_call(str(b.get("id") or ""), str(b.get("tool") or ""),
+                        b.get("args") or {})
+
+
 @app.post("/api/selfdev/demo")
 def selfdev_demo(x_deepseek_key: str = Header(default="")):
     """用**当前选定的代码模型**做一次无害的自我迭代演示。

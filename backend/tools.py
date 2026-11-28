@@ -1724,6 +1724,10 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
         _mcp_sch = _mcp_mod.schemas_for_round(mcp_text, limit=_mcp_lim)
         if _mcp_sch:
             schemas.extend(_mcp_sch)
+        # 推荐工具常驻（只占 1 条 schema）：用户提到"这件事我这儿做不了"时，
+        # 模型能主动查有没有现成插件补上，而不是直接说"做不到"。
+        from . import mcp_hub as _hub_mod
+        schemas.append(_hub_mod.REC_SCHEMA)
     except Exception:
         # MCP 是可选能力，它出问题绝不能连累内置工具
         logger.debug("MCP 工具注入失败（不影响其他工具）", exc_info=True)
@@ -3458,6 +3462,10 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         #    某个服务器的工具去反解，然后报"找不到这个 MCP 工具"。
         from . import mcp as _mcp
         return _mcp.list_tools_text(arguments)
+    if name == "mcp_recommend":
+        # 同上：必须排在 startswith("mcp_") 之前。
+        from . import mcp_hub as _hub
+        return _hub.recommend_tool_text(arguments)
     if name.startswith("mcp_"):
         # MCP 插件工具：名字形如 mcp_<server>__<tool>，由 mcp.py 反解并转发。
         # ⚠️ 放在最后：mcp_ 前缀是自定义的，不会和上面的内置工具撞名
