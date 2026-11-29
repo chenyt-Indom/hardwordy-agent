@@ -41,6 +41,7 @@
   let updates = {};             // id -> {state, current, latest}
   let cat = { items: [], github: [] };
   let q = "";                   // 市场搜索词
+  let catLoading = false;       // 市场搜索进行中（要有可见反馈）
   let recQ = "";                // 推荐页搜索词
   let recs = [];                // 推荐结果
   let recLoading = false;
@@ -134,6 +135,14 @@
 .mcp-btn:disabled{opacity:.45;cursor:not-allowed}
 
 .mcp-empty{font-size:12.5px;color:var(--muted);padding:22px 6px;line-height:1.8;text-align:center}
+/* 搜索/计算中：必须有可见反馈（用户 2026-11-29：「不能什么反应都没有」） */
+.mcp-loading{display:flex;align-items:center;justify-content:center;gap:9px;
+  font-size:12.5px;color:var(--muted);padding:20px 6px;line-height:1.7}
+.mcp-loading i{width:13px;height:13px;flex-shrink:0;border-radius:50%;
+  border:2px solid var(--border);border-top-color:var(--accent);
+  animation:mcp-spin .8s linear infinite}
+.mcp-loading b{color:var(--text);font-weight:600}
+@keyframes mcp-spin{to{transform:rotate(360deg)}}
 
 /* 表单 */
 .mcp-form{display:flex;flex-direction:column;gap:7px}
@@ -428,11 +437,18 @@
     h += '<div class="mcp-search">' +
       '<input id="mcpRecQ" value="' + esc(recQ) + '" ' +
       'placeholder="也可以直接说你要做什么，比如「读写本地文件」…">' +
-      '<button type="button" class="mcp-btn primary" data-act="recsearch">' +
-      (recLoading ? "计算中…" : "按这句话找") + "</button>" +
-      '<button type="button" class="mcp-btn" data-act="recagain">重算推荐</button></div>';
+      '<button type="button" class="mcp-btn primary" data-act="recsearch"' +
+      (recLoading ? " disabled" : "") + ">" +
+      (recLoading ? "搜索中…" : "按这句话找") + "</button>" +
+      '<button type="button" class="mcp-btn" data-act="recagain"' +
+      (recLoading ? " disabled" : "") + ' title="重新按你的记忆和上下文算一遍">↻ 刷新推荐</button></div>';
 
-    if (recMode === "personal") {
+    // 计算/搜索期间必须有可见反馈，否则点了按钮像没反应（用户 2026-11-29 要求）
+    if (recLoading) {
+      h += '<div class="mcp-loading"><i></i><span>正在' +
+        (recQ.trim() ? "按你的描述搜索插件…" : "结合<b>你的记忆和最近在做的事</b>挑选插件…") +
+        "</span></div>";
+    } else if (recMode === "personal") {
       h += '<div class="mcp-sub">结合 ' +
         esc((recSrc || []).join(" + ") || "你的上下文") +
         " 挑出这些（按提效价值排序，同类只留一个）：</div>";
@@ -444,7 +460,7 @@
     } else if (!recLoading) {
       h += recQ
         ? '<div class="mcp-empty">没找到匹配的插件。换个说法试试（比如「读写本地文件」）。</div>'
-        : '<div class="mcp-empty">点「重算推荐」，我按你的记忆和最近在做的事挑几个。</div>';
+        : '<div class="mcp-empty">点「↻ 刷新推荐」，我按你的记忆和最近在做的事挑几个。</div>';
     }
 
     const notInstalled = (cat.items || []).filter((x) => !x.installed && !x.rejected);
@@ -507,7 +523,12 @@
   function marketHtml() {
     let h = '<div class="mcp-search">' +
       '<input id="mcpQ" value="' + esc(q) + '" placeholder="搜插件：文件、数据库、浏览器、GitHub…">' +
-      '<button type="button" class="mcp-btn primary" data-act="search">搜索</button></div>';
+      '<button type="button" class="mcp-btn primary" data-act="search"' +
+      (catLoading ? " disabled" : "") + ">" +
+      (catLoading ? "搜索中…" : "搜索") + "</button></div>";
+    if (catLoading) {
+      return h + '<div class="mcp-loading"><i></i><span>正在搜索<b>内置 · npm · GitHub</b> 上的插件…</span></div>';
+    }
     const nB = (cat.items || []).length, nN = (cat.npm || []).length;
     const nG = (cat.github || []).length;
     if (q) {
@@ -673,8 +694,9 @@
 
     if (act === "search") {
       q = (el.querySelector("#mcpQ") || {}).value || "";
-      say("搜索中…", "info");
+      catLoading = true; say("搜索中…", "info"); render();
       const r = await get("/api/mcp/catalog?q=" + encodeURIComponent(q) + "&github=1");
+      catLoading = false;
       if (r && r.ok) { cat = r; say(""); }
       else say((r && r.error) || "搜索失败", "err");
       return render();
@@ -693,7 +715,7 @@
       return render();
     }
 
-    if (act === "recagain") { recQ = ""; recLoaded = false; return loadPersonalRecs(true); }
+    if (act === "recagain") { recLoaded = false; return loadPersonalRecs(true); }
 
     if (act === "reject") {
       const key = t.getAttribute("data-key");

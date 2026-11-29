@@ -1,8 +1,8 @@
 {
   "ok": true,
-  "at": "2026-11-29 05:30:34",
-  "boot_id": "20261129053034-70564",
-  "elapsed_ms": 12238,
+  "at": "2026-11-29 13:32:23",
+  "boot_id": "20261129133223-69876",
+  "elapsed_ms": 9974,
   "status": "green",
   "source": "boot",
   "summary": "4/4 项通过",
@@ -13,7 +13,7 @@
       "ok": true,
       "level": "ok",
       "detail": "网页抓取（1 个工具）、知识图谱记忆（9 个工具）、时间与时区（3 个工具）、SQLite 数据库（5 个工具）",
-      "ms": 11463,
+      "ms": 8957,
       "servers": 4,
       "failed": 0
     },
@@ -23,7 +23,7 @@
       "ok": true,
       "level": "ok",
       "detail": "onnx / bge-small-zh-v1.5 / 512 维",
-      "ms": 74
+      "ms": 154
     },
     {
       "id": "kb",
@@ -31,7 +31,7 @@
       "ok": true,
       "level": "ok",
       "detail": "1 篇 / 6 块，试检索返回 0 条",
-      "ms": 3
+      "ms": 46
     },
     {
       "id": "llm",
@@ -39,7 +39,7 @@
       "ok": true,
       "level": "ok",
       "detail": "qwen3-vl:8b · 本地 · 就绪",
-      "ms": 602
+      "ms": 590
     }
   ],
   "recall": {
