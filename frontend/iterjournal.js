@@ -446,6 +446,27 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       return d ? '<path d="' + d + '" fill="none" stroke="' + color +
         '" stroke-width="2"/>' : "";
     }
+    // ★ 2026-11-29 修（验证时发现）：注释说「seal 一变就不是同一把尺子，
+    //   不能直接连」，但实现只画了换版虚线，线本身仍把 v1 的 100% 和
+    //   v2 的 88% 连成一条 —— 看起来像能力掉了 12 个点。改为按 seal 分段，
+    //   每段各画各的；只有 1 点的段由 line() 画成实心圆。
+    function lineBySeal(a, k, rng, color, ts) {
+      var out = "", seg = [], segTs = [];
+      function flush() {
+        if (seg.length) { out += line(seg, k, rng, color, segTs); }
+        seg = []; segTs = [];
+      }
+      for (var i = 0; i < a.length; i++) {
+        if (i > 0) {
+          var ps = String((a[i - 1] || {}).seal || "v1");
+          var cs = String((a[i] || {}).seal || "v1");
+          if (ps !== cs) { flush(); }
+        }
+        seg.push(a[i]); segTs.push(ts[i]);
+      }
+      flush();
+      return out;
+    }
     var lr = mm(L, "v");
     // ★ 2026-11-29 修：原来右轴按「题数」画（0~25）。题库换版后，v1 的
     //   15/15（真满分）会被画到 60% 高度，看上去像能力掉了一大截 —— 实际
@@ -506,7 +527,7 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       '<text x="' + (x1 + 4) + '" y="' + (y0 + 8) + '" fill="#7b8496" font-size="9">' + br[1] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">0</text>' +
       mark + sealMarks + ticks +
-      line(L, "v", lr, "#e8b23a", LT) + line(B, "pct", br, "#6ea8fe", BT) + "</svg>" +
+      line(L, "v", lr, "#e8b23a", LT) + lineBySeal(B, "pct", br, "#6ea8fe", BT) + "</svg>" +
       '<div class="lg"><span><i style="background:#e8b23a"></i>账本 ' +
       (function () {
         // ★ 2026-11-29：L.length 是**曲线点数**，里面含 duplicate 轮（同一份评分

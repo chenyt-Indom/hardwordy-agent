@@ -477,11 +477,48 @@ def check_updates(fetch=None) -> dict:
             "checked_at": st["checked_at"]}
 
 
+def _child_env():
+    """给子进程一条**裁剪过**的 PATH。
+
+    ★ 2026-11-29 实测根因：本机 PATH 有 10980 字符，超过 cmd.exe 的 8191 上限，
+      cmd 拿到的 PATH 被截成 14 字符（几乎为空）。后果是 npm 跑 postinstall 时
+      `node install.mjs` 报「'node' 不是内部或外部命令」，puppeteer 永远装不上，
+      界面自检里「浏览器自动化」长期握手失败。这里把 node/npm 所在目录和系统目录
+      放最前面，其余按长度截到 7000 字符以内，保证 cmd 能完整收到。
+    """
+    env = os.environ.copy()
+    parts = [x for x in (env.get("PATH") or "").split(os.pathsep) if x]
+    front = []
+    for exe in ("node", "npm"):
+        p = shutil.which(exe)
+        if p:
+            front.append(os.path.dirname(p))
+    front += [r"C:\Windows\system32", r"C:\Windows",
+              r"C:\Windows\System32\Wbem", r"C:\Windows\System32\WindowsPowerShell\v1.0"]
+    seen, out, total = set(), [], 0
+    for p in front:
+        k = p.lower()
+        if k in seen:
+            continue
+        out.append(p)
+        seen.add(k)
+        total += len(p) + 1
+    for p in parts:
+        k = p.lower()
+        if k in seen or total + len(p) + 1 > 7000:
+            continue
+        out.append(p)
+        seen.add(k)
+        total += len(p) + 1
+    env["PATH"] = os.pathsep.join(out)
+    return env
+
+
 def _run(cmd, timeout=600, cwd=None):
     """跑一条命令，返回 (ok, 输出尾部)。超时/找不到命令都如实返回。"""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
-                           timeout=timeout, cwd=cwd,
+                           timeout=timeout, cwd=cwd, env=_child_env(),
                            encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return False, "找不到命令：%s" % cmd[0]
