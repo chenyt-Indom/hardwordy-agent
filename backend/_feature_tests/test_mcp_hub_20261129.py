@@ -43,8 +43,12 @@ ok("清单 key 唯一", len(keys) == len(set(keys)), str(len(keys) - len(set(key
 
 bad = []
 for c in H.CATALOG:
-    if c.get("runtime") not in ("npm", "pypi", "http"):
+    # builtin = 随应用自带的内置实现（sqlite 就是这样，见 mcp_hub 清单注释）。
+    # 老测试只认 npm/pypi/http，把合法的内置条目误判成结构不全。
+    if c.get("runtime") not in ("npm", "pypi", "http", "builtin"):
         bad.append((c["key"], "runtime"))
+    if c.get("runtime") == "builtin" and not c.get("builtin_version"):
+        bad.append((c["key"], "缺 builtin_version"))
     if c.get("runtime") in ("npm", "pypi") and not c.get("pkg"):
         bad.append((c["key"], "缺 pkg"))
     if not isinstance(c.get("args"), list) or not c["args"]:

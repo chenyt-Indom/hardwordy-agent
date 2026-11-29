@@ -582,6 +582,46 @@ def _resolve_exe(cmd: str) -> str:
     return ""
 
 
+def _child_env() -> dict:
+    """给 npm / MCP 子进程一条**裁剪过**的 PATH。
+
+    ★ 2026-11-29 实测根因（自检里「浏览器自动化」长期握手失败的真正原因）：
+      本机 PATH 有 11309 字符，超过 cmd.exe 的 8191 上限，cmd 拿到的 PATH
+      几乎为空 → npm 的 postinstall 执行 `node install.mjs` 报
+      「'node' 不是内部或外部命令」，puppeteer 装到一半整体回滚，
+      node_modules 里只剩一个空的 .bin。表现就是自检 red、7 个工具却连不上。
+    这里复用 mcp_hub 的同一份实现（延迟导入避免循环依赖）。
+    """
+    try:
+        from .mcp_hub import _child_env as _ce
+        return _ce()
+    except Exception:                               # noqa: BLE001
+        logger.warning("裁剪 PATH 失败，退回原环境", exc_info=True)
+        return os.environ.copy()
+
+
+def _puppeteer_env(env: dict, blob: str) -> None:
+    """puppeteer 类插件：不让它下 Chromium，直接用本机已有的浏览器。
+
+    理由：① Chromium 一百多 MB，国内经常下不动，一超时整个握手就废；
+          ② 本机已有 Edge/Chrome，puppeteer 支持指定 executablePath。
+    """
+    if "puppeteer" not in (blob or "").lower():
+        return
+    if env.get("PUPPETEER_EXECUTABLE_PATH"):
+        return
+    cands = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for c in cands:
+        if os.path.isfile(c):
+            env["PUPPETEER_EXECUTABLE_PATH"] = c
+            return
+
+
 # ---------------------------------------------------------------------
 #  npm 包：装到本地目录用 node 直接跑，不靠 npx
 #  （npm 11.19 + node 24 在 Windows 上 `npx -y <包>` 必报
@@ -630,6 +670,39 @@ def npm_local_entry(pkg: str) -> str:
     return p if os.path.isfile(p) else ""
 
 
+def _npm_ok_path(pkg: str) -> str:
+    """安装成功标记。半装的目录（入口在、依赖缺）不该被当成「已装好」。"""
+    return os.path.join(_npm_base_dir(), _safe_id(pkg), ".install_ok")
+
+
+def _npm_mark_ok(pkg: str) -> None:
+    try:
+        with open(_npm_ok_path(pkg), "w", encoding="utf-8") as f:
+            f.write("%.0f\n" % time.time())
+    except Exception:                       # noqa: BLE001
+        logger.debug("写安装标记失败：%s", pkg, exc_info=True)
+
+
+def npm_repair(pkg: str, timeout: int = 300) -> str:
+    """删掉安装目录重装一次。
+
+    ★ 2026-11-29 实测：puppeteer 第一次装出「入口 js 在、依赖却缺一半」
+      （报 Cannot find package 'semver' / sdk 的 dist/*.js 缺失），
+      而 npm_local_entry 只看 package.json 里 bin 指向的文件在不在 ——
+      于是永远被判「已装好」，怎么点测试都是同一个错。
+      启动失败时调用本函数清掉重装，才能自己爬出这个坑。
+    """
+    pkg = str(pkg or "").strip()
+    if not pkg:
+        return ""
+    prefix = os.path.join(_npm_base_dir(), _safe_id(pkg))
+    try:
+        shutil.rmtree(prefix, ignore_errors=True)
+    except Exception:                       # noqa: BLE001
+        logger.warning("清理 npm 安装目录失败：%s", prefix, exc_info=True)
+    return npm_install_local(pkg, timeout=timeout)
+
+
 def npm_install_local(pkg: str, timeout: int = 600) -> str:
     """把 npm 包装进 data/mcp/npm/<pkg>，返回入口 js（失败返回空串）。
 
@@ -644,6 +717,7 @@ def npm_install_local(pkg: str, timeout: int = 600) -> str:
         return ""
     entry = npm_local_entry(pkg)
     if entry:
+        _npm_mark_ok(pkg)      # 历史目录：装好了但没标记，补上，免得每次启动都重装
         return entry
     npm = shutil.which("npm") or shutil.which("npm.cmd") or ""
     if not npm:
@@ -651,15 +725,30 @@ def npm_install_local(pkg: str, timeout: int = 600) -> str:
     prefix = os.path.join(_npm_base_dir(), _safe_id(pkg))
     try:
         os.makedirs(prefix, exist_ok=True)
+        _env = _child_env()
+        # puppeteer 的 postinstall 会去下 Chromium：国内常超时，且本机已有 Edge，
+        # 直接跳过下载（运行时由 _puppeteer_env 指定 executablePath）。
+        if "puppeteer" in pkg.lower():
+            _env["PUPPETEER_SKIP_DOWNLOAD"] = "1"
         r = subprocess.run([npm, "install", "--prefix", prefix,
                             "--no-audit", "--no-fund", "--loglevel", "error", pkg],
-                           capture_output=True, timeout=timeout)
+                           capture_output=True, timeout=timeout, env=_env)
         if r.returncode != 0:
             logger.warning("npm 安装 %s 失败：%s", pkg,
                            (r.stderr or b"").decode("gbk", "replace")[:300])
     except Exception:                       # noqa: BLE001
         logger.warning("npm 安装 %s 异常", pkg, exc_info=True)
-    return npm_local_entry(pkg)
+    entry = npm_local_entry(pkg)
+    if not entry:
+        # 半装（npm 报错、或被杀软/超时打断）：残留目录会让下次「看起来已装」，
+        # 直接清掉，保证下次还能重装。
+        try:
+            shutil.rmtree(prefix, ignore_errors=True)
+        except Exception:                   # noqa: BLE001
+            logger.warning("清理半装目录失败：%s", prefix, exc_info=True)
+        return ""
+    _npm_mark_ok(pkg)
+    return entry
 
 
 class _StdioClient:
@@ -677,6 +766,9 @@ class _StdioClient:
         self._started_at = 0.0
         self.ready = False
         self.error = ""
+        # npx 型插件：启动失败时可能是 npm 半装（入口在、依赖缺），重装一次自愈
+        self._npm_pkg = ""
+        self._npm_repaired = False
 
     # ---------------- 进程 ----------------
     def _build_cmd(self) -> list:
@@ -709,6 +801,7 @@ class _StdioClient:
         # 这里换成「装到本地目录 + node 直跑入口 js」，没装过就当场装一次。
         if os.path.basename(exe).lower().startswith("npx"):
             pkg = _npm_pkg_from_args(args)
+            self._npm_pkg = pkg
             entry = npm_local_entry(pkg) if pkg else ""
             if not entry and pkg:
                 entry = npm_install_local(pkg, timeout=240)
@@ -723,6 +816,18 @@ class _StdioClient:
         if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
             return ["cmd", "/c", exe] + args
         return [exe] + args
+
+    def _try_repair(self) -> bool:
+        """启动失败后自愈：npx 型插件重装一次（只试一次，避免死循环）。"""
+        if self._npm_repaired or not self._npm_pkg:
+            return False
+        self._npm_repaired = True
+        try:
+            logger.warning("MCP 插件 %s 启动失败，清理并重装一次", self._npm_pkg)
+            npm_repair(self._npm_pkg, timeout=300)
+        except Exception:                           # noqa: BLE001
+            logger.warning("重装 %s 失败", self._npm_pkg, exc_info=True)
+        return True
 
     def start(self, timeout: int = 60) -> bool:
         if self.proc and self.proc.poll() is None and self.ready:
@@ -739,7 +844,7 @@ class _StdioClient:
         except Exception as e:                      # noqa: BLE001
             self.error = str(e)
             return False
-        env = os.environ.copy()
+        env = _child_env()
         env.setdefault("PYTHONIOENCODING", "utf-8")
         for k, v in (self.spec.get("env") or {}).items():
             env[str(k)] = str(v)
@@ -748,6 +853,8 @@ class _StdioClient:
         _blob = " ".join(str(a) for a in (self.spec.get("args") or []))
         if "server-memory" in _blob and not env.get("MEMORY_FILE_PATH"):
             env["MEMORY_FILE_PATH"] = os.path.join(_dir(), "memory.jsonl")
+        # 浏览器自动化：用本机已有的 Edge/Chrome，别指望它自己下 Chromium。
+        _puppeteer_env(env, _blob)
         try:
             self.proc = subprocess.Popen(
                 cmd,
@@ -771,6 +878,8 @@ class _StdioClient:
             if r.get("error"):
                 self.error = "握手失败：%s" % (r["error"].get("message") or r["error"])
                 self.stop()
+                if self._try_repair():
+                    return self.start(timeout=timeout)
                 return False
             self._notify("notifications/initialized", {})
             self.ready = True
@@ -778,6 +887,8 @@ class _StdioClient:
         except Exception as e:                      # noqa: BLE001
             self.error = "握手失败：%s%s" % (e, self._stderr_hint())
             self.stop()
+            if self._try_repair():
+                return self.start(timeout=timeout)
             return False
 
     def _reader(self):

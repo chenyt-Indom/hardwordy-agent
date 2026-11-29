@@ -3519,10 +3519,10 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         return _do_web_read(arguments)
     if name == "github_push":
         return _do_github_push(arguments, context)
-        if name == "github_browse":
-            return _do_github_browse(arguments, context)
-        if name == "github_pull":
-            return _do_github_pull(arguments, context)
+    if name == "github_browse":
+        return _do_github_browse(arguments, context)
+    if name == "github_pull":
+        return _do_github_pull(arguments, context)
     if name == "web_image_search":
         return _do_web_image_search(arguments, ui_events)
     if name == "get_weather":
