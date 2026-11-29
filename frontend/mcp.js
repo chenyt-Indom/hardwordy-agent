@@ -60,6 +60,10 @@
   let toolsCache = {};          // sid -> [tool]
   let tryForm = null;           // {sid, tool, schema}
   let tryResult = "";
+  let refreshing = false;       // 已接入页正在刷新
+  let hist = [];                // 删除历史（最多 20 条，新的在前）
+  let histMax = 20;             // 后端给的上限
+  let histLoading = false;
 
   // ---------------------------------------------------------------- 样式
   function style() {
@@ -122,7 +126,20 @@
 .mcp-why b{color:var(--accent);font-weight:600;margin-right:6px}
 /* 接入按钮下方的 GitHub 超链接 */
 .mcp-gh{display:inline-block;margin-top:9px;font-size:12px;color:var(--accent);
-  text-decoration:none;border-bottom:1px dashed rgba(79,139,249,.5);line-height:1.5}
+  text-decoration:none;border-bottom:1px dashed rgba(79,139,249,.5);line-height:1.5;
+  cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 已接入顶部工具条：只占一行，不动页面骨架 */
+.mcp-toolbar{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:10px}
+.mcp-toolbar .mcp-sub{margin:0}
+/* 接入历史：列表形式，一条一行 */
+.mcp-hist{margin-top:16px;border-top:1px solid var(--border);padding-top:12px}
+.mcp-hist-row{display:flex;align-items:center;gap:8px;padding:8px 0;
+  border-bottom:1px dashed var(--border);font-size:12.5px;flex-wrap:wrap}
+.mcp-hist-row:last-child{border-bottom:none}
+.mcp-hist-name{font-weight:600;color:var(--text);flex-shrink:0}
+.mcp-hist-time{color:var(--muted);font-size:11.5px;flex-shrink:0}
+.mcp-hist-row .mcp-gh{margin-top:0;flex:1;min-width:120px}
+.mcp-hist-row .mcp-btn{padding:3px 9px;font-size:11.5px;margin-left:auto}
 .mcp-gh:hover{color:var(--green);border-bottom-color:var(--green)}
 
 .mcp-btn{border:1px solid var(--border);background:var(--panel);color:var(--text);
@@ -238,13 +255,15 @@
 
   // ---------------------------------------------------------------- 数据
   async function refreshAll() {
-    const [s, c] = await Promise.all([
+    const [s, c, hh] = await Promise.all([
       get("/api/mcp/status"),
-      get("/api/mcp/catalog?github=0")
+      get("/api/mcp/catalog?github=0"),
+      get("/api/mcp/history")
     ]);
     if (s && s.ok) servers = s.servers || [];
     else say((s && s.error) || "读取已装插件失败", "err");
     if (c && c.ok) cat = c;
+    if (hh && hh.ok) { hist = hh.items || []; if (hh.max) histMax = hh.max; }
     render();
     checkUpdates();          // 后台查，不阻塞
   }
@@ -305,10 +324,19 @@
   // ---------------- 已安装
   function installedHtml() {
     let h = progHtml();
+    // 顶部刷新键（用户 2026-11-29：「已接入也加一个刷新」）
+    h += '<div class="mcp-toolbar">' +
+      '<span class="mcp-sub">已接入 ' + servers.length + ' 个插件</span>' +
+      '<button type="button" class="mcp-btn" data-act="refresh"' +
+      (refreshing ? " disabled" : "") + ' title="重新读取插件状态、工具数和版本">' +
+      (refreshing ? "刷新中…" : "↻ 刷新") + "</button></div>";
+    if (refreshing) {
+      h += '<div class="mcp-loading"><i></i><span>正在重新读取插件状态…</span></div>';
+    }
     if (!servers.length) {
       return h + '<div class="mcp-empty">还没有接入任何插件。<br>' +
         '去「市场」挑一个，或者点右上角「从链接导入」贴 GitHub 地址。<br><br>' +
-        '接入后我在对话里会自动挑相关的工具来用，不用你点名。</div>';
+        '接入后我在对话里会自动挑相关的工具来用，不用你点名。</div>' + histHtml();
     }
     h += servers.map((s) => {
       const u = updates[s.id] || {};
@@ -336,6 +364,7 @@
           chips.map((c) => '<span class="mcp-chip">' + esc(c) + "</span>").join("") +
         "</div>" +
         '<div class="mcp-card-desc" title="' + esc(cmd) + '">' + esc(cmd) + "</div>" +
+        ghLink(s.homepage) +
         '<div class="mcp-card-acts">' +
           '<button type="button" class="mcp-btn" data-act="tools" data-id="' + esc(s.id) + '">' +
             (openTools[s.id] ? "收起工具" : "看工具") + "</button>" +
@@ -354,11 +383,32 @@
           '<div class="mcp-sub">加载中…</div></div>' : "") +
         "</div>";
     }).join("");
+    h += histHtml();
     // 工具面板是异步填的
     Object.keys(openTools).forEach((sid) => {
       if (openTools[sid]) fillTools(sid);
     });
     return h;
+  }
+
+  // 接入历史：删除插件时自动留档（含地址），随时能一键接回；只留最新 20 条
+  function histHtml() {
+    if (!hist.length) return "";
+    let h = '<div class="mcp-hist">' +
+      '<div class="mcp-sub">接入历史（' + hist.length + "/" + (histMax || 20) +
+      " 条，最多保留 20 条）—— 删掉的插件可以从这里接回去</div>";
+    h += hist.map((x) => {
+      // 年份省掉，一行放得下
+      const when = String(x.deleted_at || "").replace(/^\d{4}-/, "");
+      return '<div class="mcp-hist-row">' +
+        '<span class="mcp-hist-name">' + esc(x.name || x.id) + "</span>" +
+        '<span class="mcp-hist-time">' + esc(when) + "</span>" +
+        ghLink(x.homepage, "源码 ↗") +
+        '<button type="button" class="mcp-btn primary" data-act="restore" data-hid="' +
+          esc(x.id) + '">重新接入</button>' +
+        "</div>";
+    }).join("");
+    return h + "</div>";
   }
 
   async function fillTools(sid) {
@@ -481,6 +531,17 @@
     return nd + Object.keys(x.env || {}).length;
   }
 
+  // 源码链接：桌面壳（pywebview）里 <a target="_blank"> 点了没反应 —— 新窗口请求
+  // 被壳吞掉了。统一改成 data-act="openurl"，由 onAct 用 window.open 打开
+  // （壳会把它交给系统浏览器，app.js 里其它外链也是这么做的）。
+  function ghLink(url, label) {
+    if (!/^https?:\/\//i.test(url || "")) return "";
+    return '<a class="mcp-gh" href="' + esc(url) + '" data-act="openurl" data-url="' +
+      esc(url) + '" title="' + esc(url) + '" rel="noopener noreferrer">' +
+      (label || (/github\.com/i.test(url) ? "在 GitHub 上查看源码 ↗" : "查看主页 / 源码 ↗")) +
+      "</a>";
+  }
+
   function recCard(x, src) {
     const rt = x.runtime === "pypi" ? "Python"
       : x.runtime === "builtin" ? "内置"
@@ -495,10 +556,7 @@
         x.value + "/10</span>" : "";
     // GitHub 链接：有 homepage 就放在接入按钮**下方**，点了直接跳仓库
     const ghUrl = /^https?:\/\//i.test(x.homepage || "") ? x.homepage : "";
-    const gh = ghUrl
-      ? '<a class="mcp-gh" href="' + esc(ghUrl) + '" target="_blank" rel="noopener noreferrer">' +
-        (/github\.com/i.test(ghUrl) ? "在 GitHub 上查看源码 ↗" : "查看主页 / 源码 ↗") + "</a>"
-      : "";
+    const gh = ghLink(ghUrl);
     return '<div class="mcp-card">' +
       '<div class="mcp-card-top"><span class="mcp-card-name">' + esc(x.name) + "</span>" +
         '<span class="mcp-chip">' + rt + "</span>" + tip + valChip +
@@ -671,6 +729,32 @@
     const id = t.getAttribute("data-id") || "";
 
     if (act === "close") return hide();
+
+    // 已接入页的刷新键：重新读状态 + 工具数 + 版本
+    if (act === "refresh") {
+      if (refreshing) return;
+      refreshing = true; say("正在刷新插件状态…", "info"); render();
+      await refreshAll();
+      refreshing = false; render();
+      const nNew = Object.values(updates).filter((x) => x.state === "newer").length;
+      say("已刷新：共 " + servers.length + " 个插件" +
+          (nNew ? "，有 " + nNew + " 个可以更新" : "，状态都是最新的"), "ok");
+      return;
+    }
+
+    // 源码 / 主页链接：壳里 <a target="_blank"> 点了没反应，统一用 window.open
+    if (act === "openurl") {
+      if (e.preventDefault) e.preventDefault();
+      const url = t.getAttribute("data-url") || "";
+      if (!/^https?:\/\//i.test(url)) return say("链接地址无效：" + (url || "（空）"), "err");
+      try {
+        window.open(url, "_blank", "noopener");
+        say("已交给系统浏览器打开：" + url, "ok");
+      } catch (err) {
+        say("打不开浏览器，请手动复制：" + url, "err");
+      }
+      return;
+    }
     if (act === "github") {
       hide();
       if (window.__ghPanel) window.__ghPanel.open();
@@ -773,8 +857,39 @@
     if (act === "del") {
       if (!confirm("删除这个插件？它的工具会从模型那里消失。")) return;
       const r = await post("/api/mcp/delete", { id: id });
-      say(r.ok ? "已删除" : (r.error || "删除失败"), r.ok ? "ok" : "err");
+      say(r.ok ? "已删除，配置已存进「接入历史」，随时能接回来"
+               : (r.error || "删除失败"), r.ok ? "ok" : "err");
       return refreshAll();
+    }
+
+    // 从历史接回：成功要给出明确反馈（用户 2026-11-29 要求）
+    if (act === "restore") {
+      const hid = t.getAttribute("data-hid") || "";
+      if (!hid) return;
+      t.disabled = true;
+      say("正在从历史接回…", "info");
+      const r = await post("/api/mcp/history/restore", { id: hid });
+      if (!r || !r.ok) {
+        say("接回失败：" + ((r && r.error) || "未知原因"), "err");
+        t.disabled = false;
+        return;
+      }
+      const srv = r.server || {};
+      const nm = srv.name || hid;
+      say("已重新接入「" + nm + "」，正在测试连接…", "info");
+      await refreshAll();
+      const tr = await post("/api/mcp/test", { id: srv.id || hid, job: 1 });
+      if (!tr || !tr.ok) {
+        say("「" + nm + "」已接回，但连接测试没启动：" + ((tr && tr.error) || ""), "err");
+        return render();
+      }
+      watchJob(tr.job, async (j) => {
+        const cnt = (j.result && j.result.count) || 0;
+        say(j.ok ? "✅「" + nm + "」已接回，连接成功，发现 " + cnt + " 个工具"
+                 : "「" + nm + "」已接回，但连接失败：" + (j.error || ""), j.ok ? "ok" : "err");
+        await refreshAll();
+      });
+      return render();
     }
 
     if (act === "test") {

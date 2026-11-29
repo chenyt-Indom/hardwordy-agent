@@ -11201,6 +11201,39 @@ def mcp_delete(body: dict):
     return {"ok": True, "removed": _m.delete_server(sid)}
 
 
+@app.get("/api/mcp/history")
+def mcp_history():
+    """删除过的插件（最多 20 条，新的在前），用于「随时接回去」。"""
+    from . import mcp as _m
+    try:
+        items = _m.load_history()
+        return {"ok": True, "items": items, "total": len(items), "max": _m.HISTORY_MAX}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/history/restore")
+def mcp_history_restore(body: dict):
+    """按历史记录把插件接回来。"""
+    from . import mcp as _m
+    hid = str((body or {}).get("id") or "")
+    if not hid:
+        return {"ok": False, "error": "缺少 id"}
+    try:
+        return {"ok": True, "server": _m.restore_from_history(hid)}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/mcp/history/clear")
+def mcp_history_clear():
+    from . import mcp as _m
+    try:
+        return {"ok": True, "cleared": _m.clear_history()}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
 @app.post("/api/mcp/toggle")
 def mcp_toggle(body: dict):
     """启用 / 停用（停用后模型看不到它的工具，也不会去调用）。"""

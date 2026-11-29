@@ -289,7 +289,85 @@ def upsert_server(spec: dict) -> dict:
     return merged
 
 
+# ---------------- 删除历史（用户 2026-11-29：「删除插件时自动保留插件地址，
+# 以便后面随时可以接回去」）
+# 只保留最新 20 条，超出丢最旧的；同一个 id 只留一条（重新删除时刷新时间并置顶）。
+HISTORY_MAX = 20
+
+
+def _history_path() -> str:
+    return os.path.join(_dir(), "history.json")
+
+
+def load_history() -> list:
+    d = _read_json(_history_path(), {"items": []})
+    items = d.get("items") if isinstance(d, dict) else None
+    out = [dict(x) for x in (items or []) if isinstance(x, dict)]
+    return out[:HISTORY_MAX]
+
+
+def save_history(items: list) -> None:
+    _write_json(_history_path(), {"items": list(items or [])[:HISTORY_MAX]})
+
+
+def push_history(server: dict) -> dict:
+    """删除前把整条配置（含 homepage / command / args）存进历史，供一键接回。"""
+    import time as _time
+    s = dict(server or {})
+    sid = str(s.get("id") or "")
+    if not sid:
+        return {}
+    rec = {
+        "id": sid,
+        "name": str(s.get("name") or sid),
+        "homepage": str(s.get("homepage") or ""),
+        "transport": "http" if str(s.get("transport") or "").lower().startswith("http") else "stdio",
+        "command": str(s.get("command") or ""),
+        "args": list(s.get("args") or []),
+        "url": str(s.get("url") or ""),
+        "env": dict(s.get("env") or {}),
+        "headers": dict(s.get("headers") or {}),
+        "hub_key": str(s.get("hub_key") or ""),
+        "runtime": str(s.get("runtime") or ""),
+        "timeout": int(s.get("timeout") or 30),
+        "deleted_at": _time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    items = [x for x in load_history() if str(x.get("id") or "") != sid]
+    items.insert(0, rec)
+    save_history(items)
+    return rec
+
+
+def restore_from_history(hid: str) -> dict:
+    """按历史记录把插件接回来。成功后就从历史里移除（避免重复条目）。"""
+    hid = str(hid or "").strip()
+    if not hid:
+        raise ValueError("缺少 id")
+    items = load_history()
+    rec = next((x for x in items if str(x.get("id") or "") == hid), None)
+    if not rec:
+        raise ValueError("历史里没有这个插件（可能已被清掉）")
+    spec = {k: v for k, v in rec.items() if k != "deleted_at"}
+    spec["enabled"] = True
+    out = upsert_server(spec)
+    save_history([x for x in items if str(x.get("id") or "") != hid])
+    return out
+
+
+def clear_history() -> int:
+    n = len(load_history())
+    save_history([])
+    return n
+
+
 def delete_server(sid: str) -> bool:
+    # 先记历史再删 —— 顺序反了就拿不到配置了
+    cur = get_server(sid)
+    if cur:
+        try:
+            push_history(cur)
+        except Exception:                            # noqa: BLE001
+            logger.warning("记录删除历史失败（不影响删除）", exc_info=True)
     items = [s for s in load_servers() if s["id"] != sid]
     save_servers(items)
     _drop_client(sid)
@@ -1357,6 +1435,8 @@ def status() -> dict:
             "enabled": s.get("enabled"), "auto": s.get("auto", True),
             "command": s.get("command") or "", "args": s.get("args") or [],
             "url": s.get("url") or "",
+            "homepage": s.get("homepage") or "",
+            "hub_key": s.get("hub_key") or "",
             "tool_count": len(tools),
             # 命令指向的程序本机不存在（如 README 里抄来的路径、软件没装）——
             # 前端据此标「程序未安装」，比只说「未连接」有用得多。
