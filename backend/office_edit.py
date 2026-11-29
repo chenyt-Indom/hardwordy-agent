@@ -801,11 +801,29 @@ def edit_docx(path, ops, img_bases=None):
                 logs.append("在第 %d 段后插入了内容" % i)
 
             elif k in ("append", "追加"):
-                block = dict(op.get("block") or {})
-                if not block:
-                    block = {"type": "para", "text": str(op.get("text") or "")}
-                DM.add_block(doc, block, _ctx())
-                logs.append("追加了内容")
+                # ★ 2026-11-29 实测缺陷：原来只认 op["block"]（单块），
+                #   传 op["blocks"]（数组）时取不到 → 退化成空 text 的 para，
+                #   日志照样打「追加了内容」，但文档一个字没变（静默失败）。
+                #   现在同时支持 blocks 数组 / 单 block / text。
+                _blks = op.get("blocks")
+                if not isinstance(_blks, list) or not _blks:
+                    _blks = [dict(op.get("block") or {})]
+                _n_add = 0
+                for _b in _blks:
+                    _b = dict(_b or {})
+                    if not _b:
+                        _b = {"type": "para",
+                              "text": str(op.get("text") or "")}
+                    elif not _b.get("type"):
+                        _b["type"] = "para"
+                    if not str(_b.get("text") or "").strip() and \
+                            _b.get("type") in ("para", "heading"):
+                        warns.append("跳过一个空块（type=%s）"
+                                     % _b.get("type"))
+                        continue
+                    DM.add_block(doc, _b, _ctx())
+                    _n_add += 1
+                logs.append("追加了 %d 块内容" % _n_add)
 
             elif k in ("set_header", "改页眉"):
                 for sec in doc.sections:
