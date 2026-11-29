@@ -6306,6 +6306,15 @@ def _precheck_actions(actions, should_cancel=None):
         cur.setdefault((rel, f.get("kind")), set()).add(int(f.get("line") or 0))
         by_file[rel] = by_file.get(rel, 0) + 1
     base = sum(by_file.values())
+    # ★ 2026-11-27 用户要求「selfdev_patch 入口前先跑一次静态基线快照存进本轮上下文」：
+    #   这次扫描本来就跑在**所有改动之前**，直接把它当成「本轮静态基线」存进
+    #   scoregate 的本轮上下文 —— 不额外再扫一遍（一次 12 秒，纯白烧 CPU）。
+    #   之后每条动作执行完都能拿它算「新增扣分点」，多了就只回滚那一条。
+    try:
+        from . import scoregate as _SGb
+        _SGb.snapshot_static(res, note="执行前复核（本轮动作开始前）")
+    except Exception:                                   # noqa: BLE001
+        logger.debug("快照本轮静态基线失败（不影响执行）", exc_info=True)
     out = {}
     for a in actions or []:
         targets = a.get("targets") or []
@@ -6335,6 +6344,44 @@ def _precheck_actions(actions, should_cancel=None):
         # 熔断 + 行为回归 + 基线不退化三道兜底。
         out[a.get("id")] = (True, "")
     return out, "", base
+
+
+def _static_action_gate(action, files=None, ev=None, audit=None):
+    """单条动作执行后**立刻**跑一次静态自检，和本轮基线比新增扣分点。
+
+    教训「跑分退步（低于上一版）」的根因：一条动作只要语法 + quick 行为回归
+    过了就标 done，而它顺手引入的静态扣分点（silent-except / 裸 except /
+    超长函数）在 quick 回归里**一条都不会红** —— 分数要等下一版全量评分才掉，
+    那时这轮早被记成「完成」了。所以改成改完立刻量一次：
+    新增扣分点 > 0 → 调用方只回滚**这一条**动作并记 fail_kind=score_regress。
+
+    量不出来（自检跑不起来 / 本轮没有基线）一律放行：
+    拿不到数据就判死，会把正常改动误回滚，比漏判更糟。
+    返回 {"ok", "checked", "n_added", "added", "msg"}。
+    """
+    try:
+        from . import scoregate as _SG
+        g = _SG.static_regress_gate(audit) or {}
+    except Exception as e:                              # noqa: BLE001
+        logger.debug("单条动作静态闸门异常（放行）", exc_info=True)
+        return {"ok": True, "checked": False, "n_added": 0, "added": [],
+                "msg": "静态闸门自身异常（%s: %s），放行" % (type(e).__name__, e)}
+    if ev:
+        try:
+            aid = str((action or {}).get("id") or "?")
+            if not g.get("checked"):
+                ev("step", text="%s 静态自检跳过：%s"
+                   % (aid, str(g.get("msg") or "")[:120]))
+            elif g.get("ok"):
+                ev("step", text="%s 静态自检：无新增扣分点（修好 %d 处 / %ss）"
+                   % (aid, len(g.get("fixed") or []), g.get("cost_s")))
+            else:
+                ev("step", text="%s 静态自检新增 %d 个扣分点 → 只回滚这一条"
+                                "（fail_kind=score_regress）"
+                   % (aid, int(g.get("n_added") or 0)))
+        except Exception:                               # noqa: BLE001
+            logger.debug("silent-except", exc_info=True)
+    return g
 
 
 def _residual_findings(plan):
@@ -6893,6 +6940,14 @@ def execute_approved(pid, on_event=None, should_cancel=None, _depth=0, force=Non
             # 清理是收尾的便利动作，不能因为它把已经做完的一轮改动判成失败
             logger.warning("清理本轮临时脚本失败", exc_info=True)
             _out["cleanup"] = {"error": "%s: %s" % (type(_e).__name__, _e)}
+        try:
+            # ★ 2026-11-27：本轮结束就把静态基线清掉 —— 下一轮重新量。
+            #   留着上一轮的基线当「本轮基线」，会把下一轮新引入的扣分点算成
+            #   「本来就有」，逐条动作的静态闸门就再也抓不到退步了。
+            from . import scoregate as _SGe
+            _SGe.end_round("本轮执行结束")
+        except Exception:                               # noqa: BLE001
+            logger.debug("清理本轮静态基线失败（不影响收尾）", exc_info=True)
         return _out
 
     d, plan = _find_plan(pid)
@@ -7244,6 +7299,42 @@ def execute_approved(pid, on_event=None, should_cancel=None, _depth=0, force=Non
                 a["status"] = "done"
                 a["error"] = ""
                 a["backup"] = _ar.get("backup_tag") or ""
+                # ★ 2026-11-27 教训「跑分退步（低于上一版）」：LLM 直接操作已经过了
+                #   它自己的复核（语法 / 导入 / quick 回归 / diff 评审），但那些都
+                #   看不见「顺手多引入的静态扣分点」。这里立刻量一次：新增 > 0 就
+                #   **只回滚这一条**（已经做成功的其它动作不动），并记
+                #   fail_kind=score_regress，免得整轮被下一次全量评分判退步。
+                _sgc = _static_action_gate(a, _afiles, _ev)
+                if not _sgc.get("ok"):
+                    _sgt = str(a.get("backup") or "")
+                    if not _sgt:
+                        # 拿不到本条动作的备份就回不去（回滚别的文件等于改坏别人的活）
+                        logger.warning("静态自检新增扣分点，但本条动作没有可用备份，"
+                                       "无法只回滚这一条（放行待人工核查）：%s",
+                                       a.get("id"))
+                        _ev("step", text="%s 静态自检新增扣分点，但没有可用备份，"
+                                         "无法只回滚这一条（已放行，请人工核查：%s）"
+                            % (a.get("id"), str(_sgc.get("msg") or "")[:120]))
+                    else:
+                        try:
+                            _restore(_sgt)
+                        except Exception:               # noqa: BLE001
+                            logger.warning("静态退步回滚失败", exc_info=True)
+                        a["status"] = "failed"
+                        a["fail_kind"] = "score_regress"
+                        a["error"] = ((_sgc.get("msg") or "静态自检新增扣分点")
+                                      + "（已只回滚这一条动作，其它动作不受影响）")
+                        results.append({"id": a["id"], "ok": False,
+                                        "error": a["error"],
+                                        "fail_kind": "score_regress",
+                                        "static_added": _sgc.get("added") or []})
+                        _log_act(plan, a, False, a["error"],
+                                 fail_kind="score_regress")
+                        _ev("step", text="%s 静态自检新增 %d 个扣分点，已只回滚这一条"
+                            % (a.get("id"), int(_sgc.get("n_added") or 0)))
+                        _ev("code", **_card(a, _apt, False, a["error"], True,
+                                            _afiles, _sgt))
+                        continue
                 # ★ 2026-11-23 用户问「前面的任务有没有进行跑分验证」—— 查 actlog
                 #   发现 evidence.regression 永远是 "skip"：LLM 直接操作成功后**从没
                 #   写回回归结论**（只有旧的补丁流程写 pass/fail）。而 iter_agent 的
@@ -7661,6 +7752,24 @@ def execute_approved(pid, on_event=None, should_cancel=None, _depth=0, force=Non
                              + "｜断言验证异常：%s: %s"
                              % (type(e).__name__, e)).strip("｜")
 
+        # ★ 2026-11-27 教训「跑分退步（低于上一版）」：补丁流程过了语法 + quick
+        #   行为回归就标 done，同样看不见「顺手引入的静态扣分点」。这里立刻量一次：
+        #   新增 > 0 就只回滚这一条（fail_kind=score_regress），别的动作不动。
+        _sgc = _static_action_gate(a, list(dict.fromkeys(done_rels)), _ev)
+        if not _sgc.get("ok"):
+            _restore(tag2)
+            a["status"] = "failed"
+            a["fail_kind"] = "score_regress"
+            a["error"] = ((_sgc.get("msg") or "静态自检新增扣分点")
+                          + "（已只回滚这一条动作，其它动作不受影响）")
+            results.append({"id": a["id"], "ok": False, "error": a["error"],
+                            "fail_kind": "score_regress",
+                            "static_added": _sgc.get("added") or []})
+            _log_act(plan, a, False, a["error"], fail_kind="score_regress")
+            _ev("step", text="%s 静态自检新增 %d 个扣分点，已只回滚这一条"
+                % (a.get("id"), int(_sgc.get("n_added") or 0)))
+            _ev("code", **_card(a, patches, False, a["error"], True))
+            continue
         a["status"] = "done"
         a["error"] = ""
         # 2026-11-15 用户要求「每次自动迭代详细说明实现了什么功能或改了什么」。

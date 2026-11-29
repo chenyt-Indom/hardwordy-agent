@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any, Dict
@@ -384,6 +385,256 @@ def pending() -> Dict[str, Any]:
             "since": d.get("dirty_iso") or ""}
 
 
+# ------------------------------------------------- 静态自检：本轮基线 + 逐条动作闸门
+# ★ 2026-11-27 用户要求「修教训：跑分退步（低于上一版）」：
+#   原来「改完是不是把分改低了」要等到**整轮收尾**才量（收尾回归闸门 /
+#   重启前的评分闸门）。一条动作自己引入的静态扣分点（silent-except、裸
+#   except、超长函数……）在 quick 行为回归里完全看不见 —— 动作照样标 done、
+#   整轮照样记「完成」，退步要到下一次全量评分才暴露，那时改动早被当成好改动了。
+#
+#   这里补两件事，都在**动作级别**生效：
+#     ① snapshot_static() / ensure_static_baseline()：动手之前把静态扣分点
+#        存进本轮上下文（_ROUND_STATIC）；selfdev_patch 入口前确保有一份 ——
+#        没有基线就无从谈「新增」；
+#     ② static_new_points() / static_regress_gate()：每条动作执行后立刻跑一次
+#        静态自检，和本轮基线比 —— 新增扣分点 > 0 就只回滚这一条
+#        （fail_kind=score_regress），其它动作和已经做完的改动一律不动。
+#
+#   ⚠️ 计分口径必须和 iterloop.static_part 完全一致（noscore 的已知无害项
+#      不扣分），否则「新增扣分点」会把无害项也算上 → 每条动作都被误回滚。
+#
+#   ⚠️ 判定只看「同一 (文件, 种类) 的条数有没有变多」/ 严重级别有没有变重，
+#      **不看行号**：同一轮里前面那条动作插几行，后面所有扣分点的行号都会平移，
+#      按 file:line:kind 硬比会把「本来就有、只是挪了行」的老问题全判成新增 →
+#      好动作被回滚。msg 里的「共 N 处」才是真口径（code_audit 按文件+种类归并）。
+_STATIC_BASELINE_STALE_S = 900.0        # 本轮基线 15 分钟内复用（一次扫描约 12 秒）
+
+_ROUND_STATIC: Dict[str, Any] = {"keys": None, "points": [], "index": {},
+                                 "at": "", "ts": 0.0, "source": "", "counts": {}}
+
+_LEVEL_W = {"high": 3, "mid": 2, "info": 1, "low": 0, "": 0}
+
+
+def _norm_rel(rel) -> str:
+    """统一成 backend/xxx.py 写法（扣分点的路径比对要同一口径）。"""
+    s = str(rel or "").replace("\\", "/").strip()
+    while s.startswith("./"):
+        s = s[2:]
+    return s
+
+
+def _point_key(f: Dict[str, Any]) -> str:
+    """扣分点指纹（与 iter_runner._point_key 同一写法，便于互相引用）。"""
+    return "%s:%s:%s" % (_norm_rel((f or {}).get("file")),
+                         int((f or {}).get("line") or 0),
+                         str((f or {}).get("kind") or ""))
+
+
+def _occ(f: Dict[str, Any]) -> int:
+    """这条扣分点代表几处问题。
+
+    code_audit 把同一文件的同一类问题归并成一条，条数写在 msg 的「共 N 处」里。
+    用它当口径，才能区分「同一文件新增了一处 silent-except」和「一处都没变」。
+    """
+    try:
+        m = re.search(r"(\d+)\s*处", str((f or {}).get("msg") or ""))
+        return int(m.group(1)) if m else 1
+    except Exception:                                   # noqa: BLE001
+        return 1
+
+
+def _brief(f: Dict[str, Any]) -> Dict[str, Any]:
+    return {"file": _norm_rel(f.get("file")), "line": int(f.get("line") or 0),
+            "kind": str(f.get("kind") or ""), "level": str(f.get("level") or ""),
+            "msg": str(f.get("msg") or "")[:160], "occ": _occ(f),
+            "key": _point_key(f)}
+
+
+def _index_of(points) -> Dict[str, Dict[str, Any]]:
+    """(文件|种类) → 代表点（同一键取条数最多的那条）。"""
+    d: Dict[str, Dict[str, Any]] = {}
+    for p in (points or []):
+        if not isinstance(p, dict):
+            continue
+        k = "%s|%s" % (p.get("file") or "", p.get("kind") or "")
+        cur = d.get(k)
+        if cur is None or int(p.get("occ") or 0) > int(cur.get("occ") or 0):
+            d[k] = p
+    return d
+
+
+def run_static(audit: Dict[str, Any] = None) -> Dict[str, Any]:
+    """跑一次静态自检，返回**计分口径**的扣分点（约 7~12 秒）。
+
+    audit 可以传入一份已经算好的 code_audit.audit() 结果（省一次扫描）。
+    自检跑不起来时 ok=False —— 调用方必须放行，不能因为量不出来就判死。
+    """
+    t0 = time.time()
+    a = audit if isinstance(audit, dict) else None
+    if a is None:
+        try:
+            from . import code_audit as _ca
+            a = _ca.audit() or {}
+        except Exception as e:                          # noqa: BLE001
+            logger.debug("静态自检没跑起来", exc_info=True)
+            return {"ok": False, "why": "%s: %s" % (type(e).__name__, e),
+                    "points": [], "counts": {}, "cost_s": round(time.time() - t0, 1)}
+    pts = [_brief(f) for f in (a.get("findings") or [])
+           if isinstance(f, dict) and not f.get("noscore")]
+    return {"ok": True, "points": pts,
+            "counts": a.get("counts_scored") or a.get("counts") or {},
+            "cost_s": round(time.time() - t0, 1)}
+
+
+def snapshot_static(audit: Dict[str, Any] = None, note: str = "") -> Dict[str, Any]:
+    """把**当前**静态扣分点记成本轮基线（必须动手之前调，否则基线已被自己污染）。"""
+    r = run_static(audit)
+    if r.get("ok"):
+        pts = r.get("points") or []
+        _ROUND_STATIC.update({
+            "keys": [p.get("key") for p in pts],
+            "points": pts,
+            "index": _index_of(pts),
+            "at": _now(), "ts": time.time(),
+            "source": str(note or "本轮静态基线")[:120],
+            "counts": r.get("counts") or {},
+        })
+        logger.info("本轮静态基线已快照：%d 个计分扣分点（%s）",
+                    len(pts), _ROUND_STATIC["source"])
+    return {"ok": bool(r.get("ok")), "n": len(r.get("points") or []),
+            "at": _ROUND_STATIC.get("at") or "", "cost_s": r.get("cost_s"),
+            "source": _ROUND_STATIC.get("source") or "",
+            "why": r.get("why") or ""}
+
+
+def _baseline_fresh(max_age_s: float = None) -> bool:
+    if _ROUND_STATIC.get("keys") is None:
+        return False
+    gap = float(max_age_s if max_age_s is not None else _STATIC_BASELINE_STALE_S)
+    return (time.time() - float(_ROUND_STATIC.get("ts") or 0.0)) <= gap
+
+
+def ensure_static_baseline(audit: Dict[str, Any] = None, note: str = "",
+                           max_age_s: float = None) -> Dict[str, Any]:
+    """本轮还没有基线（或已过期）就快照一份；有就复用，不重复扫描。
+
+    selfdev_patch 入口前调它：保证「改之前」的静态面貌被记进本轮上下文。
+    一次扫描约 12 秒，所以复用时零开销。
+    """
+    if audit is None and _baseline_fresh(max_age_s):
+        return {"ok": True, "reused": True,
+                "n": len(_ROUND_STATIC.get("keys") or []),
+                "at": _ROUND_STATIC.get("at") or "",
+                "source": _ROUND_STATIC.get("source") or ""}
+    r = snapshot_static(audit, note or "selfdev_patch 入口前的静态基线")
+    r["reused"] = False
+    return r
+
+
+def round_static() -> Dict[str, Any]:
+    """本轮静态基线的只读快照（给状态接口 / 日志看）。"""
+    return {"at": _ROUND_STATIC.get("at") or "",
+            "source": _ROUND_STATIC.get("source") or "",
+            "n": (len(_ROUND_STATIC.get("keys") or [])
+                  if _ROUND_STATIC.get("keys") is not None else None),
+            "fresh": _baseline_fresh()}
+
+
+def end_round(note: str = "") -> None:
+    """一轮结束：清掉本轮静态基线，下一轮重新量（别让上一轮的老问题当基线）。"""
+    _ROUND_STATIC.update({"keys": None, "points": [], "index": {},
+                          "at": "", "ts": 0.0, "counts": {},
+                          "source": str(note or "")[:120]})
+
+
+def static_new_points(audit: Dict[str, Any] = None) -> Dict[str, Any]:
+    """跑一次静态自检，和**本轮基线**比 → 新增了哪些扣分点。
+
+    返回 {"ok", "checked", "added": [...], "fixed": [...], "n_added": n,
+          "baseline_known": bool, "cost_s", "why"}
+      · ok=False      自检跑不起来（调用方必须放行）
+      · checked=False 没有基线（已顺手立了一份），本轮不判新增
+    """
+    base_idx = _ROUND_STATIC.get("index")
+    base_known = (_ROUND_STATIC.get("keys") is not None
+                  and isinstance(base_idx, dict))
+    r = run_static(audit)
+    if not r.get("ok"):
+        return {"ok": False, "checked": False, "added": [], "fixed": [],
+                "n_added": 0, "baseline_known": base_known,
+                "cost_s": r.get("cost_s"), "why": r.get("why") or ""}
+    pts = r.get("points") or []
+    if not base_known:
+        # 没有基线 → 先立一份（下次动作就有得比了），本轮不判死：
+        # 拿不到「改之前」的面貌，就没有「新增」可言，硬判会误伤好改动。
+        # 直接用刚算出来的这份（不再扫描一次，省 12 秒）。
+        _ROUND_STATIC.update({"keys": [p.get("key") for p in pts],
+                              "points": pts, "index": _index_of(pts),
+                              "at": _now(), "ts": time.time(),
+                              "source": "补记的本轮静态基线",
+                              "counts": r.get("counts") or {}})
+        return {"ok": True, "checked": False, "added": [], "fixed": [],
+                "n_added": 0, "baseline_known": False,
+                "cost_s": r.get("cost_s"), "why": "本轮没有静态基线，已补记一份"}
+    now_idx = _index_of(pts)
+    added, worse = [], []
+    for k, p in now_idx.items():
+        b = base_idx.get(k)
+        if b is None:
+            added.append(p)
+            continue
+        if int(p.get("occ") or 0) > int(b.get("occ") or 0):
+            added.append(dict(p, base_occ=int(b.get("occ") or 0)))
+        elif _LEVEL_W.get(p.get("level") or "", 0) > _LEVEL_W.get(b.get("level") or "", 0):
+            worse.append(dict(p, base_level=b.get("level")))
+    added.extend(worse)
+    now_keys = {p.get("key") for p in pts}
+    fixed = sorted(k for k in (_ROUND_STATIC.get("keys") or []) if k not in now_keys)
+    return {"ok": True, "checked": True, "added": added, "fixed": fixed,
+            "n_added": len(added), "baseline_known": True,
+            "cost_s": r.get("cost_s"),
+            "baseline_at": _ROUND_STATIC.get("at") or "",
+            "baseline_n": len(_ROUND_STATIC.get("keys") or [])}
+
+
+def static_regress_gate(audit: Dict[str, Any] = None) -> Dict[str, Any]:
+    """单条动作执行后的即时静态闸门：新增扣分点 > 0 → 判这条动作「跑分退步」。
+
+    只判**这一条动作**：调用方拿 ok=False 就回滚这一条的改动并记
+    fail_kind=score_regress，别的动作（以及已经做成功的改动）一概不动。
+    """
+    r = static_new_points(audit)
+    if not r.get("ok"):
+        return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                "msg": "静态自检跑不起来（%s），无法判定新增扣分点，放行"
+                       % str(r.get("why") or "")[:120]}
+    if not r.get("checked"):
+        return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                "msg": "本轮没有静态基线（已补记），不判新增扣分点"}
+    added = r.get("added") or []
+    if not added:
+        return {"ok": True, "checked": True, "added": [], "n_added": 0,
+                "fixed": r.get("fixed") or [], "cost_s": r.get("cost_s"),
+                "msg": "静态自检没有新增扣分点（修好 %d 处）"
+                       % len(r.get("fixed") or [])}
+    bits = []
+    for p in added[:5]:
+        ln = p.get("line")
+        bits.append("%s%s [%s] %s" % (p.get("file") or "?",
+                                      (":%s" % ln) if ln else "",
+                                      p.get("kind") or "?",
+                                      str(p.get("msg") or "")[:80]))
+    return {"ok": False, "checked": True, "added": added[:12],
+            "n_added": int(r.get("n_added") or 0), "cost_s": r.get("cost_s"),
+            "baseline_at": r.get("baseline_at") or "",
+            "msg": ("静态自检新增扣分点 %d 条（%s 的基线 %d 个 → 现在 %d 个），"
+                    "这会拉低下一版分数：%s"
+                    % (int(r.get("n_added") or 0), r.get("baseline_at") or "本轮",
+                       int(r.get("baseline_n") or 0),
+                       int(r.get("baseline_n") or 0) + int(r.get("n_added") or 0),
+                       "；".join(bits)))}
+
+
 # ---------------------------------------------------------------- 比对逻辑
 
 # ★ 2026-11-22 用户要求「评分没有上限，超过 100 也继续往上加」——口径从
@@ -716,5 +967,8 @@ def status() -> Dict[str, Any]:
                      "verdict": lg.get("verdict"),
                      "blocked": lg.get("blocked")},
             "gates": len(d.get("gates") or []),
+            # ★ 2026-11-27：本轮静态基线（动手前快照的计分扣分点），
+            #   逐条动作的即时静态闸门就是拿它当比较基准的。
+            "round_static": round_static(),
             # ★ 2026-11-22：后台自动评分的状态（线程活着没 / 最近一次算到多少分）
             "auto": auto_state()}

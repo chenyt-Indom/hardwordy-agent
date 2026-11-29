@@ -2818,6 +2818,18 @@ def _do_selfdev(name: str, arguments: dict, context: dict = None,
                                      str(a.get("replace") or ""))
             if _bg:
                 return _bg
+            # ★ 2026-11-27 教训「跑分退步（低于上一版）」：动手之前先量一份
+            #   **静态基线快照**存进本轮上下文（scoregate 的 _ROUND_STATIC）。
+            #   静态自检（high 8 / mid 3 / info 0.5）是评分里唯一能立刻量化的
+            #   一块：没有「改之前」的样子，就判不出「这次改动新增了扣分点」，
+            #   退步只能等下一版全量评分才暴露，那时已经记成本轮完成了。
+            #   ⚠️ 一轮只量一次（15 分钟内复用同一份），否则每打一个 patch
+            #   就白烧 12 秒全库扫描；量不出来也只是没有基线，绝不阻断写入。
+            try:
+                from . import scoregate as _sg
+                _sg.ensure_static_baseline(note="selfdev_patch 入口前的静态基线")
+            except Exception:                   # noqa: BLE001
+                logger.debug("silent-except", exc_info=True)
             # ★ 2026-11-24：锚点没命中不再直接失败 —— _sd.patch 已换成
             #   apply_patch（精确命中 → 精确替换；没命中 → 按行号定位整段替换后
             #   整份重写，并记 anchor_miss 事件）。这里只把降级结果告诉模型，
