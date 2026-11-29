@@ -311,6 +311,21 @@ def evaluate(limit=0):
     out["train"] = last.get("train")
     out["gap"] = last.get("gap")
     out["overfit"] = bool(last.get("overfit"))
+    # ★ 2026-11-29 泛化分降噪：留出集只有 5 题，**单题就是 20 个百分点**。
+    #   拿单次读数判 overfit，只要留出集错一题、可见集全对，就会报「背题式进步」——
+    #   实测这种单次误报会让刚验证有效的改动被白回滚，代价比漏报大得多。
+    #   改法：用近 3 次均值判 overfit；展示仍报本次值，不掩盖单次波动。
+    ho_hist = [s.get("holdout") for s in scored if s.get("holdout") is not None][-3:]
+    tr_hist = [s.get("train") for s in scored if s.get("train") is not None][-3:]
+    if ho_hist:
+        out["holdout_avg3"] = round(sum(ho_hist) / len(ho_hist), 1)
+    if tr_hist:
+        out["train_avg3"] = round(sum(tr_hist) / len(tr_hist), 1)
+    out["overfit_single"] = bool(last.get("overfit"))
+    if out.get("holdout_avg3") is not None and out.get("train_avg3") is not None:
+        gap3 = round(out["train_avg3"] - out["holdout_avg3"], 1)
+        out["gap3"] = gap3
+        out["overfit"] = bool(gap3 >= OVERFIT_GAP and out["holdout_avg3"] < 100.0)
     out["stability"] = last.get("stability")
     out["efficiency"] = last.get("efficiency")
     out["composite"] = last.get("composite")
@@ -366,11 +381,16 @@ def evaluate(limit=0):
         out["reasons"].append("尺子读数已过期（%s 小时前），不下结论" % (
             ("%.1f" % out["age_h"]) if out["age_h"] is not None else "未知"))
 
-    # ── 泛化闸
+    # ── 泛化闸（用近 3 次均值判，单次只作提示）
     if out["overfit"]:
-        out["reasons"].append("泛化告警：可见集 %.1f%% 但留出集 %.1f%%，差 %.1f 个百分点 —— "
-                              "典型的背题式进步" % (out["train"] or 0, out["holdout"] or 0,
-                                              out["gap"] or 0))
+        out["reasons"].append("泛化告警：近 3 次可见集均值 %.1f%% vs 留出集均值 %.1f%%，"
+                              "差 %.1f 个百分点 —— 典型的背题式进步" % (
+                                  out.get("train_avg3") or 0,
+                                  out.get("holdout_avg3") or 0,
+                                  out.get("gap3") or 0))
+    elif out.get("overfit_single"):
+        out["reasons"].append("本次留出集偏低（差 %.1f 个百分点），但近 3 次均值未到告警线 —— "
+                              "按噪声处理，不判过拟合" % (out.get("gap") or 0))
     if out["missing_holdout"]:
         out["reasons"].append("留出集缺 %d 题未跑，泛化分不可信" % len(out["missing_holdout"]))
 

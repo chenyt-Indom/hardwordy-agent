@@ -28,6 +28,8 @@
   var auditAt = 0;            // 上次取回检计数的时间（ms），30 秒内不重复请求
 var bench = null;           // 施工单 8.5：尺子（项目外固定基准）最新读数
   var dual = null;            // 施工单 8.5：{ledger:[…], bench:[…]} 两条独立序列
+  var rsi = null;             // 自动进化（/api/rsi/auto/status）最近一次状态
+  var rsiAt = 0;              // 上次取回时间（ms），5 秒内不重复请求
 
   function $(id) { return document.getElementById(id); }
   function mk(t, c, x) {
@@ -532,6 +534,84 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     return row;
   }
 
+  /* 自动进化（RSI 闭环）—— 后端接口早就有了，但前端一直没接，
+     等于「开关不了、也看不见它在干什么」。这里补一个最小卡片：
+     一行状态 + 一个开关 + 经验建议 + 最近 3 次判定，不占额外版面。 */
+  function refreshRsi() {
+    if (rsi && Date.now() - rsiAt < 5000) { return Promise.resolve(rsi); }
+    return jget("/api/rsi/auto/status").then(function (d) {
+      rsi = d;
+      rsiAt = Date.now();
+      return d;
+    }).catch(function () { return rsi; });
+  }
+
+  function rsiNode() {
+    if (!rsi || rsi.ok === false) { return null; }
+    var box = mk("div", "ij-task");
+    var r1 = mk("div", "r1");
+    r1.appendChild(mk("span", "nm", "🤖 自动进化"));
+    r1.appendChild(mk("span", "ij-badge " +
+      (rsi.paused ? "fail" : (rsi.enabled ? "run" : "wait")),
+      rsi.paused ? "已暂停" : (rsi.enabled ? "运行中" : "已关闭")));
+    var btn = mk("button", "ij-go", rsi.paused ? "解除暂停" : (rsi.enabled ? "关闭" : "开启"));
+    btn.type = "button";
+    btn.onclick = function () {
+      btn.disabled = true;
+      var body = rsi.paused ? { resume: true } : { enabled: !rsi.enabled };
+      jpost("/api/rsi/auto/toggle", body).then(function () {
+        rsiAt = 0;
+        return refreshRsi();
+      }).then(function () {
+        render(lastData);
+      }).catch(function (e) {
+        toast("切换失败：" + (e && e.message ? e.message : e), "err");
+        btn.disabled = false;
+      });
+    };
+    r1.appendChild(btn);
+    box.appendChild(r1);
+
+    var sc = rsi.score || {};
+    var meta = ["阶段 " + (rsi.phase || "idle"),
+      "连续不涨 " + (rsi.streak_no_gain || 0) + "/" + (rsi.max_no_gain || 3),
+      "今日 " + (rsi.rounds_today || 0) + "/" + (rsi.max_rounds_per_day || 0)];
+    if (sc.composite !== null && sc.composite !== undefined) {
+      meta.push("评分 " + Number(sc.composite).toFixed(1));
+    }
+    if (rsi.last_tick) { meta.push("节拍 " + String(rsi.last_tick).slice(11, 19)); }
+    if (rsi.loop_alive === false) { meta.push("⚠ 节拍线程未运行"); }
+    box.appendChild(mk("div", "ij-meta", meta.join("　·　")));
+    if (rsi.last_error && rsi.last_error.err) {
+      var er = mk("div", "ij-meta", "最近异常：" + String(rsi.last_error.err).slice(0, 90));
+      er.style.color = "#e0736a";
+      box.appendChild(er);
+    }
+
+    if (rsi.pause_reason) {
+      var pr = mk("div", "ij-meta", "暂停原因：" + rsi.pause_reason);
+      pr.style.color = "#e8b23a";
+      box.appendChild(pr);
+    }
+    var adv = (rsi.memory || {}).advice || "";
+    if (adv) {
+      var a = mk("div", "ij-ev", "经验：" + adv);
+      a.style.maxHeight = "66px";
+      box.appendChild(a);
+    }
+    var hs = (rsi.history || []).slice(-3).reverse();
+    if (hs.length) {
+      var lines = hs.map(function (h) {
+        var v = h.verdict || h.phase || "?";
+        var dd = (h.delta === null || h.delta === undefined) ? "" :
+          (" " + (Number(h.delta) > 0 ? "+" : "") + Number(h.delta).toFixed(1));
+        return String(h.iso || "").slice(5, 16) + " " + v + dd;
+      });
+      box.appendChild(mk("div", "ij-meta", lines.join("　|　")));
+    }
+    return box;
+  }
+
   function render(d) {
     var body = $("ijBody");
     if (!body) { return; }
@@ -557,6 +637,8 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     if (ch) { body.appendChild(ch); }
     // 施工单 8.5 的优先级：尺子 > 账本 > 两条曲线 > 迭代状态
     body.appendChild(stat);
+    var rsn = rsiNode();
+    if (rsn) { body.appendChild(rsn); }
     var an = auditNode();
     if (an) { body.appendChild(an); }
     if (d.verify) {
@@ -599,7 +681,7 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
 
   function load() {
     // 体检计数和日志并行取：计数失败不影响日志主体（各自 catch）
-    return Promise.all([jget(API_J), refreshAudit(), refreshDual()])
+    return Promise.all([jget(API_J), refreshAudit(), refreshDual(), refreshRsi()])
       .then(function (x) { render(x[0]); return x[0]; })
       .catch(function (e) {
         var body = $("ijBody");

@@ -261,7 +261,19 @@ def _focus(ev=None):
             head += " 已知缺口：" + txt[:200]
     except Exception:                       # noqa: BLE001
         logger.debug("selfevolve.gaps 不可用", exc_info=True)
-    return head[:1200]
+    # ★ 经验回灌（2026-11-29）：把「哪类改法真的涨过分 / 哪类是死路」带进选题。
+    #   没有这一步，每轮都只看当前弱项，会把已经回滚过的改法原样再试一遍。
+    try:
+        try:
+            from . import rsi_memory as RM
+        except Exception:                   # noqa: BLE001
+            import rsi_memory as RM         # type: ignore
+        adv = RM.advice()
+        if adv:
+            head += " 历史经验（务必参考）：" + adv
+    except Exception:                       # noqa: BLE001
+        logger.debug("rsi_memory.advice 不可用", exc_info=True)
+    return head[:1600]
 
 
 # ────────────────────────────────────────────────── 闸门（C / D）
@@ -389,6 +401,7 @@ def run_round(force=False, d=None):
         d["pending"] = {"pid": pid, "iso": rec["iso"], "files": files,
                         "before_iso": rec["before_iso"],
                         "before_composite": rec["before_composite"],
+                        "focus": rec.get("focus") or "",
                         "rounds": 0}
         _hist_push(d, rec)
         save(d)
@@ -405,6 +418,19 @@ def run_round(force=False, d=None):
 
 
 # ────────────────────────────────────────────────── 判定（⑤）
+
+def _remember(rec):
+    """把判定结果写进经验库；失败不影响主流程（经验是增强，不是依赖）。"""
+    try:
+        try:
+            from . import rsi_memory as RM
+        except Exception:                   # noqa: BLE001
+            import rsi_memory as RM         # type: ignore
+        return bool(RM.record(rec))
+    except Exception:                       # noqa: BLE001
+        logger.debug("写经验库失败", exc_info=True)
+        return False
+
 
 def judge_pending(d=None):
     """等新读数 → 判 keep / rollback。没有更新读数就什么都不做。"""
@@ -429,6 +455,26 @@ def judge_pending(d=None):
             # 还没有比改之前更新的读数 —— 继续等，最多等 6 小时
             waited = _ts() - (_iso_ts(p.get("iso")) or _ts())
             if waited > 6 * 3600:
+                c1 = p.get("confirm1") or {}
+                if c1:
+                    # 已拿到一次支持读数、第二次迟迟没来（尺子没再跑）：
+                    # 按「弱保留」落地并标注 weak —— 总比无限挂着、把改动悬在半空好。
+                    rec = {"iso": _now(), "kind": "judge", "plan_id": p.get("pid"),
+                           "bench_iso": c1.get("iso"), "composite": c1.get("composite"),
+                           "before_composite": p.get("before_composite"),
+                           "delta": c1.get("delta"), "trend": "up",
+                           "verdict": "keep", "weak_confirm": True,
+                           "files": p.get("files") or [], "focus": p.get("focus") or "",
+                           "reasons": ["只拿到一次支持读数，第二次未到，按弱保留落地"],
+                           "ok": True}
+                    d["keeps"] = int(d.get("keeps") or 0) + 1
+                    d["streak_no_gain"] = 0
+                    d["phase"] = "idle"
+                    d["pending"] = None
+                    _hist_push(d, rec)
+                    _remember(rec)
+                    save(d)
+                    return {"ok": True, "rec": rec}
                 d["phase"] = "idle"
                 d["pending"] = None
                 rec = {"iso": _now(), "kind": "judge", "ok": False,
@@ -450,7 +496,25 @@ def judge_pending(d=None):
                "bench_iso": last_iso, "composite": comp,
                "before_composite": p.get("before_composite"), "delta": delta,
                "trend": ev.get("trend"), "verdict": v, "files": p.get("files") or [],
+               "focus": p.get("focus") or "",
                "reasons": (ev.get("reasons") or [])[:4], "ok": True}
+        # ★ keep 二次确认（2026-11-29）
+        #   误 keep 的代价 = 无效改动永久留在代码里，比误 rollback 大得多；
+        #   而留出集只有 5 题、单题 20 个百分点，一次「看起来涨了」很可能是波动。
+        #   所以 keep 要求两次读数都支持；rollback / hold 仍然立即生效（宁可不留）。
+        if v == "keep" and not p.get("confirm1"):
+            p["confirm1"] = {"iso": last_iso, "composite": comp,
+                             "delta": delta, "at": _now()}
+            d["pending"] = p
+            rec["kind"] = "judge_wait"
+            rec["phase"] = "confirm_wait"
+            rec["why"] = "首次读数支持保留，等下一次尺子读数复核（防单次波动误 keep）"
+            _hist_push(d, rec)
+            save(d)
+            return {"ok": False, "why": rec["why"], "rec": rec}
+        if v == "keep" and p.get("confirm1"):
+            rec["confirmed"] = True
+            rec["confirm1"] = p.get("confirm1")
         if v == "rollback":
             try:
                 rb = SI.rollback(str(p.get("pid") or ""))
@@ -468,6 +532,7 @@ def judge_pending(d=None):
         d["phase"] = "idle"
         d["pending"] = None
         _hist_push(d, rec)
+        _remember(rec)                      # 沉淀成经验，供下一轮选题参考
         # C 闸：连续不涨到线 → 停手
         if int(d.get("streak_no_gain") or 0) >= MAX_NO_GAIN and not d.get("paused"):
             d["paused"] = True
@@ -531,6 +596,10 @@ def resume():
 def status(d=None):
     d = d or load()
     try:
+        ensure_loop()                       # 线程死了就补起来（自愈）
+    except Exception:                       # noqa: BLE001
+        logger.debug("ensure_loop 失败", exc_info=True)
+    try:
         try:
             from . import rsi_score as RS
         except Exception:                   # noqa: BLE001
@@ -542,6 +611,15 @@ def status(d=None):
                  "stale": ev.get("stale")}
     except Exception as e:                  # noqa: BLE001
         score = {"error": "%s: %s" % (type(e).__name__, e)}
+    try:
+        try:
+            from . import rsi_memory as RM
+        except Exception:                   # noqa: BLE001
+            import rsi_memory as RM         # type: ignore
+        mem = RM.stats(limit=8)
+        mem["advice"] = RM.advice()
+    except Exception as e:                  # noqa: BLE001
+        mem = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
     nxt = None
     try:
         last = _iso_ts(d.get("last_round_iso") or d.get("created"))
@@ -565,9 +643,13 @@ def status(d=None):
             "interval_min": INTERVAL_ROUND_MIN,
             "next_round_at": nxt,
             "last_bench": d.get("last_bench_ts"),
+            "last_tick": d.get("last_tick") or "",
+            "last_error": d.get("last_error"),
+            "loop_alive": loop_alive(),
             "score": score,
             "last_result": d.get("last_result"),
             "history": (d.get("history") or [])[-10:],
+            "memory": mem,
             "rules": {"deny_files": list(FILE_DENY), "deny_dirs": list(DIR_DENY),
                       "only_py_in_backend": True}}
 
@@ -588,15 +670,50 @@ def brief():
 
 # ────────────────────────────────────────────────── 后台节拍线程
 
-_LOOP_STARTED = {"on": False}
+_LOOP_STATE = {"thread": None}
 _LOOP_STOP = {"on": False}
+
+
+def _note_error(where, e):
+    """把节拍异常落盘。
+
+    只写 logger.debug 等于「静默失败」：线程活着、日志里什么都没有、
+    面板上一切正常，实际一次都没跑 —— 这正是 2026-11-29 实测踩到的坑
+    （created 与 last_tick 同一秒，rounds 一直是 0）。
+    """
+    try:
+        d = load()
+        d["last_error"] = {"at": _now(), "where": str(where)[:40],
+                           "err": "%s: %s" % (type(e).__name__, e)}
+        save(d)
+    except Exception:                       # noqa: BLE001
+        logger.debug("记录节拍异常失败", exc_info=True)
+
+
+def loop_alive():
+    t = _LOOP_STATE.get("thread")
+    try:
+        return bool(t is not None and t.is_alive())
+    except Exception:                       # noqa: BLE001
+        return False
+
+
+def ensure_loop(interval_sec=300):
+    """确保节拍线程活着。
+
+    线程一旦意外退出（reload、未捕获异常、进程内热更新），
+    下一次 status 调用就把它补起来 —— 否则「自动」会悄悄变成「永远不动」，
+    而界面上还显示「运行中」。
+    """
+    if loop_alive():
+        return {"ok": True, "why": "在跑"}
+    return start_loop(interval_sec)
 
 
 def start_loop(interval_sec=300):
     """启动后台节拍（每 5 分钟一次）。重复调用不会起两个线程。"""
-    if _LOOP_STARTED.get("on"):
+    if loop_alive():
         return {"ok": True, "why": "已经在跑"}
-    _LOOP_STARTED["on"] = True
 
     def _loop():
         time.sleep(20)                      # 让启动流程先跑完
@@ -604,12 +721,15 @@ def start_loop(interval_sec=300):
             try:
                 if load().get("enabled"):
                     tick()
-            except Exception:               # noqa: BLE001
-                logger.debug("rsi_auto 节拍异常", exc_info=True)
+            except Exception as e:          # noqa: BLE001
+                _note_error("loop", e)
+                logger.warning("rsi_auto 节拍异常：%s", e)
             time.sleep(max(30, int(interval_sec)))
 
     import threading
-    threading.Thread(target=_loop, daemon=True, name="rsi-auto").start()
+    t = threading.Thread(target=_loop, daemon=True, name="rsi-auto")
+    t.start()
+    _LOOP_STATE["thread"] = t
     return {"ok": True, "why": "已启动"}
 
 
