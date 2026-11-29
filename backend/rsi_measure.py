@@ -499,7 +499,7 @@ def main():
         pass
     base = os.path.dirname(os.path.abspath(__file__))
     scores = os.environ.get("HWA_BENCH_SCORES", r"D:\hwa_bench\scores.jsonl")
-    cases = os.environ.get("HWA_BENCH_CASES", r"D:\hwa_bench\cases_v2.json")
+    cases = os.environ.get("HWA_BENCH_CASES", r"D:\hwa_bench\cases_v3.json")
     rows = []
     try:
         with open(scores, encoding="utf-8") as fh:

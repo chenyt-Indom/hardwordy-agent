@@ -57,9 +57,9 @@ except Exception:          # noqa: BLE001
     import rsi_measure as MS   # type: ignore
 
 BENCH_SCORES = os.environ.get("HWA_BENCH_SCORES", r"D:\hwa_bench\scores.jsonl")
-# ⚠️ 必须与 D:\hwa_bench\bench.py 的 P_CASES 一致。bench.py 现在指向 cases_v2.json，
+# ⚠️ 必须与 D:\hwa_bench\bench.py 的 P_CASES 一致。bench.py 现在指向 cases_v3.json，
 #    这里若还读 cases.json(v1)，难度表就与实际跑分的题对不上，θ 会算错。
-BENCH_CASES = os.environ.get("HWA_BENCH_CASES", r"D:\hwa_bench\cases_v2.json")
+BENCH_CASES = os.environ.get("HWA_BENCH_CASES", r"D:\hwa_bench\cases_v3.json")
 # 当前难度档：由题库切换脚本写入环境变量，缺省第 1 档
 BENCH_LEVEL = int(os.environ.get("HWA_BENCH_LEVEL", "1") or 1)
 

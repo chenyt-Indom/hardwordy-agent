@@ -4717,12 +4717,12 @@ def iter_dual(limit: int = 120):
         #   之后跑分全部「不写盘」，所以蓝线不可能再往后长。
         #   这里把「首次满分时间」交给前端标清楚，而不是让人去猜那条虚线。
         # ⚠️ 2026-11-29 修：原实现取「整条历史里第一条满分」就报冻结。
-        #   题库已切到 v2（cases_v2.json，新封印），v1 的满分跟它无关，
+        #   题库已切到 v3（cases_v3.json，新封印），v1/v2 的满分跟它无关，
         #   但前端会一直显示「已满分冻结」，让人以为体系没在动 —— 这是误导。
         #   改为只认**当前封印**下的连续满分记录。
         _cur_seal = ""
         try:
-            _sp = os.environ.get("HWA_SEAL") or r"D:\hwa_bench\cases_v2.seal"
+            _sp = os.environ.get("HWA_SEAL") or r"D:\hwa_bench\cases_v3.seal"
             with open(_sp, encoding="utf-8") as _fh:
                 _cur_seal = _fh.read().strip()[:12]
         except OSError:
