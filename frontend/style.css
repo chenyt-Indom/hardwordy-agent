@@ -8097,3 +8097,13 @@ html[data-theme="light"] .iter-site:hover {
 .bubble table { max-width: 100%; }
 .bubble pre, .bubble .md-pre { max-width: 100%; overflow-x: auto; }
 .bubble img, .bubble video, .bubble svg { max-width: 100%; height: auto; }
+
+/* ---- 自迭代双曲线：尺子冻结说明（2026-11-29）----
+   蓝线停在 11-26 不是画丢，是基准满分后按 I5 冻结。
+   这行字就是给这张图一个解释，不加边框不加底色，别抢曲线。 */
+.ij-frozen {
+  margin-top: 4px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #7b8496;
+}

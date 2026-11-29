@@ -4680,12 +4680,26 @@ def iter_dual(limit: int = 120):
     try:
         led = _il.read_ledger_series(limit=int(limit or 120))
         ben = _il.read_bench_series(limit=int(limit or 120))
+        # ★ 2026-11-29：尺子停在 11-26 不是画错 —— 是基准已满分冻结。
+        #   施工单 I5 / R-09：任一版本满分即冻结，之后不再写盘。
+        #   实测：这套题（封印 ab460d96853d）11-23 22:19:53 就满分过，
+        #   之后跑分全部「不写盘」，所以蓝线不可能再往后长。
+        #   这里把「首次满分时间」交给前端标清楚，而不是让人去猜那条虚线。
+        _frozen_at = None
+        for _x in ben:
+            try:
+                if float(_x.get("pct") or 0) >= 100.0:
+                    _frozen_at = _x.get("iso") or ""
+                    break
+            except (TypeError, ValueError):
+                continue
         return {
             "ok": True,
             "ledger": led,
             "bench": ben,
             "ledger_now": (led[-1] if led else None),
             "bench_now": _il.read_bench_last(),
+            "bench_frozen": _frozen_at,
             # ★ 2026-11-29：曲线点里含 duplicate 轮（同一份评分重复记账、不累加），
             #   所以「点数」≠「真实轮次」。这里把真实轮次一并给出，前端两个都显示，
             #   否则图例写 117 轮、详情面板写 111 轮，用户会以为有一处算错了。

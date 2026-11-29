@@ -484,7 +484,17 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
         return (isFinite(r) && r > 0 && r !== L.length)
           ? r + ' 轮（' + L.length + ' 点）' : L.length + ' 轮';
       })() +
-      '</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span></div>';
+      '</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span></div>' +
+      // ★ 2026-11-29：蓝线为什么短？不是没画全，是基准满分后冻结了。
+      //   不说清这一句，任何人看这张图都会觉得「蓝线断了 = 程序坏了」。
+      (function () {
+        var fz = dual && dual.bench_frozen;
+        if (!fz) { return ""; }
+        var md = String(fz).slice(5, 10);
+        return '<div class="ij-frozen">尺子基准已于 ' + md +
+          ' 满分冻结（施工单 I5：满分后不再记新分），蓝线停在这里是**真的没测**，' +
+          '不是画丢了。要让它继续长，得启用下一版题库。</div>';
+      })();
     var box = mk("div", "ij-dual");
     box.innerHTML = svg;
     box.title = "左轴 = 账本（累计，按自身最小/最大值缩放）；右轴 = 尺子（固定 0~" + br[1] +
