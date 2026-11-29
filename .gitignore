@@ -134,3 +134,14 @@ backend/_tmp_*
 backend/_probe_*
 backend/*.pyc_check
 backend/*.bak-*
+
+# ---- 运行期状态文件（2026-11-29）----
+# 这些文件每次运行都会被改写。被 git 跟踪 → 工作区永远「脏」→
+# bench.py 的 I4 可追溯检查永远不通过（退出码 3）→ 尺子从此不再记分。
+# 实测：11-26 04:58 之后 50 次跑分全部 void，蓝线因此断在 11-26。
+bootcheck/
+chat_images/
+mcp/tools_*.json
+mcp/sqlite/
+# MCP 插件的本地 npm 安装（863 个 node_modules 文件，2026-11-29 清理出库）
+mcp/npm/
