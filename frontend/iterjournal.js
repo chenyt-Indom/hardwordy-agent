@@ -458,8 +458,14 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       }
       for (var i = 0; i < a.length; i++) {
         if (i > 0) {
-          var ps = String((a[i - 1] || {}).seal || "v1");
-          var cs = String((a[i] || {}).seal || "v1");
+          // ★ 2026-11-30 修：分段键从 seal 改成 total（分母）。
+          //   seal 是题目文件的字节哈希 —— 改一个字（哪怕只是题面措辞）就换
+          //   seal。实测 v3 一天内出现 3 个 seal（cecdc7/943acd/0fe676），
+          //   曲线被切成 3 段短线，看着就是「一动不动」。
+          //   真正不可比的是**分母不同的尺子**（15 / 25 / 33 题）；分母相同
+          //   就只是同一把尺子的修订，应该连成一条线。
+          var ps = String((a[i - 1] || {}).total || "");
+          var cs = String((a[i] || {}).total || "");
           if (ps !== cs) { flush(); }
         }
         seg.push(a[i]); segTs.push(ts[i]);
@@ -492,8 +498,10 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       for (var _sm = 1; _sm < B.length; _sm++) {
         // 旧记录（v1 时期）没有 seal 字段，空值按「v1」看待，
         // 否则空→有值这次换版会被 continue 掉，标记永远不出现。
-        var _sp = String((B[_sm - 1] || {}).seal || "v1");
-        var _sc = String((B[_sm] || {}).seal || "v1");
+        // ★ 2026-11-30：与曲线分段保持一致 —— 只有**分母变了**才算换版，
+        //   同一分母下的题面修订不再打「换版」标记（否则满图都是紫线）。
+        var _sp = String((B[_sm - 1] || {}).total || "");
+        var _sc = String((B[_sm] || {}).total || "");
         if (_sp === _sc) { continue; }
         if (BT[_sm] === null) { continue; }
         var _sx = x0 + (x1 - x0) * (BT[_sm] - tmin) / span;
