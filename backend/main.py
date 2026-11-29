@@ -11363,6 +11363,20 @@ def mcp_recommend(text: str = "", limit: int = 3):
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "items": []}
 
 
+@app.get("/api/mcp/recommend_personal")
+def mcp_recommend_personal(sid: str = "", text: str = "", limit: int = 5):
+    """个性化推荐：结合长短期记忆 + 当前对话上下文，给价值分和推荐理由。
+
+    用户 2026-11-29：「推荐时我需要你紧密通过向量检索长短期记忆以及上下文进行推送，
+    需要思考用户可能需要什么功能以及什么功能可以提高工作效率」。
+    """
+    from . import mcp_hub as _mh
+    try:
+        return _mh.recommend_personal(sid=sid, text=text, limit=limit)
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "items": []}
+
+
 @app.post("/api/mcp/reject")
 def mcp_reject(body: dict):
     """用户拒绝某条推荐 —— 之后不再推它。"""

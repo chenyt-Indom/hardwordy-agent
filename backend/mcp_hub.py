@@ -1457,6 +1457,239 @@ def recommend(text: str, limit: int = 3, floor: float = 0.52) -> list:
     return out
 
 
+# =====================================================================
+#  个性化推荐：把「他是谁、在做什么、刚聊了什么」接进来
+#  用户 2026-11-29：「推荐时我需要你紧密通过向量检索长短期记忆以及上下文进行推送，
+#  需要思考用户可能需要什么功能以及什么功能可以提高工作效率」
+# =====================================================================
+
+# 每个插件「能帮你省什么」—— 推荐理由里最实在的一句（不是复述 desc）。
+BENEFIT = {
+    "filesystem": "不用把文件内容一条条贴进来，我直接读你指定的目录",
+    "memory": "跨对话记住人和事，长期项目不用每次从头交代背景",
+    "sequential-thinking": "把长链条任务拆成可回溯的步骤，减少中途跑偏",
+    "fetch": "读网页正文不用你复制粘贴，长文也能一次拿全",
+    "git": "查提交历史、看 diff 不用切终端，我直接给你结论",
+    "time": "时区换算和日期计算不会算错，省掉来回确认",
+    "sqlite": "查本地数据库不用写 SQL 再截图，我直接跑给你看",
+    "github": "看 issue / PR / 代码不用开浏览器来回翻",
+    "gitlab": "GitLab 上的仓库和流水线状态可以直接问",
+    "brave-search": "搜到的结果带来源，比只看摘要更可靠",
+    "puppeteer": "需要点击、翻页、登录后才能看的页面也能抓",
+    "postgres": "生产库做只读查询不用再找人导数据",
+    "slack": "群里的历史讨论可以直接检索，不用往上翻",
+    "google-maps": "路线和地点信息不用手动查，直接给距离和时间",
+    "redis": "缓存里的键值和状态可以直接查",
+    "everything": "拿来试工具调用最省事，适合先摸清 MCP 怎么用",
+}
+
+# 归类：多样化推荐时同类最多推 1 个（否则 5 条全是数据库、全是搜索）
+GROUP = {
+    "filesystem": "文件", "fetch": "网页", "puppeteer": "网页",
+    "brave-search": "搜索",
+    "sqlite": "数据", "postgres": "数据", "redis": "数据",
+    "github": "代码", "gitlab": "代码", "git": "代码",
+    "memory": "记忆", "sequential-thinking": "思考",
+    "time": "工具", "everything": "工具",
+    "slack": "协作", "google-maps": "地图",
+}
+
+# 通用提效基线（1~10）：画像没有明确偏好时，按这个给「装上就值」的插件排序。
+VALUE_BASE = {
+    "filesystem": 8.5, "fetch": 8.5, "sqlite": 8.0, "github": 8.0,
+    "git": 7.5, "memory": 7.5, "brave-search": 7.0, "puppeteer": 7.0,
+    "postgres": 7.0, "sequential-thinking": 6.5, "time": 6.0,
+    "gitlab": 6.0, "slack": 6.0, "google-maps": 6.0, "redis": 6.0,
+    "everything": 4.5,
+}
+
+
+def _clip(s, n: int = 60) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def user_profile(sid: str = "", text: str = "") -> dict:
+    """拼出推荐依据：用户输入 + 长期记忆 + 本会话短期记忆 + 最近对话原文。
+
+    任何一路读失败都只跳过它，不让推荐整个挂掉。
+    """
+    parts, srcs = [], []
+    t = str(text or "").strip()
+    if t:
+        parts.append(t)
+        srcs.append("你的需求")
+    try:
+        from . import memory as _mem
+        lb = (_mem.get_long() or "").strip()
+        if lb:
+            parts.append(lb[:3000])
+            srcs.append("长期记忆")
+        if sid:
+            sb = (_mem.get_short(sid) or "").strip()
+            if sb:
+                parts.append(sb[:1500])
+                srcs.append("本对话记忆")
+    except Exception:
+        logger.debug("推荐：读取记忆失败", exc_info=True)
+    if sid:
+        try:
+            from . import sessions as _sess
+            msgs = _sess.get_messages(sid) or []
+            recent = [str(m.get("content") or "") for m in msgs[-16:]
+                      if str(m.get("role") or "") == "user"]
+            if recent:
+                parts.append("\n".join(recent)[-1500:])
+                srcs.append("最近对话")
+        except Exception:
+            logger.debug("推荐：读取会话失败", exc_info=True)
+    return {"text": "\n".join(parts).strip(), "sources": srcs}
+
+
+def recommend_personal(sid: str = "", text: str = "", limit: int = 5) -> dict:
+    """个性化推荐：向量检索记忆/上下文 → 匹配插件 → 给价值分和推荐理由。
+
+    与 recommend() 的区别：
+      · recommend 只听「用户这一次说了什么」，没命中就返回空；
+      · 本函数把长短期记忆和最近对话也算进去，**一定有结果**（按通用提效基线兜底），
+        每条都带 value（1~10）和 why（为什么推给你），并按类别去重保证多样化。
+    """
+    limit = max(1, min(int(limit or 5), 8))
+    prof = user_profile(sid, text)
+    ptext = prof["text"]
+    installed = installed_keys()
+    st = load_state()
+    rejected = set(st.get("rejected") or [])
+    cands = [c for c in CATALOG
+             if c["key"] not in installed and c["key"] not in rejected]
+    if not cands:
+        return {"ok": True, "items": [], "sources": prof["sources"],
+                "note": "内置插件都接入过了，去「市场」看看第三方"}
+
+    match = {c["key"]: 0.0 for c in cands}   # 画像相关度 0~1
+    basis = {c["key"]: "" for c in cands}    # 依据：记忆 / 需求 / 通用
+    hit = {c["key"]: "" for c in cands}      # 命中的那句记忆原文
+    hitkw = {c["key"]: "" for c in cands}    # 命中的那个词（理由里引用它，不引用整句）
+
+    low = (text or "").lower()
+    for c in cands:
+        for tg in (c.get("tags") or []):
+            if tg and tg.lower() in low:
+                match[c["key"]] = max(match[c["key"]], 0.6)
+                basis[c["key"]] = "需求"
+                hitkw[c["key"]] = tg
+        if c["name"].lower() in low:
+            match[c["key"]] = max(match[c["key"]], 0.8)
+            basis[c["key"]] = "需求"
+            hitkw[c["key"]] = c["name"]
+
+    # 向量：画像（记忆 + 上下文）vs 插件描述
+    if ptext:
+        try:
+            from . import embed as _emb
+            if _emb.available():
+                texts = [c["name"] + "。" + (c.get("desc") or "") + "。" +
+                         "、".join(c.get("tags") or []) for c in cands]
+                vecs = _emb.embed_texts(texts)
+                qv = _emb.embed_texts([ptext[:1200]], is_query=True)
+                if vecs is not None and qv is not None and len(qv):
+                    q0 = qv[0]
+                    for i, c in enumerate(cands):
+                        try:
+                            sim = float((vecs @ q0)[i])
+                        except Exception:
+                            a = vecs[i]
+                            dot = sum(float(x) * float(y) for x, y in zip(a, q0))
+                            na = sum(float(x) * float(x) for x in a) ** 0.5
+                            nb = sum(float(y) * float(y) for y in q0) ** 0.5
+                            sim = dot / (na * nb) if na and nb else 0.0
+                        sim = max(0.0, min(1.0, sim))
+                        if sim > match[c["key"]]:
+                            match[c["key"]] = sim
+                            if not basis[c["key"]]:
+                                basis[c["key"]] = "记忆"
+        except Exception:
+            logger.debug("推荐：画像向量不可用", exc_info=True)
+
+    # 条目级记忆检索：给最相关的那几条补一句**真实**依据（不是套话）
+    top_pre = sorted(cands, key=lambda c: -match[c["key"]])[:6]
+    if sid:
+        try:
+            from . import memory as _mem
+            for c in top_pre:
+                q = c["name"] + " " + " ".join((c.get("tags") or [])[:3])
+                hits = _mem.search_all(q, sid=sid, top_k=1) or []
+                if hits and float(hits[0].get("score") or 0) >= 0.55:
+                    match[c["key"]] = min(1.0, match[c["key"]] + 0.15)
+                    hit[c["key"]] = _clip(hits[0].get("content"), 46)
+                    basis[c["key"]] = "记忆"
+        except Exception:
+            logger.debug("推荐：记忆条目检索失败", exc_info=True)
+
+    # 向量分普遍挤在 0.45~0.55（实测），用**绝对值**算价值会让 5 条全是 9~10 分，
+    # 看着像假分数。改成按匹配排名给加成，再叠加配置门槛。
+    order = sorted(cands, key=lambda c: -match[c["key"]])
+    rank_of = {c["key"]: i for i, c in enumerate(order)}
+    RANK_BONUS = (3.0, 2.4, 1.8, 1.2, 0.6)
+
+    def value_of(c) -> int:
+        v = VALUE_BASE.get(c["key"], 5.0) * 0.6
+        rk = rank_of.get(c["key"], 99)
+        if rk < len(RANK_BONUS):
+            v += RANK_BONUS[rk]
+        if basis.get(c["key"]) == "需求":
+            v += 2.5          # 用户这次明确提到了，优先级最高
+        if c.get("env"):
+            v -= 0.8          # 要配密钥，门槛高
+        elif not (c.get("need") or []):
+            v += 0.5          # 装上就能用
+        return max(1, min(10, int(round(v))))
+
+    ranked = sorted(cands, key=lambda c: (-value_of(c), rank_of[c["key"]]))
+
+    # 多样化：同类先只取 1 个，不够再按分数补位
+    out, seen = [], set()
+    for c in ranked:
+        g = GROUP.get(c["key"], "其他")
+        if g in seen:
+            continue
+        seen.add(g)
+        out.append(c)
+        if len(out) >= limit:
+            break
+    if len(out) < limit:
+        for c in ranked:
+            if any(c is o for o in out):
+                continue
+            out.append(c)
+            if len(out) >= limit:
+                break
+
+    items = []
+    for c in out[:limit]:
+        b = BENEFIT.get(c["key"]) or _clip(c.get("desc"), 40)
+        if hit[c["key"]]:
+            why = "你的记忆里提到「%s」——%s。" % (hit[c["key"]], b)
+        elif basis[c["key"]] == "需求":
+            why = "你这次提到「%s」，%s。" % (hitkw[c["key"]] or _clip(text, 24), b)
+        elif basis[c["key"]] == "记忆":
+            why = "和你在长期记忆 / 最近对话里做的事相关：%s。" % b
+        else:
+            why = "%s（通用提效项，和你的上下文关联较弱）。" % b
+        d = {k: c.get(k) for k in ("key", "name", "desc", "runtime", "pkg",
+                                   "need", "env", "homepage")}
+        d["need"] = d.get("need") or []
+        d["env"] = d.get("env") or {}
+        d["value"] = value_of(c)
+        d["why"] = why
+        d["basis"] = basis[c["key"]] or "通用"
+        d["score"] = round(match[c["key"]], 3)
+        d["installed"] = False
+        items.append(d)
+    return {"ok": True, "items": items, "sources": prof["sources"],
+            "profile_chars": len(ptext)}
+
+
 def reject(key: str) -> dict:
     st = load_state()
     r = st.get("rejected") or []

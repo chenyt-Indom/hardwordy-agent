@@ -59,8 +59,7 @@
       "transport": "stdio",
       "command": "C:\\Users\\19853\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
       "args": [
-        "-m",
-        "mcp_server_sqlite",
+        "D:\\local-multimodal-src\\backend\\mcp_servers\\sqlite_server.py",
         "--db-path",
         "D:\\local-multimodal-src\\mcp\\sqlite\\sqlite.db"
       ],
@@ -70,7 +69,7 @@
       "auto": true,
       "hub_key": "sqlite",
       "pkg": "mcp-server-sqlite",
-      "runtime": "pypi",
+      "runtime": "builtin",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
       "id": "sqlite"
     }

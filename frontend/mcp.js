@@ -44,6 +44,9 @@
   let recQ = "";                // 推荐页搜索词
   let recs = [];                // 推荐结果
   let recLoading = false;
+  let recMode = "";             // "" | personal（结合记忆和上下文）| search（按输入词）
+  let recSrc = [];              // 个性化推荐用到的依据：你的需求 / 长期记忆 / 本对话记忆 / 最近对话
+  let recLoaded = false;        // 个性化推荐是否已拉过一次（避免每次切 tab 都重算）
   let editing = null;           // 手动添加/编辑
   let view = "tabs";            // tabs | edit | import | install
   let installTarget = null;     // 正在安装的清单条目
@@ -111,6 +114,15 @@
 .mcp-chip.off{background:rgba(229,83,75,.13);color:var(--danger);border-color:rgba(229,83,75,.3)}
 .mcp-chip.new{background:rgba(79,139,249,.15);color:var(--accent);border-color:rgba(79,139,249,.35)}
 .mcp-chip.warn{background:rgba(240,180,41,.13);color:#f0b429;border-color:rgba(240,180,41,.3)}
+.mcp-chip.val{background:rgba(52,199,123,.12);color:var(--green);border-color:rgba(52,199,123,.3)}
+/* 推荐理由：和自迭代卡片同一套语义（价值 + 为什么） */
+.mcp-why{font-size:12px;color:var(--text);background:var(--bg);border-left:2px solid var(--accent);
+  border-radius:0 8px 8px 0;padding:7px 10px;margin-top:8px;line-height:1.7;opacity:.92}
+.mcp-why b{color:var(--accent);font-weight:600;margin-right:6px}
+/* 接入按钮下方的 GitHub 超链接 */
+.mcp-gh{display:inline-block;margin-top:9px;font-size:12px;color:var(--accent);
+  text-decoration:none;border-bottom:1px dashed rgba(79,139,249,.5);line-height:1.5}
+.mcp-gh:hover{color:var(--green);border-bottom-color:var(--green)}
 
 .mcp-btn{border:1px solid var(--border);background:var(--panel);color:var(--text);
   font-size:12px;padding:5px 11px;border-radius:8px;cursor:pointer;font-family:inherit;
@@ -200,6 +212,7 @@
     layer().style.display = "";
     render();
     refreshAll();
+    if (tab === "recommend") loadPersonalRecs(false);
   }
 
   function say(t, kind) {
@@ -388,19 +401,50 @@
   }
 
   // ---------------- 推荐
+  // 打开推荐页就自动算一次「结合你的记忆和上下文」的推荐（用户 2026-11-29 要求：
+  // 「紧密通过向量检索长短期记忆以及上下文进行推送」）。
+  async function loadPersonalRecs(force) {
+    if (recLoading) return;
+    if (recLoaded && !force) return;
+    recLoading = true; render();
+    const sid = (localStorage.getItem("ai_session_id") || "").trim();
+    const r = await get("/api/mcp/recommend_personal?limit=5&sid=" +
+      encodeURIComponent(sid) + "&text=" + encodeURIComponent(recQ));
+    recLoading = false;
+    if (r && r.ok) {
+      recs = r.items || [];
+      recSrc = r.sources || [];
+      recMode = "personal";
+      recLoaded = true;
+      say(r.note || "");
+    } else {
+      say((r && r.error) || "推荐加载失败", "err");
+    }
+    render();
+  }
+
   function recommendHtml() {
     let h = progHtml();
     h += '<div class="mcp-search">' +
       '<input id="mcpRecQ" value="' + esc(recQ) + '" ' +
-      'placeholder="说说你要做什么，我找能补上的插件…">' +
+      'placeholder="也可以直接说你要做什么，比如「读写本地文件」…">' +
       '<button type="button" class="mcp-btn primary" data-act="recsearch">' +
-      (recLoading ? "查找中…" : "找插件") + "</button></div>";
+      (recLoading ? "计算中…" : "按这句话找") + "</button>" +
+      '<button type="button" class="mcp-btn" data-act="recagain">重算推荐</button></div>';
 
+    if (recMode === "personal") {
+      h += '<div class="mcp-sub">结合 ' +
+        esc((recSrc || []).join(" + ") || "你的上下文") +
+        " 挑出这些（按提效价值排序，同类只留一个）：</div>";
+    } else if (recs.length) {
+      h += '<div class="mcp-sub">根据「' + esc(recQ) + "」找到这些：</div>";
+    }
     if (recs.length) {
-      h += '<div class="mcp-sub">根据「' + esc(recQ) + "」找到这些：</div>" +
-        recs.map((x) => recCard(x, "rec")).join("");
-    } else if (recQ && !recLoading) {
-      h += '<div class="mcp-empty">没找到匹配的插件。换个说法试试（比如「读写本地文件」）。</div>';
+      h += recs.map((x) => recCard(x, "rec")).join("");
+    } else if (!recLoading) {
+      h += recQ
+        ? '<div class="mcp-empty">没找到匹配的插件。换个说法试试（比如「读写本地文件」）。</div>'
+        : '<div class="mcp-empty">点「重算推荐」，我按你的记忆和最近在做的事挑几个。</div>';
     }
 
     const notInstalled = (cat.items || []).filter((x) => !x.installed && !x.rejected);
@@ -429,13 +473,25 @@
     const envs = Object.keys(x.env || {}).length;
     const tip = (needs || envs)
       ? '<span class="mcp-chip warn">需填 ' + (needs + envs) + " 项配置</span>" : "";
+    // 价值分：只有个性化推荐才有（后端按匹配度 + 通用提效基线算，1~10）
+    const valChip = x.value
+      ? '<span class="mcp-chip val" title="结合你的记忆和上下文评估的提效价值">价值 ' +
+        x.value + "/10</span>" : "";
+    // GitHub 链接：有 homepage 就放在接入按钮**下方**，点了直接跳仓库
+    const ghUrl = /^https?:\/\//i.test(x.homepage || "") ? x.homepage : "";
+    const gh = ghUrl
+      ? '<a class="mcp-gh" href="' + esc(ghUrl) + '" target="_blank" rel="noopener noreferrer">' +
+        (/github\.com/i.test(ghUrl) ? "在 GitHub 上查看源码 ↗" : "查看主页 / 源码 ↗") + "</a>"
+      : "";
     return '<div class="mcp-card">' +
       '<div class="mcp-card-top"><span class="mcp-card-name">' + esc(x.name) + "</span>" +
-        '<span class="mcp-chip">' + rt + "</span>" + tip +
-        (src === "rec" && x.score ? '<span class="mcp-chip new">匹配 ' +
+        '<span class="mcp-chip">' + rt + "</span>" + tip + valChip +
+        // 个性化推荐的 score 是画像相似度，可能很低，别显示成「匹配 12%」误导人
+        (src === "rec" && x.score && !x.value ? '<span class="mcp-chip new">匹配 ' +
           Math.round(x.score * 100) + "%</span>" : "") +
       "</div>" +
       '<div class="mcp-card-desc">' + esc(x.desc || "") + "</div>" +
+      (x.why ? '<div class="mcp-why"><b>为什么推给你</b>' + esc(x.why) + "</div>" : "") +
       '<div class="mcp-card-acts">' +
         (x.installed
           ? '<span class="mcp-chip on">已接入</span>'
@@ -444,7 +500,7 @@
         (src === "builtin" || src === "rec"
           ? '<button type="button" class="mcp-btn" data-act="reject" data-key="' +
             esc(x.key) + '">不感兴趣</button>' : "") +
-      "</div></div>";
+      "</div>" + gh + "</div>";
   }
 
   // ---------------- 市场
@@ -600,7 +656,11 @@
       else alert("GitHub 面板还没加载（刷新一下页面：Ctrl+F5）");
       return;
     }
-    if (act === "tab") { tab = t.getAttribute("data-tab"); view = "tabs"; return render(); }
+    if (act === "tab") {
+      tab = t.getAttribute("data-tab"); view = "tabs"; render();
+      if (tab === "recommend") loadPersonalRecs(false);
+      return;
+    }
     if (act === "back") { view = "tabs"; job = null; return render(); }
     if (act === "add") { editing = { transport: "stdio", timeout: 30 }; view = "edit"; return render(); }
     if (act === "import") { view = "import"; return render(); }
@@ -627,15 +687,19 @@
       const r = await get("/api/mcp/recommend?text=" + encodeURIComponent(recQ));
       recLoading = false;
       recs = (r && r.items) || [];
+      recMode = "search"; recSrc = [];
       say(r && r.ok ? "找到 " + recs.length + " 个匹配" : ((r && r.error) || "查找失败"),
           r && r.ok ? "ok" : "err");
       return render();
     }
 
+    if (act === "recagain") { recQ = ""; recLoaded = false; return loadPersonalRecs(true); }
+
     if (act === "reject") {
       const key = t.getAttribute("data-key");
       const r = await post("/api/mcp/reject", { key: key });
       recs = recs.filter((x) => x.key !== key);
+      recLoaded = false;      // 下次进推荐页会重算，把被忽略的那条补上
       say(r && r.ok ? "已忽略，之后不再推它" : "操作失败", r && r.ok ? "ok" : "err");
       const c = await get("/api/mcp/catalog?github=0");
       if (c && c.ok) cat = c;
