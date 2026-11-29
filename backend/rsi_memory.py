@@ -113,7 +113,9 @@ def record(rec):
     if str(rec.get("kind") or "") != "judge":
         return False
     verdict = str(rec.get("verdict") or "")
-    if verdict not in ("keep", "rollback", "hold"):
+    # ★ 2026-11-29：加入 promote。晋级是「能力下界越过本档通关线」，
+    #   比普通 keep 更强，丢掉它就等于经验库学不到「哪类改法能推动晋级」。
+    if verdict not in ("keep", "rollback", "hold", "promote"):
         return False
     pid = str(rec.get("plan_id") or "")
     files = [str(f) for f in (rec.get("files") or []) if f]
@@ -147,10 +149,15 @@ def stats(limit=20):
     for it in items:
         k = str(it.get("direction") or "（未知）")
         b = by.setdefault(k, {"direction": k, "keep": 0, "rollback": 0,
-                              "hold": 0, "deltas": [], "last_iso": "",
-                              "last_verdict": "", "files": it.get("files") or []})
+                              "hold": 0, "promoted": 0, "deltas": [],
+                              "last_iso": "", "last_verdict": "",
+                              "files": it.get("files") or []})
         v = str(it.get("verdict") or "")
-        if v in ("keep", "rollback", "hold"):
+        if v == "promote":
+            # 晋级算「有效」，并单独计数，方便看「这个方向能不能把档位顶上去」
+            b["keep"] += 1
+            b["promoted"] = int(b.get("promoted") or 0) + 1
+        elif v in ("keep", "rollback", "hold"):
             b[v] += 1
         dv = it.get("delta")
         try:

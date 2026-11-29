@@ -37,7 +37,12 @@ def ok(name, cond, detail=""):
 
 
 def detail_row(holdout_bad=0):
-    """15 题：可见集全对，留出集按 holdout_bad 错几题。"""
+    """按**当前**题库划分构造明细：可见集全对，留出集按 holdout_bad 错几题。
+
+    ⚠️ 2026-11-29：题库从 v1(15题/5留出) 切到 v2(25题/8留出)，
+    单题错的百分点数随之变化（20pp → 12.5pp）。所以下面的断言必须
+    按 len(HO.HOLDOUT_IDS) 自适应，不能再硬编码 20 或 93.3。
+    """
     d = {}
     hid = list(HO.HOLDOUT_IDS)
     for cid in HO.ALL_IDS:
@@ -84,16 +89,25 @@ ok("经验不含留出集题号", not any(x in adv2 for x in list(HO.HOLDOUT_IDS
 
 # ───────────────────────────── T2 泛化降噪
 print("\n== T2 泛化降噪 ==")
+import math as _math
+_NHO = len(HO.HOLDOUT_IDS)
+# 要凑够 OVERFIT_GAP(20 个百分点) 需要错几题：ceil(0.2 * n)
+_K = max(1, int(_math.ceil(RS.OVERFIT_GAP / 100.0 * _NHO)))
+_EXP_HO = round((_NHO - _K) / _NHO * 100.0, 1)          # 单次错 K 题时的留出集通过率
+_EXP_AVG3 = round((100.0 + 100.0 + _EXP_HO) / 3.0, 1)   # 三次窗口均值
+
 rows = [
     {"iso": "2026-11-29 08:00:00", "pct": 100.0, "dur": 100, "detail": detail_row(0)},
     {"iso": "2026-11-29 09:00:00", "pct": 100.0, "dur": 100, "detail": detail_row(0)},
-    {"iso": "2026-11-29 10:00:00", "pct": 100.0, "dur": 100, "detail": detail_row(1)},
+    {"iso": "2026-11-29 10:00:00", "pct": 100.0, "dur": 100, "detail": detail_row(_K)},
 ]
 write_scores(rows)
 ev = RS.evaluate()
-ok("单次差 20 个百分点被识别", ev.get("overfit_single") is True, str(ev.get("gap")))
+ok("单次差 %.0f 个百分点被识别" % (RS.OVERFIT_GAP),
+   ev.get("overfit_single") is True, str(ev.get("gap")))
 ok("但窗口均值不判过拟合", ev.get("overfit") is False, str(ev.get("gap3")))
-ok("窗口泛化均值 93.3", ev.get("holdout_avg3") == 93.3, str(ev.get("holdout_avg3")))
+ok("窗口泛化均值 %s" % _EXP_AVG3, ev.get("holdout_avg3") == _EXP_AVG3,
+   str(ev.get("holdout_avg3")))
 
 # 连续三次都差 → 必须判过拟合（不能因为降噪而漏报）
 rows2 = [

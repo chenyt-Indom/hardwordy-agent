@@ -8107,3 +8107,13 @@ html[data-theme="light"] .iter-site:hover {
   line-height: 1.45;
   color: #7b8496;
 }
+
+/* ---- 能力估计那一行（2026-11-29）：通过率会饱和，θ 不会 ----
+   故意比冻结说明亮一档：它是「体系还在动」的证据，得看得见。 */
+.ij-level {
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #9fb0c9;
+  word-break: break-all;
+}

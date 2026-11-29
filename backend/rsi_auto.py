@@ -188,6 +188,46 @@ def _bench_lock():
     return os.path.join(base, "rsi_auto_bench.lock")
 
 
+def _pid_alive(pid):
+    """进程是否还活着。返回 True / False；拿不到 pid 返回 None（调用方按旧规则处理）。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    try:
+        if os.name == "nt":
+            import ctypes
+            _PROC_QUERY = 0x1000
+            h = ctypes.windll.kernel32.OpenProcess(_PROC_QUERY, False, pid)
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+            ctypes.windll.kernel32.CloseHandle(h)
+            if not ok:
+                return False
+            return code.value == 259          # STILL_ACTIVE
+        os.kill(pid, 0)
+        return True
+    except Exception:                         # noqa: BLE001
+        return False
+
+
+def _lock_owner(lock):
+    """读锁文件里的 pid。老格式（只有时间字符串）返回 None。"""
+    try:
+        with open(lock, encoding="utf-8") as fh:
+            parts = fh.read().split()
+        for p in reversed(parts):
+            if p.isdigit():
+                return int(p)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def bench_due(d=None, interval_min=None):
     d = d or load()
     gap = int(interval_min if interval_min is not None else INTERVAL_BENCH_MIN) * 60
@@ -203,19 +243,37 @@ def run_bench(force=False):
     try:
         if os.path.exists(lock) and not force:
             age = _ts() - os.path.getmtime(lock)
-            if age < BENCH_LOCK_SEC:
+            owner = _lock_owner(lock)
+            alive = _pid_alive(owner) if owner else None
+            if alive is True:
+                return {"ok": False, "why": "尺子正在跑（pid %s，%.0f 分钟前启动）"
+                                            % (owner, age / 60)}
+            if alive is None and age < BENCH_LOCK_SEC:
+                # 老格式锁（没有 pid）：没法判活，只能按时间保守处理
                 return {"ok": False, "why": "尺子可能还在跑（%.0f 分钟前启动）" % (age / 60)}
+            # alive is False → 进程已经没了，是陈旧锁。原来这里会把下一次阻塞
+            # 整整 1 小时，加上「应用一重启就杀掉 bench」，两者叠加导致尺子永远
+            # 跑不完（实测 86 小时零读数）。现在直接放行。
+            logger.info("检测到陈旧尺子锁（pid %s 已退出，%.0f 分钟前），继续跑",
+                        owner, age / 60)
     except Exception:                       # noqa: BLE001
         pass
     try:
-        flags = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW
-        subprocess.Popen([sys.executable, script],
-                         cwd=os.path.dirname(script),
-                         creationflags=flags,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # ★ 2026-11-29：DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP。
+        #   原来只用 CREATE_NO_WINDOW，子进程仍挂在父进程的作业里 ——
+        #   实测 18:28 启动的 bench 被 18:33 的应用重启直接带走，
+        #   而尺子要跑 30 分钟以上，等于永远跑不完。必须让它脱离父进程。
+        flags = 0
+        if os.name == "nt":
+            flags = 0x00000008 | 0x00000200     # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        proc = subprocess.Popen([sys.executable, script],
+                                cwd=os.path.dirname(script),
+                                creationflags=flags,
+                                close_fds=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             with open(lock, "w", encoding="utf-8") as fh:
-                fh.write(_now())
+                fh.write("%s %d" % (_now(), proc.pid))
         except Exception:                   # noqa: BLE001
             pass
         d = load()
@@ -536,6 +594,20 @@ def judge_pending(d=None):
         elif v == "keep":
             d["keeps"] = int(d.get("keeps") or 0) + 1
             d["streak_no_gain"] = 0
+        elif v == "promote":
+            # ★ 2026-11-29 重构：晋级是**真实的进步**（能力下界越过了本档通关线），
+            #   必须重置「连续没涨」计数 —— 否则满分饱和期每轮都 hold，
+            #   streak 一路累加到 MAX_NO_GAIN 把体系自动暂停，这是停摆的另一半原因。
+            d["keeps"] = int(d.get("keeps") or 0) + 1
+            d["streak_no_gain"] = 0
+            d["promotions"] = int(d.get("promotions") or 0) + 1
+            pr = (ev.get("promote") or {})
+            rec["promote"] = pr
+            rec["level_from"] = ev.get("level")
+            rec["level_to"] = int(ev.get("level") or 1) + 1
+            rec["need_switch"] = True
+            rec["why"] = ("已晋级：%s。需切换到下一档题库（当前题库已饱和），"
+                          "否则新档分数无从产生" % (pr.get("why") or ""))
         else:
             d["streak_no_gain"] = int(d.get("streak_no_gain") or 0) + 1
         d["phase"] = "idle"

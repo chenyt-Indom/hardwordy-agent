@@ -4668,6 +4668,37 @@ def _bench_latest():
 
 
 @app.get("/api/iter/dual")
+def _dual_measure():
+    """测量 v3 的界面视图（θ / 档位 / 晋级 / 是否过期）。读不到就返回 None。
+
+    单独抽出来是为了「读不到不许编」：任何异常都返回 None，
+    前端显示「—」，绝不用 0 或 100 冒充真实读数。
+    """
+    try:
+        from . import rsi_score as _rs
+        ev = _rs.evaluate()
+        if not ev.get("ok"):
+            return None
+        pr = ev.get("promote") or {}
+        return {
+            "theta": ev.get("theta"),
+            "theta_se": ev.get("theta_se"),
+            "scale": ev.get("theta_scale"),
+            "level": ev.get("level"),
+            "saturated": bool(ev.get("saturated")),
+            "stale": bool(ev.get("stale")),
+            "age_h": ev.get("age_h"),
+            "p_value": ev.get("p_value"),
+            "trend": ev.get("trend"),
+            "delta": ev.get("delta"),
+            "promote": bool(pr.get("promote")),
+            "promote_why": pr.get("why") or "",
+            "verdict": ev.get("verdict"),
+        }
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
 def iter_dual(limit: int = 120):
     """施工单 8.5：账本与尺子的**两条独立序列**，各给各的，永不相加。
 
@@ -4685,14 +4716,28 @@ def iter_dual(limit: int = 120):
         #   实测：这套题（封印 ab460d96853d）11-23 22:19:53 就满分过，
         #   之后跑分全部「不写盘」，所以蓝线不可能再往后长。
         #   这里把「首次满分时间」交给前端标清楚，而不是让人去猜那条虚线。
+        # ⚠️ 2026-11-29 修：原实现取「整条历史里第一条满分」就报冻结。
+        #   题库已切到 v2（cases_v2.json，新封印），v1 的满分跟它无关，
+        #   但前端会一直显示「已满分冻结」，让人以为体系没在动 —— 这是误导。
+        #   改为只认**当前封印**下的连续满分记录。
+        _cur_seal = ""
+        try:
+            _sp = os.environ.get("HWA_SEAL") or r"D:\hwa_bench\cases_v2.seal"
+            with open(_sp, encoding="utf-8") as _fh:
+                _cur_seal = _fh.read().strip()[:12]
+        except OSError:
+            _cur_seal = ""
         _frozen_at = None
-        for _x in ben:
-            try:
-                if float(_x.get("pct") or 0) >= 100.0:
-                    _frozen_at = _x.get("iso") or ""
-                    break
-            except (TypeError, ValueError):
-                continue
+        if _cur_seal:
+            for _x in ben:
+                try:
+                    if str(_x.get("seal") or "")[:12] != _cur_seal:
+                        continue
+                    if float(_x.get("pct") or 0) >= 100.0:
+                        _frozen_at = _x.get("iso") or ""
+                        break
+                except (TypeError, ValueError):
+                    continue
         return {
             "ok": True,
             "ledger": led,
@@ -4704,6 +4749,9 @@ def iter_dual(limit: int = 120):
             #   所以「点数」≠「真实轮次」。这里把真实轮次一并给出，前端两个都显示，
             #   否则图例写 117 轮、详情面板写 111 轮，用户会以为有一处算错了。
             "ledger_rounds": int((_il.load_ledger() or {}).get("rounds") or 0),
+            # ★ 2026-11-29 重构：通过率会饱和（15/15 后无法再涨），
+            #   所以额外给一份「能力估计 θ」——它不会因为满分而停住。
+            "measure": _dual_measure(),
             "note": ("账本=施工日志（累计有增有减，退步会扣分）；尺子=体检报告（会抖，"
                      "但不会系统性说谎）。两个数并排看，永不相加。"),
         }

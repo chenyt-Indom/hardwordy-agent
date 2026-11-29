@@ -496,6 +496,22 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
         return '<div class="ij-frozen">尺子基准已于 ' + md +
           ' 满分冻结（施工单 I5：满分后不再记新分），蓝线停在这里是**真的没测**，' +
           '不是画丢了。要让它继续长，得启用下一版题库。</div>';
+      })() +
+      // ★ 2026-11-29：通过率会饱和，所以再显示一行「能力 θ」。
+      //   θ 不会因为满分而停住 —— 只要题库有更难的档位，它就能继续涨。
+      (function () {
+        var m = dual && dual.measure;
+        if (!m || m.theta === null || m.theta === undefined) { return ""; }
+        var s = '能力 θ ' + Number(m.theta).toFixed(2) +
+                '（第 ' + (m.level || 1) + ' 档，刻度 ' +
+                (m.scale === null || m.scale === undefined ? '—' : Number(m.scale).toFixed(1)) + '）';
+        if (m.stale) {
+          s += '｜读数已过期 ' + Number(m.age_h || 0).toFixed(1) + ' 小时，不下结论';
+        }
+        if (m.promote) {
+          s += '｜建议晋级第 ' + ((m.level || 1) + 1) + ' 档：' + (m.promote_why || '');
+        }
+        return '<div class="ij-level">' + s + '</div>';
       })();
     var box = mk("div", "ij-dual");
     box.innerHTML = svg;

@@ -39,16 +39,29 @@ D. 新鲜闸：最后一条读数超过 24 小时 → stale=True，只报数不�
 from __future__ import annotations
 
 import json
+import logging
 import os
 import statistics
 import time
+
+logger = logging.getLogger(__name__)
 
 try:                       # 包内引用（正常运行时走这条）
     from . import holdout as HO
 except Exception:          # noqa: BLE001  —— 直接 py backend/rsi_score.py 时走这条
     import holdout as HO   # type: ignore
 
+try:                       # ★ 2026-11-29 重构：能力估计 θ + 难度阶梯
+    from . import rsi_measure as MS
+except Exception:          # noqa: BLE001
+    import rsi_measure as MS   # type: ignore
+
 BENCH_SCORES = os.environ.get("HWA_BENCH_SCORES", r"D:\hwa_bench\scores.jsonl")
+# ⚠️ 必须与 D:\hwa_bench\bench.py 的 P_CASES 一致。bench.py 现在指向 cases_v2.json，
+#    这里若还读 cases.json(v1)，难度表就与实际跑分的题对不上，θ 会算错。
+BENCH_CASES = os.environ.get("HWA_BENCH_CASES", r"D:\hwa_bench\cases_v2.json")
+# 当前难度档：由题库切换脚本写入环境变量，缺省第 1 档
+BENCH_LEVEL = int(os.environ.get("HWA_BENCH_LEVEL", "1") or 1)
 
 # ── 权重（改这里 = 改评分口径，历史分数不可比，必须同时记一条 note）──────
 W_OVERALL = 0.50
@@ -65,7 +78,8 @@ OVERFIT_GAP = 20.0    # 泛化闸：可见集 - 留出集 ≥ 20 个百分点 = 
 STABLE_K = 2.5        # 稳定分斜率：100 - K*标准差
 
 CAT_NAMES = {"mem": "记忆", "fail": "归因", "tool": "工具",
-             "bnd": "边界", "ctx": "上下文", "other": "其他"}
+             "bnd": "边界", "ctx": "长文", "multi": "多轮",
+             "ind": "抗诱导", "conf": "冲突", "other": "其他"}
 
 
 def _f(x, d=None):
@@ -431,6 +445,39 @@ def evaluate(limit=0):
         out["reasons"].append("判定：观察 —— 变化 %.1f 分未过显著线（%.1f）" % (
             out["delta"] or 0, SIG_PP))
     out["verdict"] = verdict
+
+    # ── 测量 v3 合并（2026-11-29 重构）
+    #   为什么必须加：v2 的主指标是加权通过率，15 题满分后 bench 触发饱和冻结，
+    #   之后只写 recheck；recheck 不进斜率 → composite 恒定 → 永远 flat → 永远 hold。
+    #   实测账本连续 86 小时 +0.00。根因是「测量工具饱和」，不是显示问题。
+    #   v3 用 Rasch 估能力 θ：满分只说明「高于本档所有题」，θ 仍可随难度上升。
+    #   合并是**只增不改**：原有字段全部保留，新增字段给新判定用。
+    try:
+        m3 = MS.measure(rows, MS.difficulty_from_cases(BENCH_CASES), level=BENCH_LEVEL)
+        if m3.get("ok"):
+            out["theta"] = m3.get("theta")
+            out["theta_se"] = m3.get("theta_se")
+            out["theta_scale"] = m3.get("theta_scale")
+            out["level"] = m3.get("level")
+            out["saturated"] = bool(m3.get("saturated"))
+            out["p_value"] = m3.get("p_value")
+            out["ci"] = m3.get("ci")
+            out["promote"] = m3.get("promote") or {}
+            out["sprt"] = m3.get("sprt")
+            out["sprt_llr"] = m3.get("sprt_llr")
+            out["partial_avg"] = m3.get("partial_avg")
+            out["difficulty_avg"] = m3.get("difficulty_avg")
+            # 晋级优先于 hold：满分饱和时原逻辑只能 hold，而 hold 会累加
+            # streak_no_gain，最终把体系自动暂停 —— 这是「停摆」的另一半原因。
+            # ⚠️ 必须先过新鲜闸：实测抓到过「读数过期 85.7 小时仍被判晋级」——
+            #   过期读数说明尺子没在跑，拿它晋级等于用旧证据下新结论。
+            if (out.get("promote") or {}).get("promote") and not out.get("stale") \
+                    and verdict in ("hold", "keep"):
+                out["verdict"] = "promote"
+                out["reasons"].append("判定：晋级 —— %s" % out["promote"].get("why"))
+    except Exception:                # noqa: BLE001
+        out["measure_error"] = True
+        logger.debug("测量 v3 合并失败，退回 v2 口径", exc_info=True)
     return out
 
 
