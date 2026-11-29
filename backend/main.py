@@ -6737,6 +6737,17 @@ _TEXT_TOOL_DOCS = {
                 '参数 {"urls": ["https://…"]}',
     "github_push": '把当前项目上传到代码托管平台（GitHub / Gitee / 自建 Git）。'
                    '参数 {"repo": "git@github.com:user/repo.git", "message": "提交说明"}',
+                   "github_browse": '【浏览 GitHub】不用打开浏览器就能看：仓库列表 / 仓库信息 / 文件树 / '
+                                    '读文件正文 / 搜仓库 / 搜代码 / 分支 / 提交历史 / 对比改动 / '
+                                    'Issue / PR / Release。已登录时私有仓库也能读。'
+                                    '参数 {"action": "repos|info|tree|read|search_code|branches|'
+                                    'commits|compare|issues|pulls|releases", "repo": "owner/repo", '
+                                    '"path": "文件或目录路径", "q": "搜索词", "ref": "分支/标签"}',
+                   "github_pull": '【下拉代码】action=pull 把远端最新代码拉进当前项目'
+                                  '（本地有未提交改动会先自动暂存、拉完恢复）；'
+                                  'action=clone 把任意仓库下载成工作区里的新项目并切过去。'
+                                  '参数 {"action": "pull|clone", "repo": "owner/repo", '
+                                  '"project": "项目名（可省）", "branch": "分支（可省）"}',
     "search_knowledge": '在用户的知识库里检索资料。参数 {"query": "检索词"}',
     "generate_image": '生成一张图片并展示（可以直接当网页 / 应用的素材）。'
                       '参数 {"prompt": "画面描述", "size": 512, '
@@ -19382,6 +19393,64 @@ def gh_releases(full: str):
 def gh_tags(full: str):
     from . import github_hub as _ghb
     return _ghb.tags(full)
+
+
+# ---------------- 浏览（2026-11-29）：面板里的「浏览仓库」页用这些 ----------------
+@app.get("/api/github/file")
+def gh_file(full: str, path: str, ref: str = ""):
+    """读一个文件的正文（超过 6 万字会截断）。"""
+    from . import github_hub as _ghb
+    return _ghb.read_file(full, path, ref)
+
+
+@app.get("/api/github/tree")
+def gh_tree(full: str, path: str = "", ref: str = ""):
+    from . import github_hub as _ghb
+    return _ghb.tree(full, path, ref)
+
+
+@app.get("/api/github/branches")
+def gh_branches(full: str):
+    from . import github_hub as _ghb
+    return _ghb.branches(full)
+
+
+@app.get("/api/github/commits")
+def gh_commits(full: str, branch: str = "", limit: int = 20):
+    from . import github_hub as _ghb
+    return _ghb.commits(full, branch, limit)
+
+
+@app.get("/api/github/issues")
+def gh_issues(full: str, state: str = "open", limit: int = 20):
+    from . import github_hub as _ghb
+    return _ghb.issues(full, state, limit)
+
+
+@app.get("/api/github/pulls")
+def gh_pulls(full: str, state: str = "open", limit: int = 20):
+    from . import github_hub as _ghb
+    return _ghb.pulls(full, state, limit)
+
+
+@app.post("/api/github/pull")
+def gh_pull(body: dict):
+    """把远端最新代码拉进工作区项目（本地改动先自动暂存）。"""
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.pull_sync(str(b.get("repo") or ""),
+                          str(b.get("branch") or ""),
+                          str(b.get("project") or ""))
+
+
+@app.post("/api/github/clone")
+def gh_clone(body: dict):
+    """把仓库下载成工作区里的一个新项目。"""
+    from . import github_hub as _ghb
+    b = body or {}
+    return _ghb.clone_sync(str(b.get("repo") or ""),
+                           str(b.get("project") or ""),
+                           str(b.get("branch") or ""))
 
 
 @app.post("/api/github/release/create")

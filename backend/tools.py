@@ -722,7 +722,11 @@ _GITHUB_PUSH_SCHEMA = {
                            "repo": {"type": "string",
                                     "description": "远端仓库地址（留空则沿用已有的 origin）"},
                            "message": {"type": "string", "description": "本次提交说明"},
-                           "branch": {"type": "string", "description": "分支，默认 main"}},
+                            "branch": {"type": "string", "description": "分支，默认 main"},
+                            "create": {"type": "boolean",
+                                       "description": "远端仓库不存在时自动新建（默认 true）"},
+                            "private": {"type": "boolean",
+                                        "description": "自动新建时用私有仓库（默认 true）"}},
                        "required": []},
     },
 }
@@ -739,6 +743,70 @@ _GITHUB_PUSH_SCHEMA = {
 # 建项目、改名、删除这些它压根不知道有。
 # **教训：加一个工具要同时改四处 —— schema、dispatch、处理函数、以及
 #   对应的提示词（原生走 make_schemas，文本协议走 _TEXT_TOOL_DOCS）。漏一处就是白加。**
+
+# ---------------------------------------------------------------- GitHub 浏览 / 下拉
+_GITHUB_BROWSE_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "github_browse",
+        "description": ("【浏览 GitHub】不用打开浏览器就能看 GitHub 上的内容："
+                        "仓库列表 / 仓库信息 / 文件树 / 读任意文件正文 / 搜仓库 / 搜代码 / "
+                        "分支 / 提交历史 / 对比两个分支的改动 / Issue / PR / Release。"
+                        "已登录时**私有仓库也能读**。"
+                        "用户说「看看我 GitHub 上那个仓库」「那个文件里写了什么」"
+                        "「最近提交了什么」「有哪些 issue」时用它。"),
+        "parameters": {"type": "object",
+                       "properties": {
+                           "action": {"type": "string",
+                                      "enum": ["repos", "info", "tree", "read",
+                                               "search_code", "branches", "commits",
+                                               "compare", "issues", "pulls", "releases"],
+                                      "description": ("要看什么：repos 仓库列表 / info 仓库信息 / "
+                                                      "tree 目录内容 / read 读文件 / "
+                                                      "search_code 搜代码 / branches 分支 / "
+                                                      "commits 提交 / compare 对比 / "
+                                                      "issues 议题 / pulls 合并请求 / "
+                                                      "releases 版本")},
+                           "repo": {"type": "string",
+                                    "description": "仓库 owner/repo（如 octocat/Hello-World）"},
+                           "path": {"type": "string",
+                                    "description": "文件或目录路径（tree / read 用，根目录留空）"},
+                           "ref": {"type": "string",
+                                   "description": "分支 / 标签 / commit（留空用默认分支）"},
+                           "q": {"type": "string",
+                                 "description": "搜索关键词（repos / search_code 用）"},
+                           "scope": {"type": "string", "enum": ["mine", "public"],
+                                     "description": "repos 用：mine 我的仓库（含私有）/ public 全站搜"},
+                           "state": {"type": "string",
+                                     "enum": ["open", "closed", "all"],
+                                     "description": "issues / pulls 用"},
+                           "base": {"type": "string", "description": "compare 的基准，如 main"},
+                           "head": {"type": "string", "description": "compare 的对比，如 feature-x"},
+                           "limit": {"type": "integer", "description": "最多返回几条，默认 20"}},
+                       "required": ["action"]},
+    },
+}
+
+_GITHUB_PULL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "github_pull",
+        "description": ("【下拉代码】把 GitHub 上的代码取到本地开发工作区，不用手动操作："
+                        "action=pull 把远端最新更新拉进当前项目"
+                        "（本地有未提交改动会先自动暂存、拉完恢复）；"
+                        "action=clone 把任意仓库下载成工作区里的一个新项目并切过去。"
+                        "用户说「拉一下最新代码」「更新一下这个项目」「把这个仓库下下来」时用它。"),
+        "parameters": {"type": "object",
+                       "properties": {
+                           "action": {"type": "string", "enum": ["pull", "clone"],
+                                      "description": "pull 更新当前项目 / clone 下载成新项目"},
+                           "repo": {"type": "string", "description": "仓库 owner/repo"},
+                           "project": {"type": "string",
+                                       "description": "项目名（pull 留空=当前项目；clone 留空用仓库名）"},
+                           "branch": {"type": "string", "description": "分支，留空用默认分支"}},
+                       "required": ["action", "repo"]},
+    },
+}
 _WS_PROJECT_SCHEMAS = [
     {
         "type": "function",
@@ -1657,6 +1725,9 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
     schemas.append(_PAPER_RADAR_SCHEMA)
     # 上传到代码托管平台：属于"对外发布"，始终暴露但执行前必须问用户
     schemas.append(_GITHUB_PUSH_SCHEMA)
+    # 浏览 / 下拉（2026-11-29）：让对话里的模型能自己看 GitHub、自己拉代码
+    schemas.append(_GITHUB_BROWSE_SCHEMA)
+    schemas.append(_GITHUB_PULL_SCHEMA)
     # ---------- 「眼睛」：截图 / 看图（2026-11-08）----------
     schemas.extend(_vision_schemas())
 
@@ -1701,7 +1772,7 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
         #   留在集合里的：图片 4 个、文档生成 4 个、文件操作、联网、知识库、记忆、
         #   问细节、跑代码、时间 —— 该有的都有。
         _drop = {"map_plan", "nearby_places", "connect_amap",
-                 "get_weather", "github_push"}
+                 "get_weather", "github_push", "github_browse", "github_pull"}
         schemas = [s for s in schemas
                    if (s.get("function", {}).get("name") not in _drop
                        and not s.get("function", {}).get("name", "").startswith("workspace_"))]
@@ -3394,6 +3465,10 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         return _do_web_read(arguments)
     if name == "github_push":
         return _do_github_push(arguments, context)
+        if name == "github_browse":
+            return _do_github_browse(arguments, context)
+        if name == "github_pull":
+            return _do_github_pull(arguments, context)
     if name == "web_image_search":
         return _do_web_image_search(arguments, ui_events)
     if name == "get_weather":
@@ -8428,11 +8503,239 @@ def _do_github_push(arguments, context=None) -> str:
     if not allowed:
         return ("用户**拒绝了**这次上传，没有推送任何内容。"
                 "如实说明即可，**不要**假装已经上传。")
-    r = _ws.git_push(repo=repo, message=message, branch=branch)
+    create = bool(args.get("create", True))
+    private = bool(args.get("private", True))
+    r = None
+    if _is_github_repo(repo):
+        from . import github_hub as _gh
+        full = _gh._full(repo)
+        if full and full.count("/") == 1:
+            r = _gh.push_sync(full, branch=branch, message=message,
+                              create=create, private=private)
+    if r is None:
+        r = _ws.git_push(repo=repo, message=message, branch=branch)
     if not r.get("ok"):
         return "上传失败：\n%s" % r.get("error")
     return "上传成功（分支 %s）：\n%s" % (r.get("branch"),
                                         "\n".join(r.get("logs") or [])[-900:])
+
+
+def _is_github_repo(repo: str) -> bool:
+    """能不能按 GitHub 仓库处理（owner/repo 或 github.com 的地址）。"""
+    r = str(repo or "").strip().lower()
+    if not r:
+        return False
+    if "github.com" in r:
+        return True
+    if "://" in r or r.startswith("git@"):
+        return False
+    parts = [p for p in r.strip("/").split("/") if p]
+    return len(parts) == 2
+
+
+def _do_github_browse(arguments, context=None) -> str:
+    """浏览 GitHub（文件树 / 读文件 / 搜索 / 分支 / 提交 / 对比 / issue / PR）。"""
+    from . import github_hub as _gh
+    a = arguments or {}
+    act = str(a.get("action") or "").strip().lower()
+    repo = str(a.get("repo") or "").strip()
+    path = str(a.get("path") or "").strip()
+    ref = str(a.get("ref") or "").strip()
+    q = str(a.get("q") or "").strip()
+    state = str(a.get("state") or "open").strip() or "open"
+    try:
+        limit = max(1, min(100, int(a.get("limit") or 20)))
+    except Exception:                                # noqa: BLE001
+        limit = 20
+
+    if act in ("", "repos", "list"):
+        scope = str(a.get("scope") or "mine").strip()
+        r = _gh.list_repos(scope=("public" if scope == "public" else "mine"), q=q)
+        if not r.get("ok"):
+            return "读仓库列表失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return ("没有找到仓库（%s）。换个关键词，或确认 GitHub 已经登录。"
+                    % ("全站搜索 " + (q or "mcp") if scope == "public" else "我的仓库"))
+        head = ("【仓库 %d 个 · 全站搜索 %s】" % (len(items), q)
+                if scope == "public" else "【我的仓库 %d 个（含私有）】" % len(items))
+        lines = [head]
+        for x in items[:limit]:
+            lines.append("- %s%s  ★%s  %s" % (
+                x.get("full_name"), " 🔒" if x.get("private") else "",
+                x.get("stars") or 0, (x.get("desc") or "").replace("\n", " ")[:70]))
+        return "\n".join(lines)
+
+    if act == "search_code":
+        if not q:
+            return "搜代码要给关键词（可以带 repo:owner/repo 限定范围）"
+        r = _gh.search_code(q)
+        if not r.get("ok"):
+            return "搜代码失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "没搜到代码（关键词换个说法试试）"
+        lines = ["【代码搜索结果：共 %s 条，列出前 %d】" % (r.get("total"), min(limit, len(items)))]
+        for x in items[:limit]:
+            lines.append("- %s  %s" % (x.get("repo"), x.get("path")))
+        return "\n".join(lines)
+
+    if not repo:
+        return "这个操作需要 repo（owner/repo 形式）"
+
+    if act == "info":
+        r = _gh.repo_info(repo)
+        if not r.get("ok"):
+            return "读仓库信息失败：%s" % r.get("error")
+        x = r.get("repo") or {}
+        return ("【%s】%s\n默认分支：%s  语言：%s  ★%s  更新：%s\n%s"
+                % (x.get("full_name"), "私有" if x.get("private") else "公开",
+                   x.get("default_branch"), x.get("lang") or "-",
+                   x.get("stars") or 0, x.get("updated") or "-",
+                   x.get("desc") or "（没有描述）"))
+
+    if act == "tree":
+        r = _gh.tree(repo, path, ref)
+        if not r.get("ok"):
+            return "读目录失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "%s 下没有内容（或路径写错了）" % (r.get("path") or "/")
+        lines = ["【%s · %s · %s（%d 项）】" % (r.get("repo"), r.get("ref"),
+                                              r.get("path") or "/", len(items))]
+        for x in items[:limit]:
+            lines.append("- %s %s%s" % ("📁" if x.get("type") == "dir" else "📄",
+                                        x.get("name"),
+                                        "" if x.get("type") == "dir"
+                                        else "  (%d 字节)" % (x.get("size") or 0)))
+        if len(items) > limit:
+            lines.append("…还有 %d 项，用 path 进具体子目录看" % (len(items) - limit))
+        return "\n".join(lines)
+
+    if act == "read":
+        r = _gh.read_file(repo, path, ref)
+        if not r.get("ok"):
+            return "读文件失败：%s" % r.get("error")
+        body = r.get("text") or ""
+        if len(body) > 12000:
+            body = body[:12000] + "\n…（截断了，后面还有 %d 字）" % (len(body) - 12000)
+        return ("【%s / %s · %s 行 · %s 字节】\n```\n%s\n```"
+                % (r.get("repo"), r.get("path"), r.get("lines"), r.get("size"), body))
+
+    if act == "branches":
+        r = _gh.branches(repo)
+        if not r.get("ok"):
+            return "读分支失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "这个仓库没有分支（空的？）"
+        return "【%s 的分支 %d 个】\n" % (r.get("repo"), len(items)) + "\n".join(
+            "- %s  %s%s" % (x.get("name"), x.get("sha"),
+                            "（受保护）" if x.get("protected") else "")
+            for x in items[:limit])
+
+    if act == "commits":
+        r = _gh.commits(repo, ref, limit)
+        if not r.get("ok"):
+            return "读提交失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "没有提交记录"
+        lines = ["【%s 最近 %d 条提交】" % (r.get("repo"), len(items))]
+        for x in items:
+            lines.append("- %s %s  %s  %s" % (x.get("sha"), (x.get("date") or "")[:16],
+                                              x.get("author"), x.get("msg")))
+        return "\n".join(lines)
+
+    if act == "compare":
+        r = _gh.compare(repo, str(a.get("base") or ""), str(a.get("head") or ""))
+        if not r.get("ok"):
+            return "对比失败：%s" % r.get("error")
+        lines = ["【%s：%s → %s】状态 %s，领先 %s / 落后 %s，%s 个提交，%s 个文件改动"
+                 % (r.get("repo"), r.get("base"), r.get("head"), r.get("status"),
+                    r.get("ahead"), r.get("behind"), r.get("commits"),
+                    r.get("files_total"))]
+        for x in (r.get("files") or [])[:limit]:
+            lines.append("- [%s] %s  +%s -%s" % (x.get("status"), x.get("file"),
+                                                 x.get("add"), x.get("del")))
+            if x.get("patch"):
+                lines.append("```\n%s\n```" % x.get("patch"))
+        return "\n".join(lines)
+
+    if act == "issues":
+        r = _gh.issues(repo, state, limit)
+        if not r.get("ok"):
+            return "读 Issue 失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "没有 %s 状态的 Issue" % state
+        lines = ["【%s 的 Issue（%s）%d 条】" % (r.get("repo"), state, len(items))]
+        for x in items[:limit]:
+            lines.append("- #%s [%s] %s  （%s，%s 条评论）"
+                         % (x.get("number"), x.get("state"), x.get("title"),
+                            x.get("user"), x.get("comments")))
+        return "\n".join(lines)
+
+    if act == "pulls":
+        r = _gh.pulls(repo, state, limit)
+        if not r.get("ok"):
+            return "读 PR 失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "没有 %s 状态的 PR" % state
+        lines = ["【%s 的 PR（%s）%d 条】" % (r.get("repo"), state, len(items))]
+        for x in items[:limit]:
+            lines.append("- #%s [%s%s] %s  %s→%s  （%s）"
+                         % (x.get("number"), x.get("state"),
+                            "/已合并" if x.get("merged") else "",
+                            x.get("title"), x.get("head"), x.get("base"),
+                            x.get("user")))
+        return "\n".join(lines)
+
+    if act == "releases":
+        r = _gh.releases(repo)
+        if not r.get("ok"):
+            return "读 Release 失败：%s" % r.get("error")
+        items = r.get("items") or []
+        if not items:
+            return "这个仓库还没有 Release"
+        lines = ["【%s 的 Release %d 个】" % (r.get("repo"), len(items))]
+        for x in items[:limit]:
+            lines.append("- %s %s%s  %d 个附件"
+                         % (x.get("tag"), x.get("name") or "",
+                            "（草稿）" if x.get("draft") else
+                            ("（预发布）" if x.get("pre") else ""),
+                            len(x.get("assets") or [])))
+        return "\n".join(lines)
+
+    return ("不认识的 action：%s（可选：repos / info / tree / read / search_code / "
+            "branches / commits / compare / issues / pulls / releases）" % act)
+
+
+def _do_github_pull(arguments, context=None) -> str:
+    """下拉代码：pull 更新当前项目 / clone 下载成新项目。"""
+    from . import github_hub as _gh
+    a = arguments or {}
+    act = str(a.get("action") or "pull").strip().lower()
+    repo = str(a.get("repo") or "").strip()
+    project = str(a.get("project") or "").strip()
+    branch = str(a.get("branch") or "").strip()
+    if not repo:
+        return "没给仓库（owner/repo）"
+    if act == "clone":
+        r = _gh.clone_sync(repo, name=project, branch=branch)
+    elif act == "pull":
+        r = _gh.pull_sync(repo, branch=branch, project=project)
+    else:
+        return "action 只能是 pull 或 clone"
+    logs = "\n".join(r.get("logs") or [])[-900:]
+    if not r.get("ok"):
+        return "下拉失败：\n%s\n%s" % (r.get("error"), logs)
+    if act == "clone":
+        return ("已把 %s 下载到工作区项目「%s」（分支 %s），并已切换到该项目。\n%s"
+                % (r.get("repo"), r.get("name"), r.get("branch"), logs))
+    return ("已把 %s 的最新代码拉进项目「%s」（分支 %s）。\n%s"
+            % (r.get("repo"), r.get("project"), r.get("branch"), logs))
 
 
 def _read_text_safe(p: str) -> str:

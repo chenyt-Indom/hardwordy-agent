@@ -54,6 +54,8 @@
     relDraft: false, relPre: false, relFile: null, relReleases: [],
     pushRepo: "", pushBranch: "main", pushMsg: "", pushProj: "",
     pluginQ: "", plugins: [], pluginLoading: false,
+    browseRepo: "", browsePath: "", browseItems: [], browseFile: null,
+    browseBusy: false, browseSub: "", browseSubItems: [], browseSubBusy: false,
     job: null, busy: false, msg: "", msgKind: "",
     device: null, devTimer: null
   };
@@ -123,6 +125,7 @@
       ".gh-eye:hover{color:var(--accent);background:var(--panel2)}",
       ".gh-err{font-size:12px;color:var(--danger);margin-top:7px;line-height:1.6;min-height:17px}",
       ".gh-note{font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:10px;padding:9px 11px;background:var(--panel2);border:1px solid var(--border);border-radius:9px}",
+      ".gh-filebody{max-height:320px;margin-top:8px;white-space:pre}",
       ".gh-note b{color:var(--text)}"
     ].join("\n");
     document.head.appendChild(s);
@@ -308,7 +311,7 @@
     var tabs = document.getElementById("ghTabs");
     if (!st.logged) { tabs.innerHTML = ""; }
     else {
-      var list = [["repos", "📚 仓库"], ["release", "🏷 版本"], ["push", "⬆ 推送代码"], ["plugins", "🔌 插件"]];
+      var list = [["repos", "📚 仓库"], ["browse", "🔍 浏览"], ["release", "🏷 版本"], ["push", "⬆ 推送代码"], ["plugins", "🔌 插件"]];
       tabs.innerHTML = list.map(function (t) {
         return '<button type="button" class="gh-tab' + (st.tab === t[0] ? " on" : "") +
           '" data-act="tab" data-tab="' + t[0] + '">' + t[1] + '</button>';
@@ -318,6 +321,7 @@
     var body = document.getElementById("ghBody");
     if (!st.logged) body.innerHTML = viewLogin();
     else if (st.tab === "repos") body.innerHTML = viewRepos();
+    else if (st.tab === "browse") body.innerHTML = viewBrowse();
     else if (st.tab === "release") body.innerHTML = viewRelease();
     else if (st.tab === "push") body.innerHTML = viewPush();
     else body.innerHTML = viewPlugins();
@@ -461,6 +465,108 @@
     }).join("");
   }
 
+  // ------------------------------------------------------------ 浏览（2026-11-29）
+  async function loadBrowse(repo, path) {
+    st.browseRepo = repo || ""; st.browsePath = path || "";
+    st.browseFile = null; st.browseSub = ""; st.browseSubItems = [];
+    if (!repo) { render(); return; }
+    st.browseBusy = true; render();
+    var r = await get("/api/github/tree?full=" + encodeURIComponent(repo) +
+      "&path=" + encodeURIComponent(path || ""));
+    st.browseBusy = false;
+    if (r && r.ok) {
+      st.browseItems = r.items || [];
+      say("目录 " + (st.browsePath || "/") + "：" + st.browseItems.length + " 项", "ok");
+    } else { st.browseItems = []; say((r && r.error) || "读目录失败", "err"); }
+    render();
+  }
+
+  async function openBrowseFile(path) {
+    st.browseBusy = true; render();
+    var r = await get("/api/github/file?full=" + encodeURIComponent(st.browseRepo) +
+      "&path=" + encodeURIComponent(path));
+    st.browseBusy = false;
+    if (r && r.ok) { st.browseFile = r; say("已读取 " + path, "ok"); }
+    else say((r && r.error) || "读文件失败", "err");
+    render();
+  }
+
+  async function loadBrowseSub(kind) {
+    if (st.browseSub === kind) { st.browseSub = ""; st.browseSubItems = []; render(); return; }
+    st.browseSub = kind; st.browseSubBusy = true; st.browseSubItems = []; render();
+    var r = await get("/api/github/" + kind + "?full=" + encodeURIComponent(st.browseRepo));
+    st.browseSubBusy = false;
+    if (r && r.ok) {
+      st.browseSubItems = (r.items || []).map(function (x) {
+        if (kind === "branches") return (x.name || "") + "  " + (x.sha || "");
+        if (kind === "commits") return (x.sha || "") + "  " + (x.date || "").slice(0, 16) + "  " + (x.msg || "");
+        return "#" + x.number + " [" + x.state + "] " + (x.title || "");
+      });
+      say(kind + "：" + st.browseSubItems.length + " 条", "ok");
+    } else say((r && r.error) || "读取失败", "err");
+    render();
+  }
+
+  function viewBrowse() {
+    var h = '<div class="gh-row">' +
+      '<select class="gh-sel" id="ghBrowseRepo" style="max-width:330px">' +
+      (st.repos.length
+        ? '<option value="">（选一个仓库）</option>' + st.repos.map(function (r) {
+            return '<option value="' + esc(r.full_name) + '"' +
+              (r.full_name === st.browseRepo ? " selected" : "") + '>' +
+              esc(r.full_name) + (r.private ? " 🔒" : "") + '</option>';
+          }).join("")
+        : '<option value="">（先到「仓库」页加载列表）</option>') +
+      '</select>' +
+      '<button type="button" class="gh-btn" data-act="browse-pull"' +
+      (st.browseRepo ? "" : " disabled") + '>⬇ 拉取到当前项目</button>' +
+      '</div>';
+
+    if (!st.browseRepo) {
+      return h + '<div class="gh-empty">选一个仓库，就能在这里看目录、读文件、翻分支/提交/Issue/PR。' +
+        '<br>（在对话里说「看看我 GitHub 上那个仓库」我也能自己读）</div>';
+    }
+    h += '<div class="gh-crumb"><b>' + esc(st.browseRepo) + '</b>' +
+      (st.browsePath ? " / " + esc(st.browsePath) : "") +
+      (st.browsePath ? ' · <a href="#" data-act="browse-up">↑ 上一层</a>' : '') + '</div>';
+    if (st.browseBusy) return h + '<div class="gh-empty">读取中…</div>';
+
+    if (st.browseFile) {
+      return h + '<div class="gh-row"><button type="button" class="gh-btn" data-act="browse-close-file">← 返回目录</button>' +
+        '<span class="gh-hint" style="margin:0">' + esc(st.browseFile.path) + ' · ' +
+        (st.browseFile.lines || 0) + ' 行</span></div>' +
+        '<pre class="gh-code gh-filebody">' + esc(st.browseFile.text || "") + '</pre>' +
+        (st.browseFile.truncated ? '<div class="gh-hint">文件太大，只显示前 6 万字。</div>' : '');
+    }
+
+    h += st.browseItems.length
+      ? st.browseItems.map(function (f) {
+          return '<div class="gh-file">' +
+            (f.type === "dir"
+              ? '<a href="#" data-act="browse-dir" data-path="' + esc(f.path) + '">📁 ' + esc(f.name) + '</a>'
+              : '<a href="#" data-act="browse-file" data-path="' + esc(f.path) + '">📄 ' + esc(f.name) + '</a>') +
+            '<span>' + (f.type === "dir" ? "" : fmtSize(f.size)) + '</span></div>';
+        }).join("")
+      : '<div class="gh-empty">这个目录是空的</div>';
+
+    h += '<div class="gh-row" style="margin-top:12px">' +
+      [["branches", "分支"], ["commits", "提交"], ["issues", "Issue"], ["pulls", "PR"]]
+        .map(function (x) {
+          return '<button type="button" class="gh-btn' + (st.browseSub === x[0] ? " on" : "") +
+            '" data-act="browse-sub" data-kind="' + x[0] + '">' + x[1] + '</button>';
+        }).join("") + '</div>';
+    if (st.browseSub) {
+      h += st.browseSubBusy ? '<div class="gh-empty">读取中…</div>'
+        : (st.browseSubItems.length
+          ? st.browseSubItems.map(function (s) {
+              return '<div class="gh-file"><span style="color:var(--text);font-size:12.5px">' +
+                esc(s) + '</span></div>';
+            }).join("")
+          : '<div class="gh-empty">没有内容</div>');
+    }
+    return h;
+  }
+
   function viewRelease() {
     var tags = (st.relTags || []).map(function (t) { return t.name; });
     (st.relReleases || []).forEach(function (r) {
@@ -580,6 +686,7 @@
     else if (id === "ghPushMsg") st.pushMsg = e.target.value;
     else if (id === "ghPushProj") st.pushProj = e.target.value;
     else if (id === "ghPluginQ") st.pluginQ = e.target.value;
+    else if (id === "ghBrowseRepo") loadBrowse(e.target.value, "");
   }
 
   function onChange(e) {
@@ -606,7 +713,13 @@
 
     if (act === "close") { hide(); return; }
     if (act === "refresh") { await refreshStatus(); return; }
-    if (act === "tab") { st.tab = t.getAttribute("data-tab"); st.job = null; render(); return; }
+    if (act === "tab") {
+      st.tab = t.getAttribute("data-tab"); st.job = null; render();
+      if (st.tab === "browse" && !st.browseRepo && st.repos.length) {
+        loadBrowse(st.repos[0].full_name, "");
+      }
+      return;
+    }
 
     if (act === "login-tab") { st.loginTab = t.getAttribute("data-t"); render(); return; }
 
@@ -740,6 +853,32 @@
 
     if (act === "device-cancel") {
       stopDevicePoll(); st.device = null; say("已取消"); render(); return;
+    }
+
+    if (act === "browse-open") { await loadBrowse(t.getAttribute("data-full"), ""); return; }
+    if (act === "browse-dir") { await loadBrowse(st.browseRepo, t.getAttribute("data-path")); return; }
+    if (act === "browse-file") { await openBrowseFile(t.getAttribute("data-path")); return; }
+    if (act === "browse-close-file") { st.browseFile = null; render(); return; }
+    if (act === "browse-up") {
+      var bp = (st.browsePath || "").split("/").filter(Boolean);
+      bp.pop();
+      await loadBrowse(st.browseRepo, bp.join("/"));
+      return;
+    }
+    if (act === "browse-sub") { await loadBrowseSub(t.getAttribute("data-kind")); return; }
+    if (act === "browse-pull") {
+      if (!st.browseRepo) return;
+      t.disabled = true;
+      say("正在把 " + st.browseRepo + " 拉到当前项目（本地改动会先自动暂存）…");
+      var pr = await post("/api/github/pull", { repo: st.browseRepo });
+      t.disabled = false;
+      if (!pr || !pr.ok) {
+        say("拉取失败：" + ((pr && pr.error) || "未知错误"), "err"); render(); return;
+      }
+      say("已拉进项目「" + pr.project + "」（分支 " + pr.branch + "）：" +
+        ((pr.logs || []).slice(-1)[0] || "完成"), "ok");
+      render();
+      return;
     }
 
     if (act === "repo-search") { await loadRepos(); return; }

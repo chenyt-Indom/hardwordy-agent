@@ -814,3 +814,420 @@ def job_status(jid: str) -> dict:
         if not j:
             return {"ok": False, "error": "没有这个任务（可能已过期）"}
         return {"ok": True, "job": dict(j)}
+
+
+# =====================================================================
+#  9. 浏览 GitHub（2026-11-29）
+#     目的：让**对话里的模型**能自己看 GitHub，而不是只能让用户点界面。
+#     已登录时私有仓库也能读；没登录也能读公开仓库（60 次/小时的限速）。
+# =====================================================================
+MAX_FILE_CHARS = 60000
+
+
+def _full(full: str) -> str:
+    """把各种写法（https URL / ssh / owner/repo）统一成 owner/repo。"""
+    f = str(full or "").strip().strip("/")
+    for pre in ("https://github.com/", "http://github.com/", "github.com/"):
+        if f.lower().startswith(pre):
+            f = f[len(pre):]
+            break
+    if f.startswith("git@github.com:"):
+        f = f[len("git@github.com:"):]
+    if f.endswith(".git"):
+        f = f[:-4]
+    return f.strip("/")
+
+
+def _decode_content(d: dict) -> str:
+    """contents API 返回的是 base64（带换行），这里解成文本。"""
+    import base64
+    raw = str((d or {}).get("content") or "")
+    if str((d or {}).get("encoding") or "") == "base64" and raw:
+        try:
+            return base64.b64decode(raw).decode("utf-8", errors="replace")
+        except Exception:                            # noqa: BLE001
+            return ""
+    return raw
+
+
+def read_file(full: str, path: str, ref: str = "") -> dict:
+    """读一个文件的正文（超过 6 万字截断，避免把上下文撑爆）。"""
+    f = _full(full)
+    p = str(path or "").strip("/")
+    if not f:
+        return {"ok": False, "error": "要仓库名（owner/repo）"}
+    if not p:
+        return {"ok": False, "error": "要文件路径（比如 src/main.py）"}
+    params = {"ref": ref} if str(ref or "").strip() else None
+    ok, d = _api("GET", "/repos/%s/contents/%s" % (f, p), params=params)
+    if not ok:
+        return {"ok": False, "error": d}
+    if isinstance(d, list):
+        return {"ok": False, "error": "%s 是目录，不是文件（用 tree 看目录）" % p}
+    text = _decode_content(d)
+    return {"ok": True, "repo": f, "path": p,
+            "name": (d or {}).get("name") or os.path.basename(p),
+            "size": (d or {}).get("size"),
+            "url": (d or {}).get("html_url") or "",
+            "text": text[:MAX_FILE_CHARS],
+            "truncated": len(text) > MAX_FILE_CHARS,
+            "lines": text[:MAX_FILE_CHARS].count("\n") + 1}
+
+
+def default_branch(full: str) -> str:
+    ok, d = _api("GET", "/repos/" + _full(full), timeout=20)
+    return ((d or {}).get("default_branch") if ok else "") or "main"
+
+
+def tree(full: str, path: str = "", ref: str = "") -> dict:
+    """列某一层的文件/目录（递归接口一次拿全，但只回这一层）。"""
+    f = _full(full)
+    if not f:
+        return {"ok": False, "error": "要仓库名（owner/repo）"}
+    br = str(ref or "").strip() or default_branch(f)
+    ok, d = _api("GET", "/repos/%s/git/trees/%s" % (f, br),
+                 params={"recursive": "1"}, timeout=30)
+    if not ok:
+        return {"ok": False, "error": d}
+    pre = str(path or "").strip("/")
+    items = []
+    for x in ((d or {}).get("tree") or []):
+        p = str(x.get("path") or "")
+        if pre:
+            if not p.startswith(pre + "/"):
+                continue
+            rest = p[len(pre) + 1:]
+        else:
+            rest = p
+        if not rest or "/" in rest:          # 只给这一层，别一次几千条
+            continue
+        items.append({"name": rest, "path": p,
+                      "type": "dir" if x.get("type") == "tree" else "file",
+                      "size": x.get("size")})
+    items.sort(key=lambda x: (0 if x["type"] == "dir" else 1, x["name"].lower()))
+    return {"ok": True, "repo": f, "ref": br, "path": pre, "items": items,
+            "truncated": bool((d or {}).get("truncated")),
+            "total": len((d or {}).get("tree") or [])}
+
+
+def search_repos(q: str, page: int = 1, sort: str = "stars") -> dict:
+    """全站搜仓库（不需要登录也能搜，登录后额度更高）。"""
+    kw = str(q or "").strip() or "mcp"
+    ok, d = _api("GET", "/search/repositories",
+                 params={"q": kw, "sort": sort or "stars", "order": "desc",
+                         "per_page": 30, "page": max(1, int(page or 1))},
+                 timeout=25)
+    if not ok:
+        return {"ok": False, "error": d}
+    return {"ok": True, "q": kw, "total": (d or {}).get("total_count") or 0,
+            "items": [_fmt_repo(x) for x in ((d or {}).get("items") or [])]}
+
+
+def search_code(q: str, page: int = 1) -> dict:
+    """搜代码（GitHub 要求必须登录才能搜代码）。"""
+    kw = str(q or "").strip()
+    if not kw:
+        return {"ok": False, "error": "要给搜索关键词"}
+    ok, d = _api("GET", "/search/code",
+                 params={"q": kw, "per_page": 30, "page": max(1, int(page or 1))},
+                 timeout=25)
+    if not ok:
+        return {"ok": False, "error": d}
+    items = []
+    for x in ((d or {}).get("items") or []):
+        repo = ((x.get("repository") or {}).get("full_name") or "")
+        items.append({"repo": repo, "path": x.get("path") or "",
+                      "name": x.get("name") or "",
+                      "url": x.get("html_url") or "",
+                      "score": x.get("score")})
+    return {"ok": True, "q": kw, "total": (d or {}).get("total_count") or 0,
+            "items": items}
+
+
+def branches(full: str) -> dict:
+    f = _full(full)
+    ok, d = _api("GET", "/repos/%s/branches" % f, params={"per_page": 100})
+    if not ok:
+        return {"ok": False, "error": d}
+    return {"ok": True, "repo": f,
+            "items": [{"name": b.get("name"),
+                       "sha": ((b.get("commit") or {}).get("sha") or "")[:8],
+                       "protected": bool(b.get("protected"))}
+                      for b in (d if isinstance(d, list) else [])]}
+
+
+def commits(full: str, branch: str = "", limit: int = 20) -> dict:
+    f = _full(full)
+    params = {"per_page": max(1, min(100, int(limit or 20)))}
+    if str(branch or "").strip():
+        params["sha"] = str(branch).strip()
+    ok, d = _api("GET", "/repos/%s/commits" % f, params=params)
+    if not ok:
+        return {"ok": False, "error": d}
+    out = []
+    for c in (d if isinstance(d, list) else []):
+        cm = c.get("commit") or {}
+        au = cm.get("author") or {}
+        out.append({"sha": (c.get("sha") or "")[:8],
+                    "msg": (cm.get("message") or "").splitlines()[0][:200],
+                    "author": au.get("name") or "",
+                    "date": au.get("date") or "",
+                    "url": c.get("html_url") or ""})
+    return {"ok": True, "repo": f, "branch": str(branch or ""), "items": out}
+
+
+def compare(full: str, base: str, head: str) -> dict:
+    f = _full(full)
+    if not str(base or "").strip() or not str(head or "").strip():
+        return {"ok": False, "error": "compare 要 base 和 head（比如 base=main, head=feature-x）"}
+    ok, d = _api("GET", "/repos/%s/compare/%s...%s" % (f, base, head), timeout=30)
+    if not ok:
+        return {"ok": False, "error": d}
+    files = []
+    for x in ((d or {}).get("files") or [])[:60]:
+        files.append({"file": x.get("filename"),
+                      "status": x.get("status"),
+                      "add": x.get("additions"), "del": x.get("deletions"),
+                      "patch": (x.get("patch") or "")[:1500]})
+    return {"ok": True, "repo": f, "base": base, "head": head,
+            "status": (d or {}).get("status"),
+            "ahead": (d or {}).get("ahead_by"), "behind": (d or {}).get("behind_by"),
+            "commits": len((d or {}).get("commits") or []),
+            "files": files, "files_total": len((d or {}).get("files") or [])}
+
+
+def issues(full: str, state: str = "open", limit: int = 20) -> dict:
+    f = _full(full)
+    ok, d = _api("GET", "/repos/%s/issues" % f,
+                 params={"state": state or "open",
+                         "per_page": max(1, min(100, int(limit or 20)))})
+    if not ok:
+        return {"ok": False, "error": d}
+    out = []
+    for x in (d if isinstance(d, list) else []):
+        if x.get("pull_request"):          # issues 接口会把 PR 混进来，剔掉
+            continue
+        out.append({"number": x.get("number"), "title": x.get("title"),
+                    "state": x.get("state"),
+                    "user": ((x.get("user") or {}).get("login") or ""),
+                    "comments": x.get("comments"),
+                    "created": x.get("created_at"), "url": x.get("html_url")})
+    return {"ok": True, "repo": f, "items": out}
+
+
+def pulls(full: str, state: str = "open", limit: int = 20) -> dict:
+    f = _full(full)
+    ok, d = _api("GET", "/repos/%s/pulls" % f,
+                 params={"state": state or "open",
+                         "per_page": max(1, min(100, int(limit or 20)))})
+    if not ok:
+        return {"ok": False, "error": d}
+    out = []
+    for x in (d if isinstance(d, list) else []):
+        out.append({"number": x.get("number"), "title": x.get("title"),
+                    "state": x.get("state"),
+                    "user": ((x.get("user") or {}).get("login") or ""),
+                    "head": ((x.get("head") or {}).get("ref") or ""),
+                    "base": ((x.get("base") or {}).get("ref") or ""),
+                    "draft": bool(x.get("draft")),
+                    "merged": bool(x.get("merged_at")),
+                    "created": x.get("created_at"), "url": x.get("html_url")})
+    return {"ok": True, "repo": f, "items": out}
+
+
+def create_repo(name: str, private: bool = True, desc: str = "",
+                owner: str = "") -> dict:
+    """建一个新仓库（默认私有）。owner 给了就走组织。"""
+    nm = str(name or "").strip().strip("/")
+    if not nm:
+        return {"ok": False, "error": "要给仓库名"}
+    body = {"name": nm, "private": bool(private),
+            "description": str(desc or ""), "auto_init": False}
+    own = str(owner or "").strip()
+    path = "/user/repos"
+    if own:
+        # 只有 owner 不是当前登录账号时才按组织建仓；
+        # 否则 /orgs/<自己的用户名>/repos 会 404（它不是组织）。
+        ok_u, u = _api("GET", "/user", timeout=15)
+        login = str((u or {}).get("login") or "") if ok_u else ""
+        if login and own.lower() != login.lower():
+            path = "/orgs/%s/repos" % own
+    ok, d = _api("POST", path, json_body=body, timeout=30)
+    if not ok:
+        return {"ok": False, "error": d}
+    return {"ok": True, "repo": _fmt_repo(d)}
+
+
+# --------------------------------------------------------------- 本地 git：推 / 拉 / 克隆
+def _proj_dir(project: str = ""):
+    from . import workspace as _ws
+    proj = str(project or "").strip() or _ws.active_project()
+    return proj, _ws.root(_ws.safe_project(proj))
+
+
+def _token_url(full: str, token: str) -> str:
+    """带 token 的 https 地址。**只用于这一次命令，不写进 .git/config。**"""
+    f = _full(full)
+    if token:
+        return "https://x-access-token:%s@github.com/%s.git" % (token, f)
+    return "https://github.com/%s.git" % f
+
+
+def push_sync(full: str, branch: str = "main", message: str = "",
+              project: str = "", create: bool = True,
+              private: bool = True) -> dict:
+    """同步推送（对话里用）。远端不存在时按用户选择**自动建私有仓库**。"""
+    f = _full(full)
+    if not f:
+        return {"ok": False, "error": "没给仓库（owner/repo）"}
+    token = _need_token()
+    if not token:
+        return {"ok": False, "error": "还没登录 GitHub —— 先在 GitHub 面板登录（浏览器登录最省事）"}
+    branch = str(branch or "main").strip() or "main"
+    msg = str(message or "").strip() or ("更新 %s" % time.strftime("%Y-%m-%d %H:%M"))
+    logs = []
+    created = False
+    ok, _info = _api("GET", "/repos/" + f, token=token, timeout=20, allow_404=True)
+    # ⚠️ allow_404=True 时 404 会返回 (True, None) —— 只看 ok 会误判成"仓库存在"，
+    #    自动建仓永远不触发。必须同时看有没有数据。
+    exists = bool(ok and _info)
+    if not exists:
+        if not create:
+            return {"ok": False, "error": "远端仓库 %s 不存在，而且你选了不自动建仓" % f}
+        r = create_repo(f.split("/")[-1], private=private,
+                        owner=(f.split("/")[0] if f.count("/") == 1 else ""))
+        if not r.get("ok"):
+            return {"ok": False, "error": "自动建仓失败：%s" % r.get("error")}
+        created = True
+        logs.append("已自动创建%s仓库 %s" % ("私有" if private else "公开", f))
+    try:
+        proj, d = _proj_dir(project)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    if not os.path.isdir(os.path.join(d, ".git")):
+        rc, out, err = _git(["init"], d)
+        logs.append("git init: " + (out or err or "ok").strip()[:200])
+        if rc != 0:
+            return {"ok": False, "error": err or out, "logs": logs}
+    rc, nm, _ = _git(["config", "user.name"], d)
+    if rc != 0 or not nm.strip():
+        _git(["config", "user.name", "local-multimodal"], d)
+        _git(["config", "user.email", "local@localhost"], d)
+        logs.append("已补默认 git 身份（仅本项目）")
+    _git(["add", "-A"], d)
+    rc, out, err = _git(["commit", "-m", msg], d)
+    logs.append(("已提交：" + (out.splitlines()[0] if out else msg)) if rc == 0
+                else ("无需提交（%s）" % (err.splitlines()[0] if err else "工作区干净")))
+    _git(["branch", "-M", branch], d)
+    rc, out, err = _git(["push", _token_url(f, token),
+                         "HEAD:refs/heads/%s" % branch], d, 600)
+    tail = _scrub((out or "")[-800:] + ("\n" + err if err else "")).strip()
+    if tail:
+        logs.append(tail)
+    if rc != 0:
+        tip = tail or "push 失败"
+        if "Authentication failed" in tip or "403" in tip:
+            tip += "\n（这个 token 没有该仓库的写权限）"
+        return {"ok": False, "error": tip[-600:], "logs": logs,
+                "repo": f, "created": created}
+    return {"ok": True, "repo": f, "branch": branch, "project": proj,
+            "created": created, "logs": logs}
+
+
+def pull_sync(full: str, branch: str = "", project: str = "") -> dict:
+    """把远端最新代码拉进当前项目。本地有改动**先 stash、拉完恢复**（用户明确要求）。"""
+    f = _full(full)
+    if not f:
+        return {"ok": False, "error": "没给仓库（owner/repo）"}
+    token = _need_token()
+    try:
+        proj, d = _proj_dir(project)
+    except Exception as e:                           # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    br = str(branch or "").strip() or default_branch(f)
+    logs = []
+    fresh = not os.path.isdir(os.path.join(d, ".git"))
+    if fresh:
+        rc, out, err = _git(["init"], d)
+        if rc != 0:
+            return {"ok": False, "error": err or out, "logs": logs}
+        logs.append("git init（这个项目之前没有 .git）")
+    rc, out, err = _git(["remote", "get-url", "origin"], d)
+    if rc != 0:
+        _git(["remote", "add", "origin", "https://github.com/%s.git" % f], d)
+        logs.append("origin 已设为 %s" % f)
+    elif _full(out) != f:
+        logs.append("注意：这个项目原来的 origin 是 %s（本次按 %s 拉取）" % (out.strip(), f))
+
+    stashed = False
+    rc, dirty, _ = _git(["status", "--porcelain"], d)
+    if (dirty or "").strip():
+        rc2, o2, e2 = _git(["stash", "push", "-u", "-m",
+                            "auto-stash before pull " + time.strftime("%Y-%m-%d %H:%M")], d)
+        if rc2 != 0:
+            return {"ok": False, "logs": logs,
+                    "error": "本地有未提交改动，自动暂存失败：%s" % (e2 or o2)}
+        stashed = True
+        logs.append("已暂存本地改动（%d 处）" % len(dirty.splitlines()))
+
+    rc, out, err = _git(["fetch", _token_url(f, token), br], d, 600)
+    if rc != 0:
+        if stashed:
+            _git(["stash", "pop"], d)
+        return {"ok": False, "error": _scrub(err or out)[-600:], "logs": logs}
+
+    if fresh:
+        rc, out, err = _git(["checkout", "-B", br, "FETCH_HEAD"], d, 300)
+        logs.append("已检出 %s（首次拉取）" % br)
+    else:
+        rc, out, err = _git(["merge", "--no-edit", "FETCH_HEAD"], d, 300)
+        if rc == 0:
+            logs.append((out or "").strip()[-500:] or "已合并到最新")
+    if rc != 0:
+        _git(["merge", "--abort"], d)
+        if stashed:
+            _git(["stash", "pop"], d)
+        return {"ok": False, "logs": logs,
+                "error": "合并失败（很可能有冲突，已回滚）：\n" + _scrub((err or out)[-700:])}
+    if stashed:
+        rc, o, e = _git(["stash", "pop"], d)
+        if rc != 0:
+            logs.append("⚠️ 本地改动恢复时有冲突，改动仍留在 stash 里"
+                        "（git stash list 能看到，需要手动处理）")
+        else:
+            logs.append("本地改动已恢复")
+    return {"ok": True, "repo": f, "branch": br, "project": proj, "logs": logs}
+
+
+def clone_sync(full: str, name: str = "", branch: str = "",
+               project: str = "") -> dict:
+    """把仓库下载成工作区里的一个新项目，并切过去。"""
+    from . import workspace as _ws
+    f = _full(full)
+    if not f:
+        return {"ok": False, "error": "没给仓库（owner/repo）"}
+    nm = str(name or project or "").strip() or f.split("/")[-1]
+    try:
+        nm = _ws.safe_project(nm)
+    except ValueError:
+        nm = re.sub(r"[^0-9A-Za-z._\-\u4e00-\u9fa5]+", "_", nm) or "repo"
+    d = os.path.join(_ws.base(), nm)
+    if os.path.isdir(d) and os.listdir(d):
+        return {"ok": False, "error": "工作区里已经有非空项目「%s」，换个名字（project 参数）" % nm}
+    token = _need_token()
+    logs = []
+    rc, out, err = _git(["clone", _token_url(f, token), d],
+                        _ws.base(), 900)
+    if rc != 0:
+        return {"ok": False, "error": _scrub(err or out)[-600:] or "clone 失败"}
+    logs.append("已克隆 %s → 工作区/%s" % (f, nm))
+    br = str(branch or "").strip()
+    if br:
+        rc2, o2, e2 = _git(["checkout", br], d)
+        logs.append(("已切到分支 " + br) if rc2 == 0 else ("切分支失败：" + (e2 or o2)[:200]))
+    try:
+        _ws.set_active_project(nm)
+        logs.append("已切换到项目「%s」" % nm)
+    except Exception:                                # noqa: BLE001
+        pass
+    return {"ok": True, "repo": f, "name": nm, "branch": br or "默认", "logs": logs}
