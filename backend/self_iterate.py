@@ -4086,6 +4086,28 @@ def _build_reflect_prompt(signals, tech, journal, focus="", exp="", paper_brief=
                 _prompt = _prompt + "\n\n" + _bench_txt
     except Exception:                                   # noqa: BLE001
         logger.debug("注入尺子读数失败", exc_info=True)
+    # ★★ 2026-11-29 用户要求「完善评分机制」：单看通过率不够。
+    #   v2 把分数拆成 通过率 / 泛化 / 稳定 / 效率 四块，并直接给出
+    #   「弱项维度」和「保留还是回滚」的判定。必须一起进提示词 ——
+    #   否则自动进化仍在优化一个单薄的标量，改完也不知道该不该保留。
+    try:
+        from . import rsi_score as _RS
+        _v2 = _RS.brief()
+        if _v2:
+            if "## 🎨 创意发散" in _prompt:
+                _prompt = _prompt.replace(
+                    "## 🎨 创意发散", _v2 + "\n\n## 🎨 创意发散", 1)
+            else:
+                _prompt = _prompt + "\n\n" + _v2
+    except Exception:                                   # noqa: BLE001
+        logger.debug("注入评分 v2 失败", exc_info=True)
+    try:
+        from . import rsi_auto as _RA
+        _auto_txt = _RA.brief()
+        if _auto_txt:
+            _prompt = _prompt + "\n\n## 🔁 自动进化状态\n- " + _auto_txt
+    except Exception:                                   # noqa: BLE001
+        logger.debug("注入自动进化状态失败", exc_info=True)
     return _prompt
 
 

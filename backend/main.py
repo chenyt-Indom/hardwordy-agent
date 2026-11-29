@@ -5005,6 +5005,69 @@ def rsi_health(tol: float = 2.0, max_age_sec: float = 1800.0):
                 "verdict": "体检失败", "reasons": [str(e)]}
 
 
+# ══ RSI 评分 v2 + 全自动进化（2026-11-29）═══════════════════════════════
+# 为什么单独开一组接口，而不是塞进 /api/iter/*：
+#   旧接口的语义是「账本 + 尺子并列」，返回结构被前端多处消费，不能改；
+#   v2 是**新增的度量层**（多维评分 + 保留/回滚判定），只读、可随时下线，
+#   放在独立路由上，坏了也不影响原有面板。
+@app.get("/api/rsi/score2")
+def rsi_score2():
+    """评分 v2：加权通过率 / 泛化 / 稳定 / 效率 + 趋势 + 判定（只读）。"""
+    from . import rsi_score as _RS
+    try:
+        return _RS.evaluate()
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/rsi/score2/brief")
+def rsi_score2_brief():
+    """评分 v2 的中文摘要（给面板/提示词复用同一段话）。"""
+    from . import rsi_score as _RS
+    try:
+        return {"ok": True, "brief": _RS.brief()}
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/rsi/auto/status")
+def rsi_auto_status():
+    """全自动进化的状态：开关/暂停原因/阶段/连续不涨/最近结果/白名单。"""
+    from . import rsi_auto as _RA
+    try:
+        return _RA.status()
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/rsi/auto/toggle")
+def rsi_auto_toggle(body: dict):
+    """开/关自动进化；body.resume=true 表示「解除暂停并清零连续不涨」。"""
+    from . import rsi_auto as _RA
+    b = body or {}
+    try:
+        if b.get("resume"):
+            return _RA.resume()
+        return _RA.set_enabled(bool(b.get("enabled")), note=str(b.get("note") or ""))
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/rsi/auto/tick")
+def rsi_auto_tick(body: dict):
+    """手动踢一次节拍。
+
+    force=true 只忽略「间隔」这一条，白名单 / 预算 / 连续不涨停手仍然生效 ——
+    否则「手动」就成了绕过所有闸门的后门。
+    """
+    from . import rsi_auto as _RA
+    b = body or {}
+    try:
+        return _RA.tick(force=bool(b.get("force")))
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
 @app.get("/api/selfiter/speed")
 def selfiter_speed_get():
     """加速模式状态：是否开启、当前档位、以及**阻碍加速的真实原因**。
@@ -13240,6 +13303,23 @@ def _scoregate_auto_on_boot():
         logger.info("后台自动评分线程已就绪")
     except Exception as e:                              # noqa: BLE001
         logger.warning("启动后台自动评分线程失败：%s", e)
+
+
+@app.on_event("startup")
+def _start_rsi_auto_loop():
+    """启动「全自动自我学习进化」的后台节拍（每 5 分钟一次）。
+
+    节拍本身很轻：只有同时过了「间隔 / 白名单 / 预算 / 连续不涨」四道闸
+    才会真的跑一轮；开关关掉时只空转，不做事、不花 token。
+    """
+    try:
+        from . import rsi_auto as _ra
+        _ra.start_loop()
+        _s = _ra.status()
+        logger.info("自动进化节拍已就绪（%s）",
+                    "开" if _s.get("enabled") else "关")
+    except Exception as e:                              # noqa: BLE001
+        logger.warning("启动自动进化节拍失败：%s", e)
 
 
 @app.on_event("startup")
