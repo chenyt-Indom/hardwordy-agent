@@ -496,7 +496,12 @@ def judge_pending(d=None):
             delta = round(float(comp) - float(p.get("before_composite") or 0), 1)
         except Exception:                   # noqa: BLE001
             pass
+        # ★ 2026-11-29：冻结期尺子只产 recheck 读数。它可以用来判定（它反映
+        #   「改完还跑不跑得动」），但区分度低（容易满分），所以留个证据等级，
+        #   免得事后翻账时把复核读数当成正式轮。
+        _evid = "recheck" if (ev.get("last") or {}).get("kind") == "recheck" else "full"
         rec = {"iso": _now(), "kind": "judge", "plan_id": p.get("pid"),
+               "evidence": _evid,
                "bench_iso": last_iso, "composite": comp,
                "before_composite": p.get("before_composite"), "delta": delta,
                "trend": ev.get("trend"), "verdict": v, "files": p.get("files") or [],

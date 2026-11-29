@@ -140,7 +140,8 @@ def score_row(r):
     """把一条读数拆成 overall / 维度分 / 泛化分 / 耗时。不依赖历史。"""
     r = r if isinstance(r, dict) else {}
     detail = r.get("detail") if isinstance(r.get("detail"), dict) else {}
-    out = {"iso": str(r.get("iso") or ""), "pass": r.get("pass"),
+    out = {"iso": str(r.get("iso") or ""), "kind": str(r.get("kind") or "full"),
+           "pass": r.get("pass"),
            "total": r.get("total"), "pct": _f(r.get("pct")),
            "dur": _f(r.get("dur")), "n": len(detail),
            "overall": None, "dims": {}, "train": None, "holdout": None,
@@ -295,9 +296,12 @@ def evaluate(limit=0):
             drift_rows += 1
             s["drift"] = True
         prev_fp = fp or prev_fp
-        if s.get("overall") is not None:
+        # ★ 2026-11-29：kind=recheck 是冻结后的复核读数 —— 它回答「尺子现在还行不行」，
+        #   但不进斜率/稳定分（否则满分复核会把曲线刷平，趋势就瞎了）。
+        _is_recheck = (s.get("kind") == "recheck")
+        if s.get("overall") is not None and not _is_recheck:
             pcts.append(s["overall"])
-        if s.get("dur"):
+        if s.get("dur") and not _is_recheck:
             durs.append(s["dur"])
         scored.append(s)
 
@@ -315,8 +319,10 @@ def evaluate(limit=0):
     #   拿单次读数判 overfit，只要留出集错一题、可见集全对，就会报「背题式进步」——
     #   实测这种单次误报会让刚验证有效的改动被白回滚，代价比漏报大得多。
     #   改法：用近 3 次均值判 overfit；展示仍报本次值，不掩盖单次波动。
-    ho_hist = [s.get("holdout") for s in scored if s.get("holdout") is not None][-3:]
-    tr_hist = [s.get("train") for s in scored if s.get("train") is not None][-3:]
+    ho_hist = [s.get("holdout") for s in scored
+               if s.get("holdout") is not None and s.get("kind") != "recheck"][-3:]
+    tr_hist = [s.get("train") for s in scored
+               if s.get("train") is not None and s.get("kind") != "recheck"][-3:]
     if ho_hist:
         out["holdout_avg3"] = round(sum(ho_hist) / len(ho_hist), 1)
     if tr_hist:
@@ -348,13 +354,15 @@ def evaluate(limit=0):
     # 序列（给曲线/回看用；只保留综合分与时间）
     out["series"] = [{"iso": s["iso"], "composite": s["composite"],
                       "overall": s["overall"], "holdout": s.get("holdout"),
+                      "kind": s.get("kind") or "full",
                       "complete": bool(s.get("complete"))}
                      for s in scored]
 
     # ── 趋势：最近 3 次 vs 前 3 次（显著闸）
     #    ⚠️ 只收 complete 的点：口径不齐的分数不能和口径齐的相减（见上面那段注释）。
     comps = [s["composite"] for s in scored
-             if s.get("composite") is not None and s.get("complete")]
+             if s.get("composite") is not None and s.get("complete")
+             and s.get("kind") != "recheck"]
     if len(comps) >= 2 * TREND_WIN:
         a = sum(comps[-TREND_WIN:]) / TREND_WIN
         b = sum(comps[-2 * TREND_WIN:-TREND_WIN]) / TREND_WIN

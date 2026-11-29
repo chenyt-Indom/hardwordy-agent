@@ -16,7 +16,15 @@
     "sqlite": {
       "version": "1.0.0",
       "at": 1795901455
+    },
+    "everything": {
+      "version": "2.4.0",
+      "at": 1795945940
+    },
+    "sequential-thinking": {
+      "version": "2.2.0",
+      "at": 1795946001
     }
   },
-  "checked_at": 1795943002
+  "checked_at": 1795946024
 }

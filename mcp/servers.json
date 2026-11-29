@@ -72,6 +72,41 @@
       "runtime": "builtin",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
       "id": "sqlite"
+    },
+    {
+      "name": "浏览器自动化",
+      "transport": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-puppeteer"
+      ],
+      "env": {},
+      "timeout": 60,
+      "enabled": true,
+      "auto": true,
+      "hub_key": "puppeteer",
+      "pkg": "@modelcontextprotocol/server-puppeteer",
+      "runtime": "npm",
+      "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/puppeteer",
+      "id": "puppeteer"
+    },
+    {
+      "name": "协议演示（everything）",
+      "transport": "stdio",
+      "command": "E:\\nodejs\\node.EXE",
+      "args": [
+        "D:\\local-multimodal-src\\mcp\\npm\\_modelcontextprotocol_server_everything\\node_modules\\@modelcontextprotocol\\server-everything\\dist\\index.js"
+      ],
+      "env": {},
+      "timeout": 60,
+      "enabled": true,
+      "auto": true,
+      "hub_key": "everything",
+      "pkg": "@modelcontextprotocol/server-everything",
+      "runtime": "npm",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
+      "id": "everything"
     }
   ]
 }
