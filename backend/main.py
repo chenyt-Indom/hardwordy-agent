@@ -4686,7 +4686,11 @@ def iter_dual(limit: int = 120):
             "bench": ben,
             "ledger_now": (led[-1] if led else None),
             "bench_now": _il.read_bench_last(),
-            "note": ("账本=施工日志（累计只增，会骗人）；尺子=体检报告（会抖，"
+            # ★ 2026-11-29：曲线点里含 duplicate 轮（同一份评分重复记账、不累加），
+            #   所以「点数」≠「真实轮次」。这里把真实轮次一并给出，前端两个都显示，
+            #   否则图例写 117 轮、详情面板写 111 轮，用户会以为有一处算错了。
+            "ledger_rounds": int((_il.load_ledger() or {}).get("rounds") or 0),
+            "note": ("账本=施工日志（累计有增有减，退步会扣分）；尺子=体检报告（会抖，"
                      "但不会系统性说谎）。两个数并排看，永不相加。"),
         }
     except Exception as e:                              # noqa: BLE001

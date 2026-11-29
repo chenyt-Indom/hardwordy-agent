@@ -373,7 +373,10 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
   }
 
   // 施工单 8.5 曲线图：两条线 + **左右两个独立 Y 轴**。
-  // 归一化就是变相加权 —— 所以两条线各按各自的 min/max 画，谁也不许被拉平。
+  // 归一化就是变相加权 —— 所以两条线不归一化、不相加、不平均。
+  // ⚠️ 2026-11-29 更正：只有账本按自身 min/max 缩放；尺子的右轴**固定 0~total**
+  //   （这样能看出离满分多远），代价是 12~15 的波动只占上方约 20% 高度 ——
+  //   那是真实比例，不是被压扁，别再按「各自 min/max」去解释它。
   function dualChart() {
     if (!dual) { return null; }
     var L = dual.ledger || [], B = dual.bench || [];
@@ -448,6 +451,19 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
         break;
       }
     }
+    // ★ 2026-11-29：横轴按真实时间画了却没有刻度 —— 蓝线右侧那 3 天空白
+    //   只能靠一条没字的虚线猜。补首/中/尾 3 个「月-日」刻度。
+    var ticks = "";
+    if (span > 0) {
+      for (var _ti = 0; _ti < 3; _ti++) {
+        var _td = new Date(tmin + span * _ti / 2);
+        var _tx = x0 + (x1 - x0) * (_ti / 2);
+        ticks += '<text x="' + _tx.toFixed(1) + '" y="' + (y1 + 11) +
+          '" fill="#7b8496" font-size="8" text-anchor="' +
+          (_ti === 0 ? "start" : (_ti === 2 ? "end" : "middle")) + '">' +
+          (_td.getMonth() + 1) + "-" + _td.getDate() + "</text>";
+      }
+    }
     var svg = '<svg viewBox="0 0 ' + W + " " + H + '">' +
       '<line x1="' + x0 + '" y1="' + y1 + '" x2="' + x1 + '" y2="' + y1 +
       '" stroke="#2a3140"/><line x1="' + x0 + '" y1="' + y0 + '" x2="' + x0 +
@@ -457,16 +473,25 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       '<text x="2" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">' + lr[0] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y0 + 8) + '" fill="#7b8496" font-size="9">' + br[1] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">0</text>' +
-      mark +
+      mark + ticks +
       line(L, "v", lr, "#e8b23a", LT) + line(B, "pass", br, "#6ea8fe", BT) + "</svg>" +
-      '<div class="lg"><span><i style="background:#e8b23a"></i>账本 ' + L.length +
-      ' 轮</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span></div>';
+      '<div class="lg"><span><i style="background:#e8b23a"></i>账本 ' +
+      (function () {
+        // ★ 2026-11-29：L.length 是**曲线点数**，里面含 duplicate 轮（同一份评分
+        //   重复记账、不累加）。真实轮次由后端 ledger_rounds 给，两个都写出来，
+        //   否则图例写 117 轮、详情面板写 111 轮，用户会以为有一处算错了。
+        var r = Number(dual && dual.ledger_rounds);
+        return (isFinite(r) && r > 0 && r !== L.length)
+          ? r + ' 轮（' + L.length + ' 点）' : L.length + ' 轮';
+      })() +
+      '</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span></div>';
     var box = mk("div", "ij-dual");
     box.innerHTML = svg;
-    box.title = "左轴 = 账本（累计），右轴 = 尺子（0~" + br[1] +
-      " 题）。横轴 = 真实时间，两条线共用同一条轴；" +
+    box.title = "左轴 = 账本（累计，按自身最小/最大值缩放）；右轴 = 尺子（固定 0~" + br[1] +
+      " 题，所以 12~15 的波动只在上方窄带里，那是真实比例、不是被压扁）。" +
+      "横轴 = 真实时间，两条线共用同一条轴，下方 3 个刻度是首/中/尾日期；" +
       "尺子没跑的那几天右边会空着，蓝色虚线标的就是它最后一次的位置。" +
-      "两条线各自缩放，**不相加、不加权、不平均、不归一化**。";
+      "两条线不相加、不加权、不平均、不归一化。";
     return box;
   }
 
