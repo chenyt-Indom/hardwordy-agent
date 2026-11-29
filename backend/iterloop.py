@@ -1227,7 +1227,12 @@ def read_bench_series(limit=120):
                     continue          # void 不进分母，也不画点
                 out.append({"iso": str(r.get("iso") or ""),
                             "pass": r.get("pass"), "total": r.get("total"),
-                            "pct": r.get("pct")})
+                            "pct": r.get("pct"),
+                            # ★ 2026-11-29 修：原来没带 seal，iter_dual 里
+                            #   「当前封印是否已满分冻结」的比对永远失败 →
+                            #   前端那条冻结说明永远不会出现。题库换版后尤其误导。
+                            "seal": str(r.get("seal") or "")[:12],
+                            "kind": r.get("kind") or ""})
     except Exception:                                    # noqa: BLE001
         return []
     return out[-int(limit or 120):]

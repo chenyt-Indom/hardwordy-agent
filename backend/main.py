@@ -4667,7 +4667,6 @@ def _bench_latest():
         return None
 
 
-@app.get("/api/iter/dual")
 def _dual_measure():
     """测量 v3 的界面视图（θ / 档位 / 晋级 / 是否过期）。读不到就返回 None。
 
@@ -4699,6 +4698,7 @@ def _dual_measure():
         return None
 
 
+@app.get("/api/iter/dual")
 def iter_dual(limit: int = 120):
     """施工单 8.5：账本与尺子的**两条独立序列**，各给各的，永不相加。
 

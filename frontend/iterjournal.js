@@ -421,7 +421,7 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     }
     var span = (tmin !== null && tmax !== null) ? (tmax - tmin) : 0;
     function line(a, k, rng, color, ts) {
-      var n = a.length, d = "", on = false;
+      var n = a.length, d = "", on = false, cnt = 0, fx = 0, fy = 0;
       for (var i = 0; i < n; i++) {
         var v = Number(a[i][k]);
         if (!isFinite(v)) { on = false; continue; }
@@ -431,15 +431,26 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
           : (n < 2 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1));
         var r = (v - rng[0]) / (rng[1] - rng[0]);
         var y = y1 - (y1 - y0) * Math.max(0, Math.min(1, r));
+        if (cnt === 0) { fx = x; fy = y; }
+        cnt++;
         d += (on ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1) + " ";
         on = true;
+      }
+      // ★ 2026-11-29 修：只有一个点时，path 里只有 "M x y"，SVG 不会画出任何
+      //   东西 —— 题库换到 v2 后尺子只跑了 1 次，蓝线因此整条看不见（用户报
+      //   「没图」的另一半原因）。单点改画实心圆，点本身也是真实读数。
+      if (cnt === 1) {
+        return '<circle cx="' + fx.toFixed(1) + '" cy="' + fy.toFixed(1) +
+          '" r="2.6" fill="' + color + '"/>';
       }
       return d ? '<path d="' + d + '" fill="none" stroke="' + color +
         '" stroke-width="2"/>' : "";
     }
     var lr = mm(L, "v");
-    var tot = (dual.bench_now && Number(dual.bench_now.total)) || 15;
-    var br = [0, tot > 0 ? tot : 15];
+    // ★ 2026-11-29 修：原来右轴按「题数」画（0~25）。题库换版后，v1 的
+    //   15/15（真满分）会被画到 60% 高度，看上去像能力掉了一大截 —— 实际
+    //   只是尺子换了版本。改用尺子自带的 pct（0~100）作右轴，语义一致。
+    var br = [0, 100];
     // 尺子最后一次跑的位置：画一条淡虚线，让右边那段空白「有解释」，
     // 不会被误读成「尺子现在还是这个分」。
     var mark = "";
@@ -451,6 +462,25 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
           '" x2="' + _mx.toFixed(1) + '" y2="' + y1 +
           '" stroke="#6ea8fe" stroke-width="1" stroke-dasharray="2 3" opacity="0.45"/>';
         break;
+      }
+    }
+    // ★ 2026-11-29：题库换版标记。seal 一变就不是同一把尺子，
+    //   直接连起来看会把「换版」误读成「能力下降」（实测 100% → 88%）。
+    var sealMarks = "";
+    if (span > 0) {
+      for (var _sm = 1; _sm < B.length; _sm++) {
+        // 旧记录（v1 时期）没有 seal 字段，空值按「v1」看待，
+        // 否则空→有值这次换版会被 continue 掉，标记永远不出现。
+        var _sp = String((B[_sm - 1] || {}).seal || "v1");
+        var _sc = String((B[_sm] || {}).seal || "v1");
+        if (_sp === _sc) { continue; }
+        if (BT[_sm] === null) { continue; }
+        var _sx = x0 + (x1 - x0) * (BT[_sm] - tmin) / span;
+        sealMarks += '<line x1="' + _sx.toFixed(1) + '" y1="' + y0 +
+          '" x2="' + _sx.toFixed(1) + '" y2="' + y1 +
+          '" stroke="#c98bd6" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>' +
+          '<text x="' + (_sx + 2).toFixed(1) + '" y="' + (y0 + 8) +
+          '" fill="#c98bd6" font-size="7">换版</text>';
       }
     }
     // ★ 2026-11-29：横轴按真实时间画了却没有刻度 —— 蓝线右侧那 3 天空白
@@ -475,8 +505,8 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       '<text x="2" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">' + lr[0] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y0 + 8) + '" fill="#7b8496" font-size="9">' + br[1] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">0</text>' +
-      mark + ticks +
-      line(L, "v", lr, "#e8b23a", LT) + line(B, "pass", br, "#6ea8fe", BT) + "</svg>" +
+      mark + sealMarks + ticks +
+      line(L, "v", lr, "#e8b23a", LT) + line(B, "pct", br, "#6ea8fe", BT) + "</svg>" +
       '<div class="lg"><span><i style="background:#e8b23a"></i>账本 ' +
       (function () {
         // ★ 2026-11-29：L.length 是**曲线点数**，里面含 duplicate 轮（同一份评分

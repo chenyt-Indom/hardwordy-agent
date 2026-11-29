@@ -170,6 +170,24 @@ def main():
           'def iter_dual' in _read("backend/main.py")
           and '"ledger": led' in _read("backend/main.py")
           and '"bench": ben' in _read("backend/main.py"))
+    # ★ 2026-11-29 补：只查「函数名存在」不够 —— 真实踩过：装饰器
+    #   @app.get("/api/iter/dual") 被挂到了 _dual_measure 头上，iter_dual
+    #   成了普通函数，接口只返回 θ 字段、bench/ledger 全空 → 前端不画线。
+    try:
+        import ast as _ast
+        _mounted = []
+        for _n in _ast.walk(_ast.parse(_read("backend/main.py"))):
+            if isinstance(_n, _ast.FunctionDef):
+                for _d in _n.decorator_list:
+                    try:
+                        if "iter/dual" in _ast.unparse(_d):
+                            _mounted.append(_n.name)
+                    except Exception:                       # noqa: BLE001
+                        pass
+        check("/api/iter/dual 的装饰器必须挂在 iter_dual 上",
+              _mounted == ["iter_dual"], "实际挂在: %s" % _mounted)
+    except Exception as _e:                                 # noqa: BLE001
+        check("/api/iter/dual 装饰器归属可静态校验", False, str(_e))
 
     # ---------- 8) 8.5：界面双轨 ----------
     print("\n[8] 8.5 界面：尺子在前、账本在后、两条线两个独立 Y 轴")
@@ -183,8 +201,13 @@ def main():
     # 改成「累计，退步会扣分」。断言改为校验**行为**（无数据时显示 —），不再钉死旧文案。
     check("取不到数据时不画点（显示 —）",
           "账本（" in js and "：—" in js and 'isFinite(v) ? v.toFixed(2) : "—"' in js)
-    check("双轴各按各自 min/max 画（不归一化到同一刻度）",
-          "var lr = mm(L, \"v\")" in js and "var br = [0, tot > 0 ? tot : 15]" in js)
+    # ★ 2026-11-29：右轴从「0~题数」改为「0~100 通过率」。原因：题库换版后
+    #   v1(15题) 与 v2(25题) 混在一条序列里，按题数画会把 v1 的满分画成 60%。
+    #   要守的**意图**没变：两条线各用各的刻度、绝不归一化到同一根轴。
+    check("两条线各用各自的 Y 刻度（不归一化到同一刻度）",
+          "var lr = mm(L, \"v\")" in js
+          and "var br = [0, 100]" in js
+          and 'line(B, "pct", br' in js)
 
     # ---------- 9) C4：触发器受保护 ----------
     print("\n[9] C4 基准调用不许被自迭代删掉")
