@@ -781,11 +781,27 @@ def install(item_key: str, params: dict = None, job_id: str = "",
             return {"ok": False,
                     "error": "缺少 %s（%s）。这个插件必须填才能用。" % (k, desc)}
 
+    # 知识图谱记忆默认把 memory.jsonl 写在包目录（node_modules 里），
+    # 重装/升级/清 npx 缓存都会连数据一起删。指到本地数据目录就不会丢。
+    if item.get("key") == "memory" and not env.get("MEMORY_FILE_PATH"):
+        env["MEMORY_FILE_PATH"] = os.path.join(_dir(), "memory.jsonl")
+
     _step(job_id, 8, "校验配置…")
     if item["runtime"] == "npm":
         if not (shutil.which("npm") or shutil.which("npm.cmd")):
             return {"ok": False, "error": "本机找不到 npm —— 这个插件需要 Node.js"}
-        cmd = "npx"
+        # 不用 npx：npm 11 在 Windows 上 `npx -y <包>` 会报
+        # 「'xxx' 不是内部或外部命令」（实测 memory 插件，包本身是好的）。
+        # 装进 data/mcp/npm/ 固定目录，用 node 直接跑入口 js。
+        _step(job_id, 12, "安装依赖 %s（首次要下载，可能几十秒）…" % item["pkg"])
+        entry = _mcp.npm_install_local(item["pkg"])
+        if entry:
+            cmd = shutil.which("node") or "node"
+            extra = list(args[2:]) if len(args) > 1 and args[1] == item["pkg"] else []
+            args = [entry] + extra
+            logger.info("npm 插件 %s 装到本地目录，改用 node 启动", item["pkg"])
+        else:
+            cmd = "npx"
     elif item["runtime"] == "builtin":
         # 随应用自带的 MCP 服务器：不用 pip 装、不怕外部包和 mcp 版本打架。
         from .mcp import py_exe as _py_exe

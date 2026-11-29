@@ -582,6 +582,86 @@ def _resolve_exe(cmd: str) -> str:
     return ""
 
 
+# ---------------------------------------------------------------------
+#  npm 包：装到本地目录用 node 直接跑，不靠 npx
+#  （npm 11.19 + node 24 在 Windows 上 `npx -y <包>` 必报
+#   「'xxx' 不是内部或外部命令」，包本身却是好的）
+# ---------------------------------------------------------------------
+def _npm_pkg_from_args(args) -> str:
+    """从 npx 的参数里认出包名：跳过 -y / --yes 这类选项，取第一个非选项。"""
+    for a in (args or []):
+        s = str(a).strip()
+        if not s or s.startswith("-"):
+            continue
+        return s
+    return ""
+
+
+def _npm_base_dir() -> str:
+    d = os.path.join(_dir(), "npm")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def npm_local_entry(pkg: str) -> str:
+    """本地目录里这个包的入口 js；没装过返回空串。"""
+    pkg = str(pkg or "").strip()
+    if not pkg:
+        return ""
+    pkgdir = os.path.join(_npm_base_dir(), _safe_id(pkg), "node_modules", *pkg.split("/"))
+    pj = os.path.join(pkgdir, "package.json")
+    if not os.path.isfile(pj):
+        return ""
+    try:
+        with open(pj, encoding="utf-8") as f:
+            meta = json.load(f)
+    except Exception:                       # noqa: BLE001
+        logger.warning("读 npm 包元数据失败：%s", pkg, exc_info=True)
+        return ""
+    b = meta.get("bin")
+    rel = ""
+    if isinstance(b, str):
+        rel = b
+    elif isinstance(b, dict) and b:
+        rel = b.get(pkg.split("/")[-1]) or list(b.values())[0]
+    if not rel:
+        return ""
+    p = os.path.normpath(os.path.join(pkgdir, str(rel)))
+    return p if os.path.isfile(p) else ""
+
+
+def npm_install_local(pkg: str, timeout: int = 600) -> str:
+    """把 npm 包装进 data/mcp/npm/<pkg>，返回入口 js（失败返回空串）。
+
+    为什么不直接 npx：实测本机 npm 11.19.1 + node 24.22.1 执行
+    `npx -y @modelcontextprotocol/server-memory` 稳定报
+    `'mcp-server-memory' 不是内部或外部命令`（退出码 1），
+    而 `node <包>/dist/index.js` 能正常握手。所以装到固定目录再用 node 跑，
+    顺便避开 npx 缓存被清理、包内数据文件跟着丢的问题。
+    """
+    pkg = str(pkg or "").strip()
+    if not pkg:
+        return ""
+    entry = npm_local_entry(pkg)
+    if entry:
+        return entry
+    npm = shutil.which("npm") or shutil.which("npm.cmd") or ""
+    if not npm:
+        return ""
+    prefix = os.path.join(_npm_base_dir(), _safe_id(pkg))
+    try:
+        os.makedirs(prefix, exist_ok=True)
+        r = subprocess.run([npm, "install", "--prefix", prefix,
+                            "--no-audit", "--no-fund", "--loglevel", "error", pkg],
+                           capture_output=True, timeout=timeout)
+        if r.returncode != 0:
+            logger.warning("npm 安装 %s 失败：%s", pkg,
+                           (r.stderr or b"").decode("gbk", "replace")[:300])
+    except Exception:                       # noqa: BLE001
+        logger.warning("npm 安装 %s 异常", pkg, exc_info=True)
+    return npm_local_entry(pkg)
+
+
 class _StdioClient:
     """一个常驻的 stdio MCP 服务器进程。"""
 
@@ -624,6 +704,20 @@ class _StdioClient:
         # `python -m 包名` 只对带 __main__.py 的包有效。已保存的历史配置
         # 存的正是 -m 形式 —— 这里当场换掉，用户点一次「测试连接」就能连上。
         exe, args = fix_py_module_launch(exe, args)
+        # npx 起的插件：npm 11 在 Windows 上执行 `npx -y <包>` 会报
+        # 「'xxx' 不是内部或外部命令」（实测 memory 插件必现，包本身是好的）。
+        # 这里换成「装到本地目录 + node 直跑入口 js」，没装过就当场装一次。
+        if os.path.basename(exe).lower().startswith("npx"):
+            pkg = _npm_pkg_from_args(args)
+            entry = npm_local_entry(pkg) if pkg else ""
+            if not entry and pkg:
+                entry = npm_install_local(pkg, timeout=240)
+            if entry:
+                node = shutil.which("node") or shutil.which("node.exe") or ""
+                if node:
+                    rest = args[args.index(pkg) + 1:] if pkg in args else []
+                    logger.info("npm 插件 %s 改用 node 直跑：%s", pkg, entry)
+                    return [node, entry] + rest
         # .cmd/.bat 必须交给 cmd 执行，否则 Popen 直接 193。
         # 用列表而不是 shell=True：参数不会被 shell 二次解析，避免注入。
         if os.name == "nt" and exe.lower().endswith((".cmd", ".bat")):
@@ -649,6 +743,11 @@ class _StdioClient:
         env.setdefault("PYTHONIOENCODING", "utf-8")
         for k, v in (self.spec.get("env") or {}).items():
             env[str(k)] = str(v)
+        # 知识图谱记忆默认把 memory.jsonl 写在包目录里，升级/重装会连数据一起丢。
+        # 老配置里没有这个变量，这里当场补上（用户不用重新装一遍）。
+        _blob = " ".join(str(a) for a in (self.spec.get("args") or []))
+        if "server-memory" in _blob and not env.get("MEMORY_FILE_PATH"):
+            env["MEMORY_FILE_PATH"] = os.path.join(_dir(), "memory.jsonl")
         try:
             self.proc = subprocess.Popen(
                 cmd,

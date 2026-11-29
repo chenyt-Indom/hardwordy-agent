@@ -1,21 +1,22 @@
 {
   "ok": true,
-  "at": "2026-11-29 14:18:13",
-  "boot_id": "20261129141813-74960",
-  "elapsed_ms": 9527,
-  "status": "green",
+  "at": "2026-11-29 17:06:31",
+  "boot_id": "20261129170631-75564",
+  "elapsed_ms": 11913,
+  "status": "red",
   "source": "boot",
-  "summary": "4/4 项通过",
+  "summary": "3/4 项通过",
   "checks": [
     {
       "id": "mcp",
       "name": "MCP 插件",
-      "ok": true,
-      "level": "ok",
-      "detail": "网页抓取（1 个工具）、知识图谱记忆（9 个工具）、时间与时区（3 个工具）、SQLite 数据库（5 个工具）",
-      "ms": 8959,
+      "ok": false,
+      "level": "fail",
+      "detail": "成功：网页抓取（1 个工具）、时间与时区（3 个工具）、SQLite 数据库（5 个工具）；失败：知识图谱记忆：握手失败：MCP 进程读流已关闭（进程已退出，退出码 1；stderr: 'mcp-server-memory' �����ڲ����ⲿ���Ҳ���ǿ����еĳ��� | ���������ļ���）",
+      "ms": 3401,
       "servers": 4,
-      "failed": 0
+      "failed": 1,
+      "retried": true
     },
     {
       "id": "vector",
@@ -23,7 +24,7 @@
       "ok": true,
       "level": "ok",
       "detail": "onnx / bge-small-zh-v1.5 / 512 维",
-      "ms": 35
+      "ms": 4
     },
     {
       "id": "kb",
@@ -31,7 +32,7 @@
       "ok": true,
       "level": "ok",
       "detail": "1 篇 / 6 块，试检索返回 0 条",
-      "ms": 14
+      "ms": 38
     },
     {
       "id": "llm",
@@ -39,7 +40,7 @@
       "ok": true,
       "level": "ok",
       "detail": "qwen3-vl:8b · 本地 · 就绪",
-      "ms": 499
+      "ms": 563
     }
   ],
   "recall": {
