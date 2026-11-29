@@ -296,13 +296,17 @@ def gate(force=False, d=None):
         last = _iso_ts(d.get("last_round_iso") or d.get("created"))
         if last is None:
             return {"ok": False, "why": "时间解析失败，保守跳过"}
-        wait = INTERVAL_ROUND_MIN * 60
-        if _ts() - last < wait:
-            return {"ok": False, "why": "距上轮不足 %d 分钟" % INTERVAL_ROUND_MIN}
         if not d.get("last_round_iso"):
-            # 首次：从 created 起算，至少等 FIRST_ROUND_DELAY_MIN
+            # ★ 2026-11-29 修：首轮只等 FIRST_ROUND_DELAY_MIN（30 分钟）。
+            #   原来先判 180 分钟间隔、再判首轮，首轮分支永远走不到；
+            #   而每次重启 created 都会重置 → 首轮被无限往后推 3 小时。
+            #   实测：next_round_at 显示 20:27（created 17:27 + 180min），rounds 恒为 0。
             if _ts() - last < FIRST_ROUND_DELAY_MIN * 60:
                 return {"ok": False, "why": "启动后 %d 分钟内不跑首轮" % FIRST_ROUND_DELAY_MIN}
+        else:
+            wait = INTERVAL_ROUND_MIN * 60
+            if _ts() - last < wait:
+                return {"ok": False, "why": "距上轮不足 %d 分钟" % INTERVAL_ROUND_MIN}
     # 预算闸门
     try:
         try:
@@ -560,10 +564,16 @@ def tick(force=False):
         d = load()
     if d.get("enabled") and not d.get("paused") and bench_due(d):
         out["bench"] = run_bench()
+        # ★ 2026-11-29 修：run_bench 内部已经 save 了 last_bench_ts，
+        #   这里不重读就会在函数末尾用旧 d 把它抹回 0 ——
+        #   实测 last_bench_ts 恒为 0.0，而 lock 文件却每小时刷新一次。
+        d = load()
     if d.get("enabled") and not d.get("paused"):
         g = gate(force=force, d=d)
         if g.get("ok"):
             out["round"] = run_round(force=force, d=d)
+            # 同理：run_round 内部写了 rounds/history/phase，必须重读再 save。
+            d = load()
         else:
             out["why"] = g.get("why")
     save(d)
