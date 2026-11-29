@@ -346,7 +346,7 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     }
     row.textContent = txt;
     row.style.fontWeight = "600";
-    row.title = "施工单第 8 章：账本是施工日志（累计只增），尺子是体检报告（会抖但不说谎）。\n" +
+    row.title = "施工单第 8 章：账本是施工日志（累计，退步会扣分），尺子是体检报告（会抖但不说谎）。\n" +
                 "两个数并排看，永不相加。";
     return row;
   }
@@ -357,7 +357,7 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     var now = dual.ledger_now || null;
     var row = mk("div", "ij-led");
     if (!now) {
-      row.textContent = "账本（累计只增）：—";
+      row.textContent = "账本（累计，退步会扣分）：—";
       row.title = "还没有综合分轮。读不到就显示「—」，不补 0、不估算。";
       return row;
     }
@@ -365,9 +365,9 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     var arr = dual.ledger || [];
     var prev = arr.length >= 2 ? Number(arr[arr.length - 2].v) : null;
     var d = (prev !== null && isFinite(prev) && isFinite(v)) ? (v - prev) : null;
-    row.textContent = "账本（累计只增）：" + (isFinite(v) ? v.toFixed(2) : "—") +
+    row.textContent = "账本（累计，退步会扣分）：" + (isFinite(v) ? v.toFixed(2) : "—") +
       (d === null ? "" : "（本轮 " + (d >= 0 ? "+" : "") + d.toFixed(2) + "）");
-    row.title = "施工单 8.5：账本 = 攒了多少家当，只增不减，" +
+    row.title = "施工单 8.5：账本 = 各轮进退的累加，进步加分、退步扣分，" +
                 "不能用来看「是否越改越强」。";
     return row;
   }
@@ -394,14 +394,38 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       if (hi - lo < 1e-9) { hi = lo + 1; }
       return [lo, hi];
     }
-    function line(a, k, rng, color) {
+    // ★ 2026-11-29：横轴改成**真实时间**，两条线共用同一条时间轴。
+    //   以前按「第几个点 / 总点数」各拉满整幅宽度：尺子停在 11-26，
+    //   蓝线右端却被画到今天的列上，看上去像「尺子现在还是 15/15」。
+    function stamps(a) {
+      var out = [];
+      for (var i = 0; i < a.length; i++) {
+        var t = Date.parse(String((a[i] && a[i].iso) || ""));
+        out.push(isFinite(t) ? t : null);
+      }
+      return out;
+    }
+    var LT = stamps(L), BT = stamps(B);
+    var tmin = null, tmax = null;
+    var allT = LT.concat(BT);
+    for (var _i = 0; _i < allT.length; _i++) {
+      var _t = allT[_i];
+      if (_t === null) { continue; }
+      if (tmin === null || _t < tmin) { tmin = _t; }
+      if (tmax === null || _t > tmax) { tmax = _t; }
+    }
+    var span = (tmin !== null && tmax !== null) ? (tmax - tmin) : 0;
+    function line(a, k, rng, color, ts) {
       var n = a.length, d = "", on = false;
       for (var i = 0; i < n; i++) {
         var v = Number(a[i][k]);
         if (!isFinite(v)) { on = false; continue; }
-        var x = n < 2 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1);
-        var t = (v - rng[0]) / (rng[1] - rng[0]);
-        var y = y1 - (y1 - y0) * Math.max(0, Math.min(1, t));
+        var t = ts ? ts[i] : null;
+        var x = (t !== null && t !== undefined && span > 0)
+          ? x0 + (x1 - x0) * (t - tmin) / span
+          : (n < 2 ? (x0 + x1) / 2 : x0 + (x1 - x0) * i / (n - 1));
+        var r = (v - rng[0]) / (rng[1] - rng[0]);
+        var y = y1 - (y1 - y0) * Math.max(0, Math.min(1, r));
         d += (on ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1) + " ";
         on = true;
       }
@@ -411,6 +435,19 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     var lr = mm(L, "v");
     var tot = (dual.bench_now && Number(dual.bench_now.total)) || 15;
     var br = [0, tot > 0 ? tot : 15];
+    // 尺子最后一次跑的位置：画一条淡虚线，让右边那段空白「有解释」，
+    // 不会被误读成「尺子现在还是这个分」。
+    var mark = "";
+    if (span > 0) {
+      for (var _k = BT.length - 1; _k >= 0; _k--) {
+        if (BT[_k] === null) { continue; }
+        var _mx = x0 + (x1 - x0) * (BT[_k] - tmin) / span;
+        mark = '<line x1="' + _mx.toFixed(1) + '" y1="' + y0 +
+          '" x2="' + _mx.toFixed(1) + '" y2="' + y1 +
+          '" stroke="#6ea8fe" stroke-width="1" stroke-dasharray="2 3" opacity="0.45"/>';
+        break;
+      }
+    }
     var svg = '<svg viewBox="0 0 ' + W + " " + H + '">' +
       '<line x1="' + x0 + '" y1="' + y1 + '" x2="' + x1 + '" y2="' + y1 +
       '" stroke="#2a3140"/><line x1="' + x0 + '" y1="' + y0 + '" x2="' + x0 +
@@ -420,13 +457,16 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       '<text x="2" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">' + lr[0] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y0 + 8) + '" fill="#7b8496" font-size="9">' + br[1] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">0</text>' +
-      line(L, "v", lr, "#e8b23a") + line(B, "pass", br, "#6ea8fe") + "</svg>" +
+      mark +
+      line(L, "v", lr, "#e8b23a", LT) + line(B, "pass", br, "#6ea8fe", BT) + "</svg>" +
       '<div class="lg"><span><i style="background:#e8b23a"></i>账本 ' + L.length +
-      ' 点</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 点</span></div>';
+      ' 轮</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span></div>';
     var box = mk("div", "ij-dual");
     box.innerHTML = svg;
     box.title = "左轴 = 账本（累计），右轴 = 尺子（0~" + br[1] +
-      " 题）。两条线各自缩放，**不相加、不加权、不平均、不归一化**。";
+      " 题）。横轴 = 真实时间，两条线共用同一条轴；" +
+      "尺子没跑的那几天右边会空着，蓝色虚线标的就是它最后一次的位置。" +
+      "两条线各自缩放，**不相加、不加权、不平均、不归一化**。";
     return box;
   }
 
