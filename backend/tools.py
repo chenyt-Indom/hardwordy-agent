@@ -754,7 +754,11 @@ _GITHUB_BROWSE_SCHEMA = {
                         "分支 / 提交历史 / 对比两个分支的改动 / Issue / PR / Release。"
                         "已登录时**私有仓库也能读**。"
                         "用户说「看看我 GitHub 上那个仓库」「那个文件里写了什么」"
-                        "「最近提交了什么」「有哪些 issue」时用它。"),
+                        "「最近提交了什么」「有哪些 issue」时用它。"
+                        "⚠️ 用户只要提到 GitHub 上的东西（我的仓库 / 某个 repo / 代码 / "
+                        "文件 / issue / PR / 提交 / 分支 / 版本），**直接调用本工具**，"
+                        "不要问「要不要我帮你查」，也不要说「我打不开 GitHub」——"
+                        "读操作是安全的，不用等用户确认。"),
         "parameters": {"type": "object",
                        "properties": {
                            "action": {"type": "string",
@@ -807,6 +811,56 @@ _GITHUB_PULL_SCHEMA = {
                        "required": ["action", "repo"]},
     },
 }
+# ---------------------------------------------------------------- GitHub 自动浏览（2026-11-29）
+# 用户要求：「AI 自动识别并自动决定是否使用浏览功能，不用手动操作，
+#   根据用户意图自主规划，**召回率要稳定**」。
+#
+# 只靠系统提示里的软引导不够：小模型常见表现是"知道有这工具但不调"，
+# 或者反过来问一句"要不要我帮你查"就把球踢回给用户 —— 那还是手动。
+# 所以这里加一层**确定性兜底**：本轮用户话里出现 GitHub 意图 → 工具集里
+# 必须有 github_browse（哪怕这一轮是 lean / office 白名单，也补回来）。
+#
+# 误触发的代价：多一个工具定义 ≈ 300 token，模型可能多看两眼；
+# 漏触发的代价：模型凭印象编仓库内容（用户拿去用会出真问题）。
+# 显然宁可多给。
+_GH_STRONG = ("github", "github.com")
+_GH_WORDS = ("仓库", "代码库", "源码", "文件树", "分支", "提交记录", "提交历史",
+             "commit", "issue", "pull request", "合并请求", "release", "tag",
+             "版本号", "star", "fork", "开源项目", "私有仓库", "远程仓库",
+             "我的项目", "拉取代码", "拉一下代码", "克隆", "clone", "repo")
+
+
+def wants_github_browse(text: str) -> bool:
+    """用户这句话是不是在问 GitHub 上的东西（需要去读真实内容）。
+
+    ⚠️ 纯字面匹配：宁可多命中。真正的"要不要调"仍由模型决定 ——
+    这里只保证**工具一定在手里**，不让它因为看不到工具而编答案。
+    """
+    t = str(text or "").lower()
+    if not t:
+        return False
+    if any(w in t for w in _GH_STRONG):
+        return True
+    # 「git 拉一下」「git 提交」也算，但单个 "git" 太宽（"digital"/"legit"），
+    # 所以只在出现 git + 动作词时命中。
+    if "git" in t and any(w in t for w in ("仓库", "提交", "推送", "拉取", "分支", "克隆")):
+        return True
+    # 「代码」单独出现太宽（「这段代码报错怎么修」不该算），
+    # 但「搜一下这段代码」「拉一下最新代码」「把远端代码拉下来」明显是在操作仓库 ——
+    # 所以要求「代码」+ 一个动作词。实测第一版漏了这 3 条。
+    if "代码" in t and any(a in t for a in ("拉", "搜", "看", "读", "下载",
+                                            "更新", "同步", "推送", "上传", "克隆")):
+        return True
+    if "readme" in t:
+        return True
+    return any(w in t for w in _GH_WORDS)
+
+
+def github_browse_schema() -> dict:
+    """返回 github_browse 的 schema（main.py 做兜底补入时用）。"""
+    return _GITHUB_BROWSE_SCHEMA
+
+
 _WS_PROJECT_SCHEMAS = [
     {
         "type": "function",

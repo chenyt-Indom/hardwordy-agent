@@ -8072,6 +8072,18 @@ class _SystemPrompt:
                     "**绝不能说成「驾车 X 公里」**；可以建议他打开「联网」开关再查。\n"
                 )
             )
+            # ★ 2026-11-29 用户要求：「我在平常和 AI 对话时，AI 能够自动识别并自动决定
+            #   是否使用浏览功能，而不用用户手动或主动操作，根据用户意图自主规划」。
+            #   放在稳定前缀里（不随输入变化，不破坏 Ollama 前缀缓存）。
+            + "- ★ **GitHub 浏览自动执行，不要问用户**：用户提到「我的仓库 / 某个 repo / "
+            "代码 / 文件 / 提交 / 分支 / issue / PR / 版本 / 项目里写了什么」时，"
+            "**直接调用 github_browse 读真实内容再回答** —— 不要说「我打不开 GitHub」，"
+            "也不要问「要不要我帮你查」，读操作是安全的，用户已授权自动执行。\n"
+            "  · 看结构用 action=tree，看文件正文用 read，找东西用 search_code，"
+            "看历史用 commits，看改动用 compare，看仓库列表用 repos。\n"
+            "  · 只有 github_push（上传/推送）需要每次确认；browse / pull 直接做。\n"
+            "  · ⚠️ 读不到就如实说读不到（没登录 / 权限不够 / 仓库名不对），"
+            "**绝不许凭印象编造仓库里有什么、提交了什么**。\n"
             + "调用工具后，根据工具返回结果继续作答。能直接完成的就动手，不要只建议。\n"
             "- **一轮里可以同时发起多个工具调用**：如果几件事彼此不依赖"
             "（例如同时要「查知识库」+「联网搜索」+「看时间」），"
@@ -8960,6 +8972,21 @@ async def chat(req: ChatRequest,
                                       #   （见 mcp.schemas_for_round）。不传的话只能退回
                                       #   "按顺序取前 N 个"，相关性会差一截。
                                       mcp_text=str(last_user or ""))
+    # ★ 2026-11-29：GitHub 浏览的**确定性兜底**（用户要求「自动识别、召回率稳定」）。
+    #   只靠模型自觉不够：lean 轮 / office 轮会把 github_browse 从白名单里砍掉，
+    #   模型手里没有这个工具，就只能说"我做不到"或凭印象编。
+    #   这里在工具集定稿前补一道：命中 GitHub 意图 → 工具必须在手。
+    try:
+        if tools.wants_github_browse(str(last_user or "")):
+            _has_gh = {s.get("function", {}).get("name")
+                       for s in (tool_schemas or []) if isinstance(s, dict)}
+            if "github_browse" not in _has_gh:
+                tool_schemas = list(tool_schemas or []) + [tools.github_browse_schema()]
+                logger.info("[chat] 命中 GitHub 意图 → 补入 github_browse（%r）",
+                            str(last_user)[:24])
+    except Exception:
+        logger.debug("silent-except", exc_info=True)
+
     # 本轮**真正提供给模型**的工具名（原生通道）—— 用来校验"泄漏进正文的调用"。
     # ⚠️ 必须在下面 `tool_schemas = []`（代码轮砍工具）**之前**取，否则代码轮永远是空集。
     # ⚠️ 有了它，模型把调用写成文本时我们才敢执行：只有这一轮确实给了这个工具

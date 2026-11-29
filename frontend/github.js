@@ -482,6 +482,20 @@
   }
 
   async function openBrowseFile(path) {
+  // ★ 2026-11-29：进入「浏览」页时保证有内容 —— 没有仓库列表就先拉，
+  //   拉完自动打开第一个仓库；都失败时页面里会有明确的提示和重试按钮。
+  async function ensureBrowse() {
+    if (!st.repos.length) {
+      st.browseBusy = true; render();
+      await loadRepos();
+      st.browseBusy = false;
+    }
+    if (!st.browseRepo && st.repos.length) {
+      await loadBrowse(st.repos[0].full_name, "");
+    } else {
+      render();
+    }
+  }
     st.browseBusy = true; render();
     var r = await get("/api/github/file?full=" + encodeURIComponent(st.browseRepo) +
       "&path=" + encodeURIComponent(path));
@@ -524,7 +538,9 @@
 
     if (!st.browseRepo) {
       return h + '<div class="gh-empty">选一个仓库，就能在这里看目录、读文件、翻分支/提交/Issue/PR。' +
-        '<br>（在对话里说「看看我 GitHub 上那个仓库」我也能自己读）</div>';
+        '<br>（在对话里说「看看我 GitHub 上那个仓库」我也能自己读）' +
+        '<br><button type="button" class="gh-btn" data-act="browse-load" ' +
+        'style="margin-top:10px">↻ 加载我的仓库</button></div>';
     }
     h += '<div class="gh-crumb"><b>' + esc(st.browseRepo) + '</b>' +
       (st.browsePath ? " / " + esc(st.browsePath) : "") +
@@ -715,11 +731,14 @@
     if (act === "refresh") { await refreshStatus(); return; }
     if (act === "tab") {
       st.tab = t.getAttribute("data-tab"); st.job = null; render();
-      if (st.tab === "browse" && !st.browseRepo && st.repos.length) {
-        loadBrowse(st.repos[0].full_name, "");
-      }
+      // ★ 2026-11-29：以前这里要求 st.repos 已经加载好才自动打开仓库，
+      //   用户点「浏览」时仓库列表还在路上 → 页面只有一句「先到仓库页加载列表」，
+      //   看起来就是「浏览页没有显示」。现在改成：没有列表就自己拉，拉完自动打开第一个。
+      if (st.tab === "browse") { await ensureBrowse(); }
       return;
     }
+
+    if (act === "browse-load") { await ensureBrowse(); return; }
 
     if (act === "login-tab") { st.loginTab = t.getAttribute("data-t"); render(); return; }
 
