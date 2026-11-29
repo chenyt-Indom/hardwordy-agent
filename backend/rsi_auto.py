@@ -535,6 +535,17 @@ def run_round(force=False, d=None):
             save(d)
             return {"ok": False, "why": d["pause_reason"], "rec": rec}
 
+        # ★ 2026-11-29：一个文件都没改动 → 这轮根本没有「改动」可验证，
+        #   不该进 awaiting_bench 干等读数（实测 18:00 那轮 files=[] 却卡了 40 分钟）。
+        if not files:
+            rec.update({"phase": "no_change", "files": [], "ok": False,
+                        "why": "计划执行完没有任何文件真的被改动（动作全被跳过或失败）—— 不触发尺子"})
+            d["phase"] = "idle"
+            d["pending"] = None
+            _hist_push(d, rec)
+            save(d)
+            return {"ok": False, "why": rec["why"], "rec": rec}
+
         # ★ 2026-11-29：先把改动落成 commit，再触发尺子。
         #   不提交 → bench 的 I4「工作区有未提交的已跟踪改动」直接判 void，
         #   跑完也拿不到读数，闭环永远停在 awaiting_bench（实测）。
