@@ -272,7 +272,14 @@ def evaluate(limit=0):
     当时更准，趋势判定就失真了。
     """
     rows = read_rows(limit=limit)
+    # ★ 2026-11-29 补漏：bench 会把「本轮跑分时的污染判定」写进 rec["contam"]。
+    #   原来报告里写着 untrusted、评分层却照样拿这些分数算趋势 —— 等于自己骗自己。
+    #   现在 untrusted 行一律不进评分（也不算 n、不进序列），并在 reasons 里说明。
+    _contam_dropped = [r for r in rows if str(r.get("contam") or "") == "untrusted"]
+    if _contam_dropped:
+        rows = [r for r in rows if str(r.get("contam") or "") != "untrusted"]
     out = {"ok": False, "why": "", "bench": BENCH_SCORES, "n": len(rows),
+           "contam_dropped": len(_contam_dropped),
            "last": None, "prev": None, "series": [], "dims": {}, "weak": [],
            "holdout": None, "train": None, "gap": None, "overfit": False,
            "stability": None, "efficiency": None, "composite": None,
@@ -394,6 +401,11 @@ def evaluate(limit=0):
     out["drift"] = bool(drift_rows > 0)
     if out["drift"]:
         out["reasons"].append("题库口径变过 %d 次（题号/权重不同），历史分数不可直接相减" % drift_rows)
+
+    # ── 污染闸（I1）：被判定污染的那几轮读数不参与评分，必须说出来，不能静默丢弃
+    if out.get("contam_dropped"):
+        out["reasons"].append("有 %d 轮读数被污染台账判定不可采信，已排除在评分之外"
+                              % out["contam_dropped"])
 
     # ── 新鲜闸
     ts = _iso_ts(last.get("iso"))

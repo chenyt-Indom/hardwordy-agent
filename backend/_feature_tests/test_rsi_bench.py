@@ -179,7 +179,10 @@ def main():
     check("有双轴曲线（dualChart）", "function dualChart" in js)
     check("尺子排在账本之前（首屏第一眼是尺子）",
           js.find("var _b0 = benchNode()") < js.find("var ln = ledgerNode()"))
-    check("取不到数据时不画点（显示 —）", "账本（累计只增）：—" in js)
+    # 文案 2026-11-29 已更正：「累计只增」与实际不符（实测有 27 次下降），
+    # 改成「累计，退步会扣分」。断言改为校验**行为**（无数据时显示 —），不再钉死旧文案。
+    check("取不到数据时不画点（显示 —）",
+          "账本（" in js and "：—" in js and 'isFinite(v) ? v.toFixed(2) : "—"' in js)
     check("双轴各按各自 min/max 画（不归一化到同一刻度）",
           "var lr = mm(L, \"v\")" in js and "var br = [0, tot > 0 ? tot : 15]" in js)
 

@@ -43,6 +43,9 @@ MAX_ROUNDS_PER_DAY = 6       # 一天最多 6 轮进化
 MAX_NO_GAIN = 3              # 连续 3 轮综合分没涨 → 自动停手
 FIRST_ROUND_DELAY_MIN = 30   # 首次启动后 30 分钟内不跑第一轮（避免重启就开干）
 BENCH_LOCK_SEC = 3600        # 尺子锁：1 小时内认为还在跑
+RETRY_AFTER_MIN = 12         # 等了 12 分钟还没新读数 → 补跑一次尺子
+MAX_BENCH_RETRY = 3          # 最多补跑 3 次（跑分要十几分钟，不是秒回）
+WAIT_MAX_H = 2.0             # 补跑 3 次仍无读数 → 2 小时后本轮作废（原为 6 小时，白等）
 
 # ── 白/黑名单（A 闸）──────────────────────────────────────────────
 FILE_DENY = (
@@ -188,6 +191,66 @@ def _bench_lock():
     return os.path.join(base, "rsi_auto_bench.lock")
 
 
+# ── git：把「自动改了什么」落成可追溯的快照 ─────────────────────────
+#   bench 的 I4 规定：工作区有未提交的**已跟踪**改动 → 本轮 void（不可追溯）。
+#   自动进化改完不提交，每一轮跑分都会被判 void —— 实测就卡在这（_diag_run.log：
+#   「工作区有 8 个已跟踪文件未提交，I4 判定不可追溯：本轮 void」）。
+
+def _git_exe():
+    import shutil
+    p = os.environ.get("HWA_GIT") or shutil.which("git")
+    if p:
+        return p
+    for c in (r"C:\Program Files\Git\cmd\git.exe",
+              r"C:\Program Files (x86)\Git\cmd\git.exe"):
+        if os.path.exists(c):
+            return c
+    return ""
+
+
+def _git(args, timeout=60):
+    exe = _git_exe()
+    if not exe:
+        return 127, "", "找不到 git"
+    try:
+        r = subprocess.run([exe] + list(args), cwd=_ROOT,
+                           capture_output=True, timeout=timeout)
+        return (r.returncode,
+                (r.stdout or b"").decode("utf-8", "replace"),
+                (r.stderr or b"").decode("utf-8", "replace"))
+    except Exception as e:                  # noqa: BLE001
+        return 1, "", "%s: %s" % (type(e).__name__, e)
+
+
+def _head():
+    rc, o, _e = _git(["rev-parse", "--short", "HEAD"])
+    return (o or "").strip() if rc == 0 else ""
+
+
+def repo_commit(files=None, message=""):
+    """提交改动，返回 {ok, commit, staged, why}。
+
+    files=None → 提交全部**已跟踪**改动（跑分前置快照；未跟踪文件不影响 I4，不动它们）。
+    files=[...] → 只提交这些文件（自动进化实际改过的）。
+    """
+    if not _git_exe():
+        return {"ok": False, "why": "找不到 git，无法提交"}
+    files = [str(f) for f in (files or []) if f]
+    rc, o, e = _git(["add", "--"] + files) if files else _git(["add", "-u"])
+    if rc != 0:
+        return {"ok": False, "why": "git add 失败：%s" % (e or o)[:200]}
+    rc, o, _e = _git(["diff", "--cached", "--name-only"])
+    staged = [x for x in (o or "").splitlines() if x.strip()]
+    if not staged:
+        return {"ok": True, "why": "没有需要提交的改动", "commit": _head(), "staged": []}
+    msg = message or "chore(auto-rsi): 自动进化快照"
+    rc, o, e = _git(["-c", "user.name=hardwordy-rsi", "-c", "user.email=rsi@local",
+                     "commit", "-m", msg])
+    if rc != 0:
+        return {"ok": False, "why": "git commit 失败：%s" % (e or o)[:200], "staged": staged}
+    return {"ok": True, "commit": _head(), "staged": staged}
+
+
 def _pid_alive(pid):
     """进程是否还活着。返回 True / False；拿不到 pid 返回 None（调用方按旧规则处理）。"""
     try:
@@ -241,14 +304,16 @@ def run_bench(force=False):
         return {"ok": False, "why": "找不到尺子脚本 %s" % script}
     lock = _bench_lock()
     try:
-        if os.path.exists(lock) and not force:
+        if os.path.exists(lock):
             age = _ts() - os.path.getmtime(lock)
             owner = _lock_owner(lock)
             alive = _pid_alive(owner) if owner else None
             if alive is True:
+                # ★ force 也不能在真有进程跑的时候再起一个：
+                #   两个 bench 同时追加 scores.jsonl 会读到同一个 prev → 哈希链当场断裂。
                 return {"ok": False, "why": "尺子正在跑（pid %s，%.0f 分钟前启动）"
                                             % (owner, age / 60)}
-            if alive is None and age < BENCH_LOCK_SEC:
+            if alive is None and age < BENCH_LOCK_SEC and not force:
                 # 老格式锁（没有 pid）：没法判活，只能按时间保守处理
                 return {"ok": False, "why": "尺子可能还在跑（%.0f 分钟前启动）" % (age / 60)}
             # alive is False → 进程已经没了，是陈旧锁。原来这里会把下一次阻塞
@@ -266,11 +331,24 @@ def run_bench(force=False):
         flags = 0
         if os.name == "nt":
             flags = 0x00000008 | 0x00000200     # DETACHED_PROCESS | NEW_PROCESS_GROUP
-        proc = subprocess.Popen([sys.executable, script],
-                                cwd=os.path.dirname(script),
-                                creationflags=flags,
-                                close_fds=True,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # ★ 2026-11-29 修：原来 stdout/stderr 丢 DEVNULL，跑分失败（void/锁/请求异常）
+        #   一点痕迹都没有 —— 只能靠猜。现在落到 data/bench_run.log，可事后追。
+        logdir = os.environ.get("MM_DATA_DIR") or os.path.join(_ROOT, "data")
+        try:
+            os.makedirs(logdir, exist_ok=True)
+        except Exception:                   # noqa: BLE001
+            pass
+        logpath = os.path.join(logdir, "bench_run.log")
+        logfh = open(logpath, "a", encoding="utf-8", buffering=1)
+        logfh.write("\n===== %s 自动触发跑分 =====\n" % _now())
+        try:
+            proc = subprocess.Popen([sys.executable, script],
+                                    cwd=os.path.dirname(script),
+                                    creationflags=flags,
+                                    close_fds=True,
+                                    stdout=logfh, stderr=subprocess.STDOUT)
+        finally:
+            logfh.close()               # 父进程放掉句柄，子进程继续持有
         try:
             with open(lock, "w", encoding="utf-8") as fh:
                 fh.write("%s %d" % (_now(), proc.pid))
@@ -457,6 +535,16 @@ def run_round(force=False, d=None):
             save(d)
             return {"ok": False, "why": d["pause_reason"], "rec": rec}
 
+        # ★ 2026-11-29：先把改动落成 commit，再触发尺子。
+        #   不提交 → bench 的 I4「工作区有未提交的已跟踪改动」直接判 void，
+        #   跑完也拿不到读数，闭环永远停在 awaiting_bench（实测）。
+        c1 = repo_commit(files, "auto-rsi: %s（%d 个文件）" % (pid, len(files))) if files else {"ok": True}
+        c2 = repo_commit(None, "chore(auto-rsi): 跑分前置快照 %s" % pid)
+        rec["commit"] = c2.get("commit") or c1.get("commit") or ""
+        rec["commit_ok"] = bool(c1.get("ok") and c2.get("ok"))
+        if not rec["commit_ok"]:
+            rec["commit_why"] = ((c1.get("why") or "") + " / " + (c2.get("why") or ""))[:300]
+
         rec.update({"phase": "awaiting_bench", "files": files,
                     "exec_ok": bool((ex or {}).get("done")), "ok": True})
         d["phase"] = "awaiting_bench"
@@ -514,9 +602,9 @@ def judge_pending(d=None):
             return {"ok": False, "why": "读不到评分：%s" % ev.get("why")}
         last_iso = str((ev.get("last") or {}).get("iso") or "")
         if not last_iso or last_iso == str(p.get("before_iso") or ""):
-            # 还没有比改之前更新的读数 —— 继续等，最多等 6 小时
+            # 还没有比改之前更新的读数 —— 继续等；tick 会按 RETRY_AFTER_MIN 补跑尺子
             waited = _ts() - (_iso_ts(p.get("iso")) or _ts())
-            if waited > 6 * 3600:
+            if waited > WAIT_MAX_H * 3600:
                 c1 = p.get("confirm1") or {}
                 if c1:
                     # 已拿到一次支持读数、第二次迟迟没来（尺子没再跑）：
@@ -637,6 +725,32 @@ def tick(force=False):
         out["why"] = "自动进化已关闭"
         return out
     if d.get("phase") == "awaiting_bench":
+        # ★ 2026-11-29：等不到读数**不能干等**。原实现只会一路等到 6 小时作废，
+        #   而尺子可能因为 void / 锁 / 进程被杀根本没写盘 —— 实测就是这样卡住的。
+        #   现在：等 RETRY_AFTER_MIN 还没有新读数就补跑一次，最多 MAX_BENCH_RETRY 次。
+        p = d.get("pending") or {}
+        if p:
+            try:
+                try:
+                    from . import rsi_score as _RS
+                except Exception:               # noqa: BLE001
+                    import rsi_score as _RS       # type: ignore
+                _ev = _RS.evaluate()
+                _last = str(((_ev.get("last") or {}).get("iso")) or "")
+                _waited = _ts() - (_iso_ts(p.get("iso")) or _ts())
+                _no_new = (not _last) or _last == str(p.get("before_iso") or "")
+                if _no_new and _waited > RETRY_AFTER_MIN * 60 \
+                        and int(p.get("bench_tries") or 0) < MAX_BENCH_RETRY:
+                    _r = run_bench(force=True)
+                    p["bench_tries"] = int(p.get("bench_tries") or 0) + 1
+                    p["last_retry"] = _now()
+                    p["last_retry_why"] = str(_r.get("why") or "")[:200]
+                    d["pending"] = p
+                    save(d)
+                    out["bench_retry"] = _r
+                    logger.info("补跑尺子（第 %d 次）：%s", p["bench_tries"], _r.get("why"))
+            except Exception:                   # noqa: BLE001
+                logger.debug("补跑判定失败", exc_info=True)
         out["judge"] = judge_pending(d)
         d = load()
     if d.get("enabled") and not d.get("paused") and bench_due(d):
