@@ -310,6 +310,32 @@ def save_history(items: list) -> None:
     _write_json(_history_path(), {"items": list(items or [])[:HISTORY_MAX]})
 
 
+def _hub_homepage(hk: str, hp: str) -> str:
+    """用插件市场清单里的最新地址纠正已保存的旧地址。
+
+    为什么需要：清单里的 homepage 曾被硬编码成 .../servers/tree/main/src/xxx，
+    但官方把大部分 server 移到了 servers-archived 仓库，旧地址打开就是 404。
+    已保存的配置和删除历史里存的是当年那串旧链接，光改清单救不回来
+    （用户 2026-11-29 截图：点 slack 的链接进 404）。
+    所以对外输出前统一按 key 查一次清单，清单里有就用清单的，没有就原样返回。
+    """
+    hp = str(hp or "")
+    key = str(hk or "").strip()
+    if not key and hp:
+        m = re.search(r"/src/([A-Za-z0-9._-]+)/?$", hp.strip())
+        key = m.group(1) if m else ""
+    if not key:
+        return hp
+    try:
+        from .mcp_hub import CATALOG
+    except Exception:
+        return hp
+    for it in CATALOG:
+        if str(it.get("key") or "") == key:
+            return str(it.get("homepage") or hp)
+    return hp
+
+
 def push_history(server: dict) -> dict:
     """删除前把整条配置（含 homepage / command / args）存进历史，供一键接回。"""
     import time as _time
@@ -320,7 +346,7 @@ def push_history(server: dict) -> dict:
     rec = {
         "id": sid,
         "name": str(s.get("name") or sid),
-        "homepage": str(s.get("homepage") or ""),
+        "homepage": _hub_homepage(s.get("hub_key"), s.get("homepage") or ""),
         "transport": "http" if str(s.get("transport") or "").lower().startswith("http") else "stdio",
         "command": str(s.get("command") or ""),
         "args": list(s.get("args") or []),
@@ -1435,7 +1461,9 @@ def status() -> dict:
             "enabled": s.get("enabled"), "auto": s.get("auto", True),
             "command": s.get("command") or "", "args": s.get("args") or [],
             "url": s.get("url") or "",
-            "homepage": s.get("homepage") or "",
+            # 已保存的配置里可能是旧链接（slack 等已挪到 servers-archived），
+            # 对外输出时按 hub_key 用清单里的最新地址覆盖，否则点了 404。
+            "homepage": _hub_homepage(s.get("hub_key"), s.get("homepage") or ""),
             "hub_key": s.get("hub_key") or "",
             "tool_count": len(tools),
             # 命令指向的程序本机不存在（如 README 里抄来的路径、软件没装）——

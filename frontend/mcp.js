@@ -467,8 +467,14 @@
     if (recLoaded && !force) return;
     recLoading = true; render();
     const sid = (localStorage.getItem("ai_session_id") || "").trim();
+    // 刷新时把当前这一屏的 key 带上去，让后端换一批 ——
+    // 不传的话后端输入完全一样，算出来必然还是同样 5 个（用户反馈「没刷新」）。
+    const skip = force
+      ? (recs || []).map((x) => x && x.key).filter(Boolean).join(",")
+      : "";
     const r = await get("/api/mcp/recommend_personal?limit=5&sid=" +
-      encodeURIComponent(sid) + "&text=" + encodeURIComponent(recQ));
+      encodeURIComponent(sid) + "&text=" + encodeURIComponent(recQ) +
+      (skip ? "&skip=" + encodeURIComponent(skip) : ""));
     recLoading = false;
     if (r && r.ok) {
       recs = r.items || [];

@@ -11218,6 +11218,10 @@ def mcp_history():
     from . import mcp as _m
     try:
         items = _m.load_history()
+        # 历史里存的是删除当时那串地址，可能已经过时（官方把 server 挪进了
+        # servers-archived），统一按清单最新地址纠正一次，否则链接点了 404。
+        for it in items:
+            it["homepage"] = _m._hub_homepage(it.get("hub_key"), it.get("homepage") or "")
         return {"ok": True, "items": items, "total": len(items), "max": _m.HISTORY_MAX}
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
@@ -11408,7 +11412,8 @@ def mcp_recommend(text: str = "", limit: int = 3):
 
 
 @app.get("/api/mcp/recommend_personal")
-def mcp_recommend_personal(sid: str = "", text: str = "", limit: int = 5):
+def mcp_recommend_personal(sid: str = "", text: str = "", limit: int = 5,
+                           skip: str = ""):
     """个性化推荐：结合长短期记忆 + 当前对话上下文，给价值分和推荐理由。
 
     用户 2026-11-29：「推荐时我需要你紧密通过向量检索长短期记忆以及上下文进行推送，
@@ -11416,7 +11421,9 @@ def mcp_recommend_personal(sid: str = "", text: str = "", limit: int = 5):
     """
     from . import mcp_hub as _mh
     try:
-        return _mh.recommend_personal(sid=sid, text=text, limit=limit)
+        skip_list = [x.strip() for x in str(skip or "").split(",") if x.strip()]
+        return _mh.recommend_personal(sid=sid, text=text, limit=limit,
+                                      skip=skip_list)
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "items": []}
 

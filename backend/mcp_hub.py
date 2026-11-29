@@ -141,7 +141,7 @@ CATALOG = [
         # 用户原话（2026-11-29）：「DB文件地址我不想要手动填啊，接入时自动配置不好吗」
         "need": [{"key": "PATH", "label": ".db 文件路径（留空自动创建）",
                   "default": "", "auto": "sqlite_db"}],
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sqlite",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/sqlite",
     },
     {
         "key": "github",
@@ -153,7 +153,7 @@ CATALOG = [
         "args": ["-y", "@modelcontextprotocol/server-github"],
         "need": [],
         "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "GitHub 个人访问令牌"},
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/github",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/github",
     },
     {
         "key": "gitlab",
@@ -166,7 +166,7 @@ CATALOG = [
         "need": [],
         "env": {"GITLAB_PERSONAL_ACCESS_TOKEN": "GitLab 访问令牌",
                 "GITLAB_API_URL": "GitLab 地址（自建才需要）"},
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/gitlab",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/gitlab",
     },
     {
         "key": "brave-search",
@@ -178,7 +178,7 @@ CATALOG = [
         "args": ["-y", "@modelcontextprotocol/server-brave-search"],
         "need": [],
         "env": {"BRAVE_API_KEY": "Brave Search API Key"},
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/brave-search",
     },
     {
         "key": "puppeteer",
@@ -189,7 +189,7 @@ CATALOG = [
         "tags": ["浏览器", "自动化", "截图", "点击", "表单", "渲染"],
         "args": ["-y", "@modelcontextprotocol/server-puppeteer"],
         "need": [],
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/puppeteer",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/puppeteer",
     },
     {
         "key": "postgres",
@@ -200,7 +200,7 @@ CATALOG = [
         "tags": ["数据库", "postgres", "查询", "sql"],
         "args": ["-y", "@modelcontextprotocol/server-postgres", "{DSN}"],
         "need": [{"key": "DSN", "label": "连接串（postgresql://用户:密码@主机/库）", "default": ""}],
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/postgres",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres",
     },
     {
         "key": "slack",
@@ -213,7 +213,7 @@ CATALOG = [
         "need": [],
         "env": {"SLACK_BOT_TOKEN": "Slack Bot Token",
                 "SLACK_TEAM_ID": "Slack Team ID"},
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/slack",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/slack",
     },
     {
         "key": "google-maps",
@@ -225,7 +225,7 @@ CATALOG = [
         "args": ["-y", "@modelcontextprotocol/server-google-maps"],
         "need": [],
         "env": {"GOOGLE_MAPS_API_KEY": "Google Maps API Key"},
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/google-maps",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/google-maps",
     },
     {
         "key": "redis",
@@ -236,7 +236,7 @@ CATALOG = [
         "tags": ["redis", "缓存", "键值", "数据库"],
         "args": ["-y", "@modelcontextprotocol/server-redis", "{URL}"],
         "need": [{"key": "URL", "label": "Redis 地址（redis://localhost:6379）", "default": ""}],
-        "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/redis",
+        "homepage": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/redis",
     },
     {
         "key": "everything",
@@ -1546,7 +1546,8 @@ def user_profile(sid: str = "", text: str = "") -> dict:
     return {"text": "\n".join(parts).strip(), "sources": srcs}
 
 
-def recommend_personal(sid: str = "", text: str = "", limit: int = 5) -> dict:
+def recommend_personal(sid: str = "", text: str = "", limit: int = 5,
+                       skip=None) -> dict:
     """个性化推荐：向量检索记忆/上下文 → 匹配插件 → 给价值分和推荐理由。
 
     与 recommend() 的区别：
@@ -1646,6 +1647,17 @@ def recommend_personal(sid: str = "", text: str = "", limit: int = 5) -> dict:
         return max(1, min(10, int(round(v))))
 
     ranked = sorted(cands, key=lambda c: (-value_of(c), rank_of[c["key"]]))
+
+    # 「↻ 刷新推荐」必须真的换一批（用户 2026-11-29 反馈：点了还是原来那几样）。
+    # 根因是这个函数完全确定性 —— 同样的 installed / rejected / 画像必然算出同样的
+    # 排序，前端再刷多少次都是同一屏。所以让前端把「已经看过的 key」带上来，
+    # 这里把它们整体挪到后面，优先给没见过的。
+    # 但新面孔不够凑一屏时要回填看过的，否则刷新会刷出一片空白。
+    skip_set = {str(k).strip() for k in (skip or []) if str(k).strip()}
+    if skip_set:
+        fresh = [c for c in ranked if c["key"] not in skip_set]
+        if len(fresh) >= min(limit, 2):
+            ranked = fresh + [c for c in ranked if c["key"] in skip_set]
 
     # 多样化：同类先只取 1 个，不够再按分数补位
     out, seen = [], set()
