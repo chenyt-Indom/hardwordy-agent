@@ -171,20 +171,33 @@ def score_row(r):
         if w is None or w <= 0:
             w = 1.0
         c = _cat(cid)
+        ok = bool(v.get("ok"))
+        why = str(v.get("why") or "")[:160]
+        # ★ 2026-12-02 修（审计时抓到）：接口断连/超时**不是能力信号**。
+        #   原来这类题照样进分母（ok=False），于是「一次网络抖动 = 答错一题」，
+        #   直接拉低通过率、再叠加进 3 次均值，把网络问题读成能力退步并触发回滚。
+        #   实测：11-30 09:03 与 12-02 11:53 两轮各有 1 题 ChunkedEncodingError。
+        #   现在这类题不计入任何分母（可见/留出/总体），只记 infra 计数与明细。
+        _is_infra = bool((not ok) and (
+            why.startswith("请求失败") or "ConnectionReset" in why
+            or "timed out" in why or "ChunkedEncoding" in why
+            or "Connection broken" in why))
+        if _is_infra:
+            out["infra"] += 1
+            out.setdefault("infra_ids", []).append(str(cid))
+            out["failed"].append({"id": str(cid), "why": why, "infra": True,
+                                  "holdout": bool(HO.is_holdout(cid))})
+            continue
         b = out["dims"].setdefault(c, {"pass": 0.0, "total": 0.0, "n": 0, "pct": None})
         b["total"] += w
         b["n"] += 1
         tw += w
-        ok = bool(v.get("ok"))
         if ok:
             b["pass"] += w
             pw += w
         else:
-            why = str(v.get("why") or "")[:160]
             out["failed"].append({"id": str(cid), "why": why,
                                   "holdout": bool(HO.is_holdout(cid))})
-            if why.startswith("请求失败") or "ConnectionReset" in why or "timed out" in why:
-                out["infra"] += 1
         if HO.is_holdout(cid):
             ho_t += w
             if ok:
@@ -445,9 +458,28 @@ def evaluate(limit=0):
         verdict = "rollback"
         out["reasons"].append("判定：回滚 —— 分数涨在可见集、泛化没跟上，不算变强")
     elif out["trend"] == "down":
-        verdict = "rollback"
-        out["reasons"].append("判定：回滚 —— 近 %d 次均值比前 %d 次低 %.1f 分" % (
-            TREND_WIN, TREND_WIN, abs(out["delta"] or 0)))
+        # ★ 2026-12-02 修（审计时抓到，代价很大）：最新一次读数已经回到基线，
+        #   就不能判回滚。实测 12-02 22:17 尺子跑出 33/33 满分，但 3 次均值被
+        #   11-30 那次抖动（75.8%，含 1 题接口断连）拖着 → delta=-10.5 → 直接
+        #   rollback，而 rollback 会真的把代码回滚掉。拿一次已恢复的读数去回滚，
+        #   等于把有效改动删了 —— 这比漏判一次退步贵得多。
+        _ovs = [s.get("overall") for s in scored
+                if s.get("overall") is not None and s.get("kind") != "recheck"]
+        _last_ov = _ovs[-1] if _ovs else None
+        _base_ov = (sum(_ovs[-2 * TREND_WIN:-TREND_WIN]) / TREND_WIN
+                    if len(_ovs) >= 2 * TREND_WIN else None)
+        if (_last_ov is not None and _base_ov is not None
+                and float(_last_ov) >= float(_base_ov) - SIG_PP):
+            verdict = "hold"
+            out["reasons"].append(
+                "判定：观察 —— 近 %d 次均值低 %.1f 分，但最新读数 %.1f%% 已回到基线"
+                "（前 %d 次均值 %.1f%%），按抖动处理、不回滚"
+                % (TREND_WIN, abs(out["delta"] or 0), float(_last_ov),
+                   TREND_WIN, float(_base_ov)))
+        else:
+            verdict = "rollback"
+            out["reasons"].append("判定：回滚 —— 近 %d 次均值比前 %d 次低 %.1f 分" % (
+                TREND_WIN, TREND_WIN, abs(out["delta"] or 0)))
     elif out["trend"] == "up" and conf != "low":
         verdict = "keep"
         out["reasons"].append("判定：保留 —— 近 %d 次均值比前 %d 次高 %.1f 分" % (
