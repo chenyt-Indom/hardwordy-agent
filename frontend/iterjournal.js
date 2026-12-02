@@ -382,6 +382,9 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
   function dualChart() {
     if (!dual) { return null; }
     var L = dual.ledger || [], B = dual.bench || [];
+    // ★ 2026-12-02：第三条线 —— 沉淀指数（绿）。它由 expedger 每次结算写一条，
+    //   与账本/尺子并列展示，**不参与任何加权/相加**（红线仍然有效）。
+    var S = dual.sed || [];
     if (!L.length && !B.length) {
       var e = mk("div", "ij-dual");
       e.innerHTML = '<div class="ij-empty">账本与尺子都还没有数据（不画点，不补 0）。</div>';
@@ -410,9 +413,21 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       }
       return out;
     }
-    var LT = stamps(L), BT = stamps(B);
+    var LT = stamps(L), BT = stamps(B), ST = stamps(S);
+    // 沉淀指数要不要连线：至少 3 个采样、且跨度 ≥30 分钟。
+    // 理由（实测）：接入当天 7 个采样全挤在 8 分钟内，连成线就是右边缘一根
+    // 竖线，看着像「画坏了」；宁可先只报数字，等它有跨度了自动上线。
+    var _s0 = null, _s1 = null;
+    for (var _sj = 0; _sj < ST.length; _sj++) {
+      if (ST[_sj] === null) { continue; }
+      if (_s0 === null || ST[_sj] < _s0) { _s0 = ST[_sj]; }
+      if (_s1 === null || ST[_sj] > _s1) { _s1 = ST[_sj]; }
+    }
+    var sedLine = (S.length >= 3 && _s0 !== null && _s1 !== null &&
+                   (_s1 - _s0) >= 1800000);
     var tmin = null, tmax = null;
-    var allT = LT.concat(BT);
+    // 只有真要画时才把它的时间戳并进横轴；否则会把右侧拉出两天空白。
+    var allT = LT.concat(BT, sedLine ? ST : []);
     for (var _i = 0; _i < allT.length; _i++) {
       var _t = allT[_i];
       if (_t === null) { continue; }
@@ -535,7 +550,8 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
       '<text x="' + (x1 + 4) + '" y="' + (y0 + 8) + '" fill="#7b8496" font-size="9">' + br[1] + "</text>" +
       '<text x="' + (x1 + 4) + '" y="' + (y1 + 2) + '" fill="#7b8496" font-size="9">0</text>' +
       mark + sealMarks + ticks +
-      line(L, "v", lr, "#e8b23a", LT) + lineBySeal(B, "pct", br, "#6ea8fe", BT) + "</svg>" +
+      line(L, "v", lr, "#e8b23a", LT) + lineBySeal(B, "pct", br, "#6ea8fe", BT) +
+      (sedLine ? line(S, "score", [0, 100], "#8fce9b", ST) : "") + "</svg>" +
       '<div class="lg"><span><i style="background:#e8b23a"></i>账本 ' +
       (function () {
         // ★ 2026-11-29：L.length 是**曲线点数**，里面含 duplicate 轮（同一份评分
@@ -545,7 +561,16 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
         return (isFinite(r) && r > 0 && r !== L.length)
           ? r + ' 轮（' + L.length + ' 点）' : L.length + ' 轮';
       })() +
-      '</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span></div>' +
+      '</span><span><i style="background:#6ea8fe"></i>尺子 ' + B.length + ' 次</span>' +
+      // ★ 2026-12-02：沉淀指数（绿）。读不到就显示「—」，不补 0、不估算。
+      (function () {
+        var sn = dual && dual.sed_now;
+        if (!sn || sn.score === null || sn.score === undefined) {
+          return '<span><i style="background:#8fce9b"></i>沉淀 —</span>';
+        }
+        return '<span><i style="background:#8fce9b"></i>沉淀 ' +
+          Number(sn.score).toFixed(1) + "</span>";
+      })() + "</div>" +
       // ★ 2026-11-29：蓝线为什么短？不是没画全，是基准满分后冻结了。
       //   不说清这一句，任何人看这张图都会觉得「蓝线断了 = 程序坏了」。
       (function () {
@@ -555,6 +580,24 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
         return '<div class="ij-frozen">尺子基准已于 ' + md +
           ' 满分冻结（施工单 I5：满分后不再记新分），蓝线停在这里是**真的没测**，' +
           '不是画丢了。要让它继续长，得启用下一版题库。</div>';
+      })() +
+      // ★ 2026-12-02：沉淀指数有采样但不够画线时，说清「为什么只有数字」。
+      (function () {
+        if (!S.length || sedLine) { return ""; }
+        var mins = (_s0 !== null && _s1 !== null)
+          ? Math.round((_s1 - _s0) / 60000) : 0;
+        return '<div class="ij-frozen">沉淀指数已有 ' + S.length + " 个采样，" +
+          "跨度仅 " + mins + " 分钟 —— 挤在右边缘一竖列读不出趋势，先只报数字；" +
+          "跨度 ≥30 分钟自动连线。</div>";
+      })() +
+      // ★ 2026-12-02 修：冻结后仍有读数 = 冻结规则没生效，必须说出来，别藏。
+      (function () {
+        var n = Number(dual && dual.bench_after_freeze);
+        if (!n) { return ""; }
+        var lastPct = B.length ? B[B.length - 1].pct : null;
+        return '<div class="ij-frozen">基准曾在满分后冻结，但之后又写了 ' + n +
+          " 条读数（最新 " + (lastPct === null ? "—" : lastPct + "%") +
+          "）—— 冻结规则没生效，以最新读数为准。</div>";
       })() +
       // ★ 2026-11-29：通过率会饱和，所以再显示一行「能力 θ」。
       //   θ 不会因为满分而停住 —— 只要题库有更难的档位，它就能继续涨。

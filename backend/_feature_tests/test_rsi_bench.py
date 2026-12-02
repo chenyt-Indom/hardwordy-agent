@@ -207,7 +207,10 @@ def main():
     check("两条线各用各自的 Y 刻度（不归一化到同一刻度）",
           "var lr = mm(L, \"v\")" in js
           and "var br = [0, 100]" in js
-          and 'line(B, "pct", br' in js)
+          # ★ 2026-11-30：蓝线的绘制从 line() 改成了 lineBySeal()（分段键由 seal 改 total），
+          #   断言里钉死 "line(B, ..." 就误报了 —— 行为没变，只是函数名变了。
+          #   改成校验**意图**：右轴范围 br 确实作为蓝线的量纲传下去。
+          and '"pct", br' in js)
 
     # ---------- 9) C4：触发器受保护 ----------
     print("\n[9] C4 基准调用不许被自迭代删掉")

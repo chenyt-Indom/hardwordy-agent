@@ -230,11 +230,48 @@ def _lessons_path() -> str:
 
 
 def record_lessons(lessons, plan_id: str = "") -> dict:
-    """把反思产出的 fail_lessons 写进改进方法库（按 kind 覆盖，保留最新）。"""
+    """把反思产出的 fail_lessons 写进改进方法库（按 kind 覆盖，保留最新）。
+
+    ★ 2026-12-02：这里同时转投 expedger（结构化账本，唯一写入入口）。
+      旧的 lessons.jsonl 仍照写 —— lessonloop.judge 还依赖它的字段，
+      但「权威账本」变成 expedger.jsonl：带 dedupe_key / evidence / probe /
+      status / progress，能回答「这条经验凭什么存在、修没修、能不能升级成技能」。
+      原来两套写入方（本函数按 kind 覆盖 + lessonloop.record 追加）schema 不同，
+      同一文件里混着两种记录，是「经验库零散」的直接来源。
+    """
     try:
         arr = [x for x in (lessons or []) if isinstance(x, dict)]
         if not arr:
             return {"ok": True, "saved": 0}
+        # ★ 2026-12-02 转投结构化账本：带 dedupe_key / evidence / probe / status。
+        #   转投失败绝不影响旧链路（旧 jsonl 才是 lessonloop 的读取源）。
+        try:
+            try:
+                from . import expedger as _expedger
+            except ImportError:
+                import expedger as _expedger
+            _ex = []
+            for x in arr:
+                _k = str(x.get("kind") or "").strip()[:60]
+                if not _k:
+                    continue
+                _ex.append({
+                    "kind": _k,
+                    "trigger": str(x.get("root_cause") or "")[:200],
+                    "action": (str(x.get("fix") or "")[:400]
+                               or "处理「%s」：先定位再修，改完跑验证" % _k),
+                    "verify": str(x.get("verify") or "")[:300],
+                    "probe": {"type": "recur", "kind": _k},
+                    "evidence": [{"type": "reflect",
+                                  "ref": str(plan_id or "manual")[:60],
+                                  "at": time.time(),
+                                  "detail": str(x.get("root_cause") or "")[:200]}],
+                })
+            if _ex:
+                _expedger.upsert_many(_ex, source="failattr")
+        except Exception as _e:                            # noqa: BLE001
+            import logging as _lg
+            _lg.getLogger(__name__).debug("expedger 转投失败", exc_info=True)
         with _LOCK:
             os.makedirs(_dir(), exist_ok=True)
             old = {}

@@ -176,6 +176,18 @@ def _normalize(it: dict) -> dict:
         trig = [t.strip() for t in trig.replace("，", ",").split(",") if t.strip()]
     elif not isinstance(trig, list):
         trig = []
+    # ★ 2026-12-02：技能沉淀从「临场判断」改成「经验升级」后，技能必须带来源，
+    #   否则没法回答「这条技能凭什么存在、有几条证据」。四个字段都进白名单，
+    #   否则 _normalize 会把它们当未知字段丢掉（实测：不写这里就等于没加）。
+    _src = it.get("source_lessons")
+    if isinstance(_src, str):
+        _src = [_src]
+    elif not isinstance(_src, list):
+        _src = []
+    try:
+        _evn = int(it.get("evidence_count") or 0)
+    except (TypeError, ValueError):
+        _evn = 0
     return {
         "id": str(it.get("id") or ("sk_" + uuid.uuid4().hex[:10])),
         "name": str(it.get("name") or "").strip()[:60],
@@ -185,6 +197,10 @@ def _normalize(it: dict) -> dict:
         "mode": mode,
         "enabled": bool(it.get("enabled", True)),
         "builtin": bool(it.get("builtin", False)),
+        "origin": "auto" if str(it.get("origin") or "") == "auto" else "manual",
+        "source_lessons": [str(x)[:40] for x in _src if str(x).strip()][:20],
+        "evidence_count": max(0, _evn),
+        "version": max(1, int(it.get("version") or 1)),
         "created": str(it.get("created") or time.strftime("%Y-%m-%d %H:%M")),
         "updated": str(it.get("updated") or time.strftime("%Y-%m-%d %H:%M")),
     }
@@ -258,6 +274,9 @@ def create(data: dict) -> dict:
             "mode": data.get("mode"),
             "enabled": data.get("enabled", True),
             "builtin": False,
+            "origin": data.get("origin"),
+            "source_lessons": data.get("source_lessons"),
+            "evidence_count": data.get("evidence_count"),
             "created": now,
             "updated": now,
         })

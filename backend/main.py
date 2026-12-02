@@ -2107,6 +2107,28 @@ def _chat_finished() -> None:
         _chat_busy -= 1
 
 
+def _settle_after_turn() -> None:
+    """任务收尾必做：结算这一轮的动作并留痕（后台线程，绝不阻塞回复）。
+
+    2026-12-02 专家评审指出：技能沉淀靠临场判断，没有「任务收尾必做」的硬流程。
+    这里把它变成硬流程 —— 每轮回复结束都调一次 expedger.settle_turn()：
+      · 有可归因的失败 → 写成结构化经验（带去重键与证据）；
+      · 什么也没有 → 照样留一条 settlement（reason 写清「本批无可沉淀」）。
+    两条路都留痕，覆盖率才有意义；没留痕就是没做，主分里会掉。
+    """
+    def _run() -> None:
+        try:
+            from . import expedger as _ex
+            _ex.settle_turn(source="chat")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("收尾沉淀结算失败", exc_info=True)
+
+    try:
+        threading.Thread(target=_run, name="expedger-settle", daemon=True).start()
+    except Exception:                                       # noqa: BLE001
+        logger.debug("收尾沉淀线程启动失败", exc_info=True)
+
+
 async def _track_chat(agen):
     """包住聊天流：登记"有聊天在跑"，并顺带告知用户**这条为什么可能慢**。
 
@@ -2127,6 +2149,7 @@ async def _track_chat(agen):
             yield chunk
     finally:
         _chat_finished()
+        _settle_after_turn()      # 任务收尾必做：结算 + 留痕（后台，不阻塞）
 
 
 def _schedule_memory_extract(session: str, turns: list, model: str, cfg: dict,
@@ -4738,6 +4761,28 @@ def iter_dual(limit: int = 120):
                         break
                 except (TypeError, ValueError):
                     continue
+        # ★ 2026-12-02 修（验证曲线时发现）：冻结只认「满分之后真的没再写盘」。
+        #   实测当前封印 fc2a7edd5f4a 在 11-30T06:00:37 满分，可之后又写了 3 条
+        #   读数（100 → 97 → 75.8）。旧逻辑照样报「已满分冻结」，前端就会写
+        #   「蓝线停在这里是真的没测」—— 与事实相反，还会把 75.8 的退步藏掉。
+        #   现在：冻结后仍有读数 → 不算冻结，并把条数交出去让前端说清楚。
+        _after_freeze = 0
+        if _frozen_at:
+            _after_freeze = len([x for x in ben
+                                 if str(x.get("iso") or "") > str(_frozen_at)])
+            if _after_freeze:
+                _frozen_at = None
+        # ★ 2026-12-02：第三条序列 —— 沉淀指数（expedger 每次结算写一条）。
+        #   与账本/尺子并列，同样不参与任何加权合成。
+        try:
+            from . import expedger as _EX
+            _srows = _EX._read_jsonl(_EX._score_path())[-int(limit or 120):]
+            _sed = [{"iso": r.get("iso"), "score": r.get("score"),
+                     "verdict": r.get("verdict")}
+                    for r in _srows
+                    if r.get("iso") and r.get("score") is not None]
+        except Exception:                               # noqa: BLE001
+            _sed = []
         return {
             "ok": True,
             "ledger": led,
@@ -4745,6 +4790,9 @@ def iter_dual(limit: int = 120):
             "ledger_now": (led[-1] if led else None),
             "bench_now": _il.read_bench_last(),
             "bench_frozen": _frozen_at,
+            "bench_after_freeze": _after_freeze,
+            "sed": _sed,
+            "sed_now": (_sed[-1] if _sed else None),
             # ★ 2026-11-29：曲线点里含 duplicate 轮（同一份评分重复记账、不累加），
             #   所以「点数」≠「真实轮次」。这里把真实轮次一并给出，前端两个都显示，
             #   否则图例写 117 轮、详情面板写 111 轮，用户会以为有一处算错了。
@@ -5074,6 +5122,42 @@ def rsi_score2_brief():
     from . import rsi_score as _RS
     try:
         return {"ok": True, "brief": _RS.brief()}
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.get("/api/expedger/status")
+def expedger_status():
+    """沉淀账本状态：账本概况 / 最近结算 / 技能候选 / 沉淀指数（含口径上限）。"""
+    from . import expedger as _EX
+    try:
+        return _EX.stats()
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/expedger/settle")
+def expedger_settle(body: dict):
+    """手动结算一次（force=true 忽略「最近 20 分钟」限制，用于补结算）。"""
+    from . import expedger as _EX
+    b = body or {}
+    try:
+        return _EX.settle_turn(session=str(b.get("session") or ""),
+                               force=bool(b.get("force")), source="api")
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/expedger/promote")
+def expedger_promote(body: dict):
+    """扫技能候选；给 cid 就落成技能，不给只返回候选清单。"""
+    from . import expedger as _EX
+    b = body or {}
+    try:
+        cid = str(b.get("cid") or "").strip()
+        if cid:
+            return _EX.apply_candidate(cid, mode=str(b.get("mode") or "manual"))
+        return _EX.promote_candidates(min_occ=int(b.get("min_occ") or 3))
     except Exception as e:                              # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
