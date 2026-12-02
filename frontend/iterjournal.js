@@ -367,8 +367,17 @@ var bench = null;           // 施工单 8.5：尺子（项目外固定基准）
     var arr = dual.ledger || [];
     var prev = arr.length >= 2 ? Number(arr[arr.length - 2].v) : null;
     var d = (prev !== null && isFinite(prev) && isFinite(v)) ? (v - prev) : null;
+    // ★ 2026-12-02 修：原来固定写「本轮」，可最后两点可能隔了两天 ——
+    //   实测 11-30 06:04 那一轮被显示成「本轮 +1.56」，看着像刚发生的事。
+    var _ageH = null;
+    if (now.iso) {
+      var _t0 = Date.parse(String(now.iso));
+      if (isFinite(_t0)) { _ageH = (Date.now() - _t0) / 3600000; }
+    }
+    var _when = (_ageH === null || _ageH < 1) ? "最近一轮"
+      : ("最近一轮 · " + Math.round(_ageH) + " 小时前");
     row.textContent = "账本（累计，退步会扣分）：" + (isFinite(v) ? v.toFixed(2) : "—") +
-      (d === null ? "" : "（本轮 " + (d >= 0 ? "+" : "") + d.toFixed(2) + "）");
+      (d === null ? "" : "（" + _when + " " + (d >= 0 ? "+" : "") + d.toFixed(2) + "）");
     row.title = "施工单 8.5：账本 = 各轮进退的累加，进步加分、退步扣分，" +
                 "不能用来看「是否越改越强」。";
     return row;

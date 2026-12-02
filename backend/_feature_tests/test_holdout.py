@@ -89,10 +89,17 @@ def main():
     check("只可见集失分 → gap<0 且不算过拟合", sp1["gap"] < 0 and sp1["overfit"] is False,
           "gap=%r overfit=%r" % (sp1["gap"], sp1["overfit"]))
 
-    # 可见集 90% / 留出集 60% → gap=30，必须判过拟合
+    # 可见集只错 1 题（fail-03）、留出集错 2 题（bnd-02/ctx-02）→ gap ≥20 判过拟合
+    # ★ 2026-12-02 修：不再硬编码 gap==30。30 是 v2「可见 20 / 留出 5」算出来的
+    #   固定值；题库切 v3（可见 25 / 留出 8）后同一组错题的 gap 自然变成 21.0，
+    #   断言就永远挂。改成按当前划分动态算期望 —— 题库再变也不会误报。
     sp2 = HO.split_detail(_detail(["fail-03", "bnd-02", "ctx-02"]))
-    check("可见 90% / 留出 60% → gap=30", sp2["gap"] == 30.0, "gap=%r" % sp2["gap"])
-    check("gap 到 30 → 判过拟合", sp2["overfit"] is True)
+    _exp2 = round(sp2["train"]["pct"] - sp2["holdout"]["pct"], 1)
+    check("可见集错 1 题 / 留出集错 2 题 → gap 等于按当前划分算出的差值",
+          sp2["gap"] == _exp2, "gap=%r exp=%r" % (sp2["gap"], _exp2))
+    check("该场景 gap ≥20 → 判过拟合",
+          sp2["gap"] >= 20 and sp2["overfit"] is True,
+          "gap=%r overfit=%r" % (sp2["gap"], sp2["overfit"]))
     check("过拟合时提示语出现「背题」", "背题" in HO.brief(sp2), HO.brief(sp2)[:120])
 
     # 留出集全过、可见集差 → 不能反过来说过拟合
