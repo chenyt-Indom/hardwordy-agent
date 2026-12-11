@@ -107,6 +107,29 @@
       "runtime": "npm",
       "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/everything",
       "id": "everything"
+    },
+    {
+      "name": "kurocat",
+      "transport": "http",
+      "timeout": 30,
+      "url": "http://127.0.0.1:27420/mcp",
+      "id": "kurocat",
+      "enabled": true,
+      "auto": true
+    },
+    {
+      "name": "worldmonitor",
+      "transport": "http",
+      "timeout": 60,
+      "enabled": true,
+      "auto": true,
+      "hub_key": "npm:worldmonitor",
+      "pkg": "worldmonitor",
+      "runtime": "npm",
+      "homepage": "https://www.npmjs.com/package/worldmonitor",
+      "id": "npm_worldmonitor",
+      "url": "https://worldmonitor.app/mcp",
+      "headers": {}
     }
   ]
 }

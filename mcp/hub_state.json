@@ -24,7 +24,11 @@
     "sequential-thinking": {
       "version": "2.2.0",
       "at": 1795946001
+    },
+    "npm:worldmonitor": {
+      "version": "0.2.2",
+      "at": 1796996042
     }
   },
-  "checked_at": 1795954861
+  "checked_at": 1796994970
 }

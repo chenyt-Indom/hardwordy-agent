@@ -186,8 +186,62 @@ def _safe_id(s: str) -> str:
 # =====================================================================
 #  服务器注册表
 # =====================================================================
+_KIND_CACHE = {}
+
+
+def _npm_kind_cached(pkg: str) -> dict:
+    """带缓存的 npm 包体检（读包源码，别每次路由构建都重读）。"""
+    entry = npm_local_entry(pkg)
+    try:
+        stamp = os.path.getmtime(entry) if entry else 0
+    except OSError:
+        stamp = 0
+    key = (pkg, entry, stamp)
+    if key in _KIND_CACHE:
+        return _KIND_CACHE[key]
+    try:
+        from .mcp_hub import npm_package_kind
+        k = npm_package_kind(pkg, entry)
+    except Exception:                               # noqa: BLE001
+        logger.warning("npm 包体检失败：%s（按 stdio 继续）", pkg, exc_info=True)
+        k = {}
+    _KIND_CACHE[key] = k
+    return k
+
+
+def _selfheal_cli_pkg(s: dict) -> bool:
+    """把「命令行客户端型」npm 包的旧 stdio 配置改成 http。返回是否改过。
+
+    2026-12-03 用户实测：市场里接入 worldmonitor 一直报「读流已关闭」。
+    那个包是 CLI 客户端（HTTP 调 https://worldmonitor.app/mcp），stdio 起它
+    只会打印帮助就退出。配置已经存进 servers.json，光改安装逻辑救不回来，
+    所以读配置时就地纠正一次，落盘后不再重复。
+    """
+    if str(s.get("transport") or "") != "stdio" or s.get("url"):
+        return False
+    if str(s.get("runtime") or "") != "npm" or not str(s.get("pkg") or ""):
+        return False
+    k = _npm_kind_cached(str(s["pkg"]))
+    if k.get("kind") != "cli" or not k.get("mcp_url"):
+        return False
+    s["transport"] = "http"
+    s["url"] = str(k["mcp_url"])
+    headers = dict(s.get("headers") or {})
+    ek = str(k.get("env_key") or "")
+    hv = str((s.get("env") or {}).get(ek) or "").strip() if ek else ""
+    if hv and k.get("auth_header"):
+        headers[str(k["auth_header"])] = hv
+    s["headers"] = headers
+    for f in ("command", "args", "env"):
+        s.pop(f, None)
+    logger.info("MCP 配置自愈：%s 是 CLI 客户端，改按 HTTP 接入 %s",
+                s.get("pkg"), s["url"])
+    return True
+
+
 def load_servers() -> list:
     d = _read_json(_servers_path(), {"servers": []})
+    _dirty = False
     out = []
     for s in (d.get("servers") or []):
         if not isinstance(s, dict):
@@ -225,7 +279,18 @@ def load_servers() -> list:
                 s["args"] = [expand_placeholders(str(a)) for a in s["args"]]
         except Exception:                       # noqa: BLE001
             logger.warning("展开 MCP 配置里的占位符失败（保留原值）", exc_info=True)
+        try:
+            if _selfheal_cli_pkg(s):
+                _dirty = True
+        except Exception:                           # noqa: BLE001
+            logger.warning("MCP 配置自愈失败（保留原值）：%s", s.get("id"),
+                           exc_info=True)
         out.append(s)
+    if _dirty:
+        try:
+            save_servers(out)
+        except Exception:                           # noqa: BLE001
+            logger.warning("MCP 配置自愈落盘失败（下次再试）", exc_info=True)
     return out
 
 
@@ -763,6 +828,11 @@ class _StdioClient:
         self._resp = {}
         self._next_id = 0
         self._stderr_tail = []
+        # stdout 上收到的「非 JSON-RPC」文本（最多留 8 条）。
+        # 有些包根本不是 MCP 服务器，而是命令行工具：它会把帮助文本打到 stdout
+        # 然后退出，读线程一行 JSON 都解析不出来。不记下来，前端只能看到
+        # 「进程还在但没回话，可能是首次下载依赖太慢」—— 完全指错方向。
+        self._stdout_junk = []
         self._started_at = 0.0
         self.ready = False
         self.error = ""
@@ -839,6 +909,7 @@ class _StdioClient:
         # 用户点多少次重试都是同一句错，永远连不上。
         with self._cv:
             self._resp.clear()
+        self._stdout_junk = []
         try:
             cmd = self._build_cmd()
         except Exception as e:                      # noqa: BLE001
@@ -901,6 +972,11 @@ class _StdioClient:
                     msg = json.loads(line)
                 except Exception:
                     # 有些服务器会往 stdout 打日志。不能因为一行非 JSON 就崩。
+                    # 但要留样：如果一条 JSON-RPC 都没等到、stdout 却打了一堆
+                    # 普通文本（比如 `worldmonitor — command-line client …`），
+                    # 说明这个包压根不是 MCP 服务器，是命令行工具。
+                    if len(self._stdout_junk) < 8:
+                        self._stdout_junk.append(line[:200])
                     continue
                 rid = msg.get("id")
                 if rid is None:
@@ -944,7 +1020,14 @@ class _StdioClient:
         if tail:
             bits.append("stderr: " + " | ".join(tail)[-900:])
         elif self.proc is not None:
-            bits.append("进程还在但没回话，可能是首次下载依赖太慢")
+            junk = [str(x) for x in (self._stdout_junk or []) if str(x).strip()]
+            if junk:
+                bits.append("进程还在，但 stdout 上打的是普通文本、不是 JSON-RPC"
+                            "（例：%s）—— 这个包很可能不是 MCP 服务器，"
+                            "而是命令行工具，stdio 方式永远握不上手"
+                            % junk[0][:160])
+            else:
+                bits.append("进程还在但没回话，可能是首次下载依赖太慢")
         return ("（%s）" % "；".join(bits)) if bits else ""
 
     def _send(self, obj: dict):

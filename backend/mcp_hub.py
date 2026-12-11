@@ -749,6 +749,118 @@ def _fill_args(item: dict, params: dict, auto_used: dict = None) -> list:
     return out
 
 
+# ---------------- npm 包体检：它是 MCP 服务器，还是命令行客户端？ ----------------
+# 2026-12-03 用户实测：市场里点 worldmonitor →「握手失败：MCP 进程读流已关闭」。
+# 查包才知道 worldmonitor 是个 **CLI 客户端**：bin 里没有任何 stdin/readline，
+# 它只是用 HTTP 去调远端的 https://worldmonitor.app/mcp。按 stdio 起它，进程把
+# 帮助文本打到 stdout 就退出，永远握不上手 —— 而市场一律按 stdio 起，还把它
+# 报成「首次下载依赖太慢」，方向完全错了。
+# 真正的 stdio MCP 服务器：要么依赖官方 SDK，要么自己写 StdioServerTransport。
+# ⚠️ 不能只看「源码里有没有 stdin」—— 实测 worldmonitor 里也有
+# `process.stdin.isTTY`（那是判断要不要开 TUI），而 memory/everything 的源码
+# 里一个 stdin 都没有（读写全在 SDK 里）。按关键词判会把两边全判反。
+_SERVER_SRC_MARKERS = ("stdioservertransport", "readline.createinterface",
+                       "process.stdin.on(", "content-length:")
+
+
+def _read_text(path: str, limit: int = 200000) -> str:
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > limit * 4:
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(limit)
+    except Exception:                               # noqa: BLE001
+        return ""
+
+
+def npm_package_kind(pkg: str, entry: str = "") -> dict:
+    """判断装好的 npm 包能不能按 stdio MCP 服务器起。
+
+    返回 {"kind": "server"|"cli"|"unknown", "mcp_url", "auth_header", "env_key", "why"}
+      · server —— 源码里真有 stdio 读写（stdin / readline / StdioServerTransport）
+      · cli    —— 一行都没有；若源码里能找到远端 MCP 端点，就该改 http 接入
+      · unknown —— 没装好或找不到入口，按原逻辑走 stdio
+    """
+    from . import mcp as _mcp
+    entry = entry or _mcp.npm_local_entry(pkg)
+    if not entry:
+        return {"kind": "unknown", "mcp_url": "", "auth_header": "", "env_key": "",
+                "why": "找不到入口文件（可能没装好）"}
+    pkgdir = os.path.dirname(os.path.abspath(entry))
+    for _ in range(4):
+        if os.path.isfile(os.path.join(pkgdir, "package.json")):
+            break
+        up = os.path.dirname(pkgdir)
+        if up == pkgdir:
+            break
+        pkgdir = up
+    files = [entry]
+    for sub in ("src", "dist", "lib", "build"):
+        d = os.path.join(pkgdir, sub)
+        if not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            if len(files) >= 12:
+                break
+            if name.lower().endswith((".js", ".mjs", ".cjs")):
+                files.append(os.path.join(d, name))
+    blob = "\n".join(_read_text(f) for f in files)
+    low = blob.lower()
+    meta = {}
+    try:
+        with open(os.path.join(pkgdir, "package.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except Exception:                               # noqa: BLE001
+        meta = {}
+    deps = {}
+    for k in ("dependencies", "peerDependencies", "optionalDependencies"):
+        if isinstance(meta.get(k), dict):
+            deps.update(meta[k])
+    name_low = str(meta.get("name") or pkg).lower()
+    looks_server = (
+        any("modelcontextprotocol/sdk" in str(k).lower() for k in deps)
+        or name_low.startswith("@modelcontextprotocol/server")
+        or "mcp-server" in name_low
+        or any(mk in low for mk in _SERVER_SRC_MARKERS)
+    )
+    if looks_server:
+        return {"kind": "server", "mcp_url": "", "auth_header": "", "env_key": "",
+                "why": "依赖 MCP SDK 或自带 stdio 服务端实现"}
+    # 远端 MCP 端点：package.json 显式字段优先，其次从源码里找 `https://…/mcp`
+    mcp_url = ""
+    for k in ("mcpUrl", "mcp_url", "mcpEndpoint"):
+        v = meta.get(k)
+        if isinstance(v, str) and v.startswith("http"):
+            mcp_url = v
+            break
+    if not mcp_url:
+        for m in re.finditer(r"https?://[^\s\"'`)\\]+/mcp\b", blob):
+            mcp_url = m.group(0)
+            break
+    # 鉴权头 / key 的环境变量名（有就带进配置，用户填一次即可）
+    auth_header = ""
+    m = re.search(r"API_KEY_HEADER\s*=\s*[\"']([^\"']+)[\"']", blob) or \
+        re.search(r"[\"'](X-[A-Za-z0-9-]*Key)[\"']", blob)
+    if m:
+        auth_header = m.group(1)
+    env_key = ""
+    m = re.search(r"(?:process\.)?env\.([A-Z0-9_]*(?:API_?KEY|TOKEN)[A-Z0-9_]*)", blob)
+    if m:
+        env_key = m.group(1)
+    if mcp_url:
+        return {"kind": "cli", "mcp_url": mcp_url, "auth_header": auth_header,
+                "env_key": env_key,
+                "why": "没有 MCP SDK 依赖，而是拿 HTTP 调远端 %s —— 是客户端不是服务器"
+                       % mcp_url}
+    return {"kind": "unknown", "mcp_url": "", "auth_header": auth_header,
+            "env_key": env_key,
+            "why": "没有 MCP SDK 依赖，也没找到远端 MCP 端点（不确定，按 stdio 试）"}
+
+
 def _resolve_item(item_key: str):
     """把 item_key 解析成可安装的条目。
 
@@ -801,6 +913,8 @@ def install(item_key: str, params: dict = None, job_id: str = "",
         return {"ok": False, "error": "清单里没有这个插件：%s" % item_key}
     params = params or {}
     auto_used = {}
+    http_spec = None          # 命中「CLI 客户端型」npm 包时，改走 http 接入
+    http_auth = ""            # 该远端端点要求的鉴权头名（从包源码里读出来的）
     try:
         args = _fill_args(item, params, auto_used)
     except ValueError as e:
@@ -837,6 +951,36 @@ def install(item_key: str, params: dict = None, job_id: str = "",
             extra = list(args[2:]) if len(args) > 1 and args[1] == item["pkg"] else []
             args = [entry] + extra
             logger.info("npm 插件 %s 装到本地目录，改用 node 启动", item["pkg"])
+            # 体检：不是每个 npm 包都是 stdio MCP 服务器。像 worldmonitor 这种
+            # 「命令行客户端」（用 HTTP 调远端 /mcp），stdio 起它只会打印帮助就退出。
+            # 与其让用户看到「读流已关闭」去怀疑网络，不如当场改走 http。
+            kind = npm_package_kind(item["pkg"], entry)
+            if kind.get("kind") == "cli":
+                url = str(kind.get("mcp_url") or "")
+                if not url:
+                    return {"ok": False,
+                            "error": "这个包不是 MCP 服务器，是命令行工具（%s）："
+                                     "它没有 stdio 读写，装进来也握不上手。"
+                                     "看它的 README 里有没有远端 MCP 地址，"
+                                     "有就用「手动添加 → http」把地址填进去。"
+                                     % kind.get("why")}
+                hdrs = {}
+                http_auth = str(kind.get("auth_header") or "")
+                ek = str(kind.get("env_key") or "")
+                hv = str(params.get(ek) or "").strip() if ek else ""
+                if hv and http_auth:
+                    hdrs[http_auth] = hv
+                http_spec = {
+                    "name": item["name"], "transport": "http",
+                    "url": url, "headers": hdrs, "timeout": 60,
+                    "enabled": True, "auto": True,
+                    "hub_key": item["key"], "pkg": item["pkg"],
+                    "runtime": item["runtime"],
+                    "homepage": item.get("homepage") or "",
+                }
+                logger.info("npm 包 %s 是 CLI 客户端，改按 HTTP 接入 %s",
+                            item["pkg"], url)
+                _step(job_id, 20, "这个包是 CLI 客户端，改按 HTTP 接入远端 MCP…")
         else:
             cmd = "npx"
     elif item["runtime"] == "builtin":
@@ -885,24 +1029,35 @@ def install(item_key: str, params: dict = None, job_id: str = "",
         return {"ok": False, "error": "这种类型暂不支持一键安装"}
 
     _step(job_id, 18, "写入插件配置…")
-    spec = {
-        "name": item["name"], "transport": "stdio",
-        "command": cmd, "args": args, "env": env, "timeout": 60,
-        "enabled": True, "auto": True,
-        "hub_key": item["key"], "pkg": item["pkg"],
-        "runtime": item["runtime"], "homepage": item.get("homepage") or "",
-    }
+    if http_spec:
+        spec = http_spec
+    else:
+        spec = {
+            "name": item["name"], "transport": "stdio",
+            "command": cmd, "args": args, "env": env, "timeout": 60,
+            "enabled": True, "auto": True,
+            "hub_key": item["key"], "pkg": item["pkg"],
+            "runtime": item["runtime"], "homepage": item.get("homepage") or "",
+        }
     try:
         srv = _mcp.upsert_server(spec)
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": "写配置失败：%s" % e}
 
-    _step(job_id, 35, "启动插件进程（首次要下载依赖，可能要几十秒）…")
+    _step(job_id, 35, "连接远端 MCP 端点…" if http_spec
+          else "启动插件进程（首次要下载依赖，可能要几十秒）…")
     try:
         tools = _mcp.list_tools(srv["id"], refresh=True, timeout=120)
     except Exception as e:                          # noqa: BLE001
+        msg = str(e)
+        if http_spec and ("401" in msg or "403" in msg):
+            hk = http_auth or "X-Api-Key"
+            return {"ok": False, "id": srv["id"],
+                    "error": "配置已保存（%s），但这个远端接口要鉴权：%s。"
+                             "去官网申请 key，在插件设置里把请求头 %s 填上，"
+                             "再点一次「测试连接」。" % (http_spec["url"], msg, hk)}
         return {"ok": False, "id": srv["id"],
-                "error": "配置已保存，但连不上：%s" % e}
+                "error": "配置已保存，但连不上：%s" % msg}
 
     _step(job_id, 80, "发现 %d 个工具，建立索引…" % len(tools))
     try:
