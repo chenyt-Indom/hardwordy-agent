@@ -145,3 +145,12 @@ mcp/tools_*.json
 mcp/sqlite/
 # MCP 插件的本地 npm 安装（863 个 node_modules 文件，2026-11-29 清理出库）
 mcp/npm/
+
+# ---- MCP 运行期配置（2026-12-18）----
+# 插件列表 / 删除历史 / 清单状态 / 知识图谱记忆：都是用户运行期数据，不该进版本库。
+# 被跟踪的后果（实测）：点「版本回滚」会把它们还原成旧版 —— 已经删掉的插件
+# （kurocat，指向本机不存在的 27420）被原样带回来，历史里的删除记录也被抹掉。
+mcp/servers.json
+mcp/history.json
+mcp/hub_state.json
+mcp/memory.jsonl
