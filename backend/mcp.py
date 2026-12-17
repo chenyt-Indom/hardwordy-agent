@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 
@@ -1083,6 +1084,42 @@ class _StdioClient:
 # =====================================================================
 #  http 客户端（streamable-http / sse）
 # =====================================================================
+def _http_conn_hint(url: str, e: Exception) -> str:
+    """把 http 连接层的异常翻成一句能照做的话（尤其 WinError 10061「积极拒绝」）。
+
+    原始报错长这样：<urlopen error [WinError 10061] 由于目标计算机积极拒绝，无法连接。>
+    它跟「网络不通」「Key 不对」是两码事：TCP 握手被对端直接回 RST，
+    意思是**那个端口上没有程序在监听**。分两种：
+      · 本机地址（127.0.0.1 / localhost）→ 某个本地应用提供的 MCP 服务没启动；
+      · 外部地址 → 端口没开放 / 被防火墙拒了（或地址写错）。
+    """
+    try:
+        u = urllib.parse.urlparse(str(url or ""))
+        host = (u.hostname or "").lower()
+        port = u.port or (443 if u.scheme == "https" else 80)
+    except Exception:                                # noqa: BLE001
+        host, port = "", 0
+    where = "%s:%d" % (host, port) if host else (str(url or "") or "该地址")
+    win = getattr(e, "winerror", None)
+    if win is None:
+        win = getattr(getattr(e, "reason", None), "winerror", None)
+    txt = str(e)
+    local = host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+    if win == 10061 or "10061" in txt or isinstance(e, ConnectionRefusedError):
+        if local:
+            return ("连接被拒绝（WinError 10061）：本机 %s 上没有程序在监听。"
+                    "这个地址是本地应用提供的 MCP 服务 —— 要先把那个程序打开；"
+                    "如果那个程序已经不用了，这条配置就是残留，删掉它就行。" % where)
+        return ("对方拒绝连接（WinError 10061）：%s 端口没开放或被防火墙拒了 —— "
+                "先核对地址和端口有没有写错。" % where)
+    if win == 10060 or "timed out" in txt.lower():
+        return ("连接超时（WinError 10060）：%s 没有响应 —— "
+                "多半是本机出不了网（要代理）或对方服务器没开。" % where)
+    if win == 11001 or "getaddrinfo" in txt.lower():
+        return "域名解析失败：找不到 %s —— 检查网址拼写或网络。" % (host or url)
+    return "连接失败：%s" % txt
+
+
 class _HttpClient:
     def __init__(self, spec: dict):
         self.spec = spec
@@ -1174,7 +1211,7 @@ class _HttpClient:
             self.ready = True
             return True
         except Exception as e:                      # noqa: BLE001
-            self.error = "连接失败：%s" % e
+            self.error = _http_conn_hint(str(self.spec.get("url") or ""), e)
             return False
 
     def stop(self):
