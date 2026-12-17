@@ -463,10 +463,13 @@ def _index_of(points) -> Dict[str, Dict[str, Any]]:
     return d
 
 
-def run_static(audit: Dict[str, Any] = None) -> Dict[str, Any]:
+def run_static(audit: Dict[str, Any] = None,
+               overrides: Dict[str, str] = None) -> Dict[str, Any]:
     """跑一次静态自检，返回**计分口径**的扣分点（约 7~12 秒）。
 
     audit 可以传入一份已经算好的 code_audit.audit() 结果（省一次扫描）。
+    overrides：{相对路径: 拟写源码} —— 用**还没落盘**的内容参与扫描
+               （写盘前的静态闸门靠它，见 static_write_gate）。
     自检跑不起来时 ok=False —— 调用方必须放行，不能因为量不出来就判死。
     """
     t0 = time.time()
@@ -474,7 +477,7 @@ def run_static(audit: Dict[str, Any] = None) -> Dict[str, Any]:
     if a is None:
         try:
             from . import code_audit as _ca
-            a = _ca.audit() or {}
+            a = _ca.audit(overrides=overrides) or {}
         except Exception as e:                          # noqa: BLE001
             logger.debug("静态自检没跑起来", exc_info=True)
             return {"ok": False, "why": "%s: %s" % (type(e).__name__, e),
@@ -633,6 +636,209 @@ def static_regress_gate(audit: Dict[str, Any] = None) -> Dict[str, Any]:
                        int(r.get("baseline_n") or 0),
                        int(r.get("baseline_n") or 0) + int(r.get("n_added") or 0),
                        "；".join(bits)))}
+
+
+# ------------------------------------------------- 写盘前的静态闸门（2026-12-02）
+# 教训「跑分退步（低于上一版）」：
+#   原来只有「重启前的全量评分」和「本轮基线（内存里，一轮一次）」两道；
+#   写入那一刻**没有任何静态约束** —— 一行 `except: pass`（info 级 −0.5 分）
+#   顺手写进去，等下一版评分才发现分数掉了，那时改动已经落盘、还记成了一轮完成。
+#   这里把闸门提前到**写盘之前**：
+#     · 把「这份拟写内容」交给静态自检（code_audit 支持 override，不用真的落盘）；
+#     · 和 data/self_iterate/baseline.json（上一版认可的扣分点）逐条比；
+#     · 新增 / 加重了扣分点 → **拒绝写盘**，把 file:line + 种类 + 说明原样返回。
+#   三条刻意的口径（都别改回硬拦）：
+#     ① 自检跑不起来 / 没有基线 → 放行（量不出来不等于有罪，否则整站写不动）；
+#     ② 只比**这次要写的那个文件**，并且按「文件|种类 + 条数」比，不按行号比 ——
+#        纯按行号比，改动一插入行，下面所有老问题都会漂成「新增」→ 满盘误拦；
+#     ③ 基线文件是「已认可的存量」，被拒的写入**不动**它（否则拦完就等于放过）。
+_BASELINE_FILE = "baseline.json"      # data/self_iterate/baseline.json
+_WRITE_GATE_CACHE: Dict[str, Any] = {}   # (rel, 内容指纹) → (ts, 结论)，省重复 12 秒扫描
+_WRITE_GATE_TTL_S = 90.0
+
+
+def baseline_path() -> str:
+    """静态扣分点基线：data/self_iterate/baseline.json（走 config，跟着 MM_DATA_DIR）。"""
+    try:
+        from . import config as _cfg
+        return os.path.join(str(_cfg.data("data")), "self_iterate", _BASELINE_FILE)
+    except Exception:                                   # noqa: BLE001
+        logger.debug("取 config.data 失败，退回项目根算基线路径", exc_info=True)
+        return os.path.join(_ROOT, "data", "self_iterate", _BASELINE_FILE)
+
+
+def load_baseline() -> Dict[str, Any]:
+    """读基线。读不到返回 {}（= 没有基线，调用方要放行并补记一份）。"""
+    try:
+        with open(baseline_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict) and (isinstance(d.get("keys"), list)
+                                    or isinstance(d.get("points"), list)):
+            return d
+    except Exception:                                   # noqa: BLE001
+        logger.debug("读静态基线失败（当作没有基线）", exc_info=True)
+    return {}
+
+
+def save_baseline(points=None, note: str = "") -> Dict[str, Any]:
+    """把一批计分扣分点记成基线（原子写，失败不抛）。"""
+    pts = [p for p in (points or []) if isinstance(p, dict)]
+    d = {"at": _now(), "ts": time.time(), "n": len(pts),
+         "note": str(note or "")[:120],
+         "keys": sorted(str(p.get("key") or _point_key(p)) for p in pts),
+         "points": pts}
+    try:
+        p = baseline_path()
+        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+    except Exception:                                   # noqa: BLE001
+        logger.debug("写静态基线失败（闸门继续用内存里的口径）", exc_info=True)
+    return d
+
+
+def _gate_skip_reason(rel: str) -> str:
+    """这个文件要不要过静态闸门；返回空串 = 要过，返回原因 = 跳过。
+
+    只管 `backend/*.py`：静态分里 AST 类扣分点都在这；前端只做语法 + 路由检查，
+    没法用「拟写内容」模拟（node --check 读的是磁盘文件），硬拦只会误伤。
+    """
+    r = _norm_rel(rel)
+    if not r.endswith(".py") or not r.startswith("backend/"):
+        return "只有 backend/*.py 参与静态分扣点，%s 不判" % (r or "空路径")
+    base = os.path.basename(r)
+    if base in ("selfdev.py", "restore.py"):
+        return "%s 是回撤机制自身，静态扫描本来就跳过" % base
+    if base.startswith(("_tmp_", "_probe_", "_pending_")) or "_quarantine" in r:
+        return "%s 是临时探针/隔离区文件，静态扫描本来就跳过" % base
+    return ""
+
+
+def _added_in_file(rel: str, now_points, base: Dict[str, Any]) -> list:
+    """这份内容在 rel 这一个文件里**新增 / 加重**了哪些扣分点。
+
+    按「文件|种类 + 条数（occ）」比，不按行号比 —— 行号会随插入/删除漂移。
+    """
+    r = _norm_rel(rel)
+    now = [p for p in (now_points or []) if _norm_rel(p.get("file")) == r]
+    bpts = base.get("points")
+    if isinstance(bpts, list) and bpts:
+        bidx = _index_of([p for p in bpts
+                          if isinstance(p, dict) and _norm_rel(p.get("file")) == r])
+        out = []
+        for k, p in _index_of(now).items():
+            b = bidx.get(k)
+            if b is None:
+                out.append(p)
+                continue
+            if int(p.get("occ") or 0) > int(b.get("occ") or 0):
+                out.append(dict(p, base_occ=int(b.get("occ") or 0)))
+            elif _LEVEL_W.get(p.get("level") or "", 0) > _LEVEL_W.get(
+                    b.get("level") or "", 0):
+                out.append(dict(p, base_level=b.get("level")))
+        return out
+    keys = base.get("keys")
+    if isinstance(keys, list):
+        bset = {str(k) for k in keys}
+        return [p for p in now if str(p.get("key") or "") not in bset]
+    return list(now)
+
+
+def static_write_gate(rel: str, content: str = None,
+                      audit: Dict[str, Any] = None) -> Dict[str, Any]:
+    """写盘前的静态闸门：这份内容会不会新增扣分点？
+
+    返回 {"ok", "checked", "added": [...], "n_added", "msg", "why"}
+      · ok=False → **拒绝写盘**，added 里是具体 file:line + 种类 + 说明
+      · ok=True  → 放行（可能没量：自检没跑起来 / 没有基线 / 不在静态面上）
+    """
+    t0 = time.time()
+    r = _norm_rel(rel)
+    why = _gate_skip_reason(r)
+    if why:
+        return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                "skipped": why, "why": why, "msg": "静态闸门跳过：%s" % why}
+    # 内容没变（同一次写入的重复调用）→ 不可能新增，也不值得再扫 12 秒
+    if isinstance(content, str):
+        try:
+            # ⚠️ 别名不能叫 `_sd`：本模块里 `_sd` 已经是 scoredrop（_record_drop 用的），
+            #    跨模块检查会把它当 scoredrop 的属性去查（实测报 missing-attr high）。
+            from . import selfdev as _sdv
+            cur = ""
+            fp = os.path.join(str(_sdv.project_root()), r)
+            if os.path.isfile(fp):
+                with open(fp, encoding="utf-8", errors="replace") as fh:
+                    cur = fh.read()
+            if cur == content:
+                return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                        "why": "内容与磁盘一致", "msg": "内容与磁盘一致，静态闸门无新增"}
+        except Exception:                               # noqa: BLE001
+            logger.debug("闸门读当前内容失败（继续照常判定）", exc_info=True)
+    base = load_baseline()
+    if not base:
+        # 没有基线 → 拿不到「改之前」的面貌，就没有「新增」可言。
+        # 先把当前磁盘面貌立成基线（下一份改动就有得比了），这次放行。
+        cur_r = run_static(audit)
+        if not cur_r.get("ok"):
+            return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                    "why": str(cur_r.get("why") or ""),
+                    "msg": "静态自检跑不起来，无法判定新增扣分点，放行"}
+        save_baseline(cur_r.get("points") or [], note="写盘前闸门补记的基线")
+        return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                "why": "基线缺失",
+                "msg": "还没有静态基线，已按当前面貌立了一份（本次不判新增）"}
+    r2 = run_static(audit, overrides=({r: content} if isinstance(content, str) else None))
+    if not r2.get("ok"):
+        return {"ok": True, "checked": False, "added": [], "n_added": 0,
+                "why": str(r2.get("why") or ""),
+                "msg": "静态自检跑不起来，无法判定新增扣分点，放行"}
+    added = _added_in_file(r, r2.get("points") or [], base)
+    cost = round(time.time() - t0, 1)
+    if not added:
+        return {"ok": True, "checked": True, "added": [], "n_added": 0,
+                "cost_s": cost, "baseline_at": base.get("at") or "",
+                "msg": "静态闸门：这份内容没有新增扣分点（基线 %s，%d 条）"
+                       % (base.get("at") or "无", int(base.get("n") or 0))}
+    bits = []
+    for p in added[:8]:
+        bits.append("%s:%s [%s] %s" % (p.get("file") or r, p.get("line") or "?",
+                                       p.get("kind") or "?", 
+                                       str(p.get("msg") or "")[:80]))
+    more = ("…另有 %d 条" % (len(added) - 8)) if len(added) > 8 else ""
+    msg = ("写盘被拒绝：这份内容会新增 %d 个静态扣分点（会拉低下一版分数 = 跑分退步）。\n"
+           "具体位置：%s%s\n"
+           "先把这些改掉再写（常见来源：except: pass / 裸 except / 同名函数重复定义）。"
+           % (len(added), "；".join(bits), more))
+    return {"ok": False, "checked": True, "added": added[:12], "n_added": len(added),
+            "cost_s": cost, "baseline_at": base.get("at") or "",
+            "reason": "score_regress", "msg": msg}
+
+
+def cached_write_gate(rel: str, content: str = None,
+                      audit: Dict[str, Any] = None) -> Dict[str, Any]:
+    """static_write_gate 的带缓存版本（同一份内容 90 秒内不重复扫全库）。"""
+    key = ""
+    try:
+        import hashlib
+        key = "%s|%s" % (_norm_rel(rel),
+                         hashlib.sha1((content or "").encode("utf-8", "replace"))
+                         .hexdigest()[:16])
+    except Exception:                                   # noqa: BLE001
+        logger.debug("算内容指纹失败（不缓存）", exc_info=True)
+    now = time.time()
+    hit = _WRITE_GATE_CACHE.get(key) if key else None
+    if hit and (now - float(hit[0])) <= _WRITE_GATE_TTL_S:
+        return dict(hit[1], cached=True)
+    r = static_write_gate(rel, content, audit)
+    if key:
+        _WRITE_GATE_CACHE[key] = (now, dict(r))
+        if len(_WRITE_GATE_CACHE) > 64:                 # 别无限涨
+            for k in sorted(_WRITE_GATE_CACHE,
+                            key=lambda x: _WRITE_GATE_CACHE[x][0])[:16]:
+                _WRITE_GATE_CACHE.pop(k, None)
+    return r
 
 
 # ---------------------------------------------------------------- 比对逻辑

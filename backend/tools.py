@@ -2451,6 +2451,174 @@ def _line_anchor_span(text: str, find: str, replace: str = ""):
             "seg": new_seg}
 
 
+# ------------------------------------------------- 写盘前两道闸门（2026-12-02）
+# 教训「跑分退步（低于上一版）」+ 临时探针污染：
+#   ① 静态闸门：写盘**之前**把拟写内容交给静态自检（code_audit 支持 override，
+#      不用真的落盘），和 data/self_iterate/baseline.json 比 —— 新增扣分点 > 0
+#      就**拒绝写盘**，把具体 file:line 返回给模型去修；
+#   ② 路径白名单：文件名以 `_tmp_` 开头的临时脚本，一律写到
+#      data/self_iterate/tmp/，不再落进 backend/（探针不进源码树、不进静态分）。
+# ⚠️ 为什么装在 tools.py 而不是直接改 backend/selfdev.py：selfdev 是回撤机制本身
+#    （护栏文件，项目规矩是一字不许改）。这里沿用本文件已有的做法
+#    （`_sd_fix.patch = _sd_patch_fixed`）在工具层替换写盘入口，好处是
+#    selfdev_write / selfdev_patch / insert_after / apply_patch /
+#    lessonloop.patch_with_fallback 全都一次覆盖到。
+_TMP_SCRIPT_DIR = ("data", "self_iterate", "tmp")     # 相对 data_root()
+_TMP_SCRIPT_REL = "data/self_iterate/tmp"
+_SD_WG = {"on": False, "orig": None}
+
+
+def _tmp_script_redirect(rel: str) -> str:
+    """临时脚本的白名单落盘位置。返回 "" = 不走白名单；返回相对路径 = 该落到 tmp/。
+
+    只认 **backend/ 下的直接子文件**（`backend/_tmp_x.py`）：
+      · 已经在 tmp/ 里的（`data/self_iterate/tmp/_tmp_x.py`）原样归一，便于幂等；
+      · `backend/_feature_tests/_tmp_*.py` 这种测试夹具不动它（回归断言要读回来）。
+    """
+    r = str(rel or "").replace("\\", "/").strip()
+    while r.startswith("./"):
+        r = r[2:]
+    if not r:
+        return ""
+    d, name = r.rsplit("/", 1) if "/" in r else ("", r)
+    if not name.startswith("_tmp_"):
+        return ""
+    if d in ("backend", _TMP_SCRIPT_REL):
+        return "%s/%s" % (_TMP_SCRIPT_REL, name)
+    return ""
+
+
+def _tmp_script_path(run_rel: str) -> str:
+    """`data/self_iterate/tmp/x.py` 的绝对路径（跟着 MM_DATA_DIR 走，便携包也能用）。"""
+    from . import config as _cfg
+    return _cfg.data(*(list(_TMP_SCRIPT_DIR) + [os.path.basename(run_rel)]))
+
+
+def _write_tmp_script(rel: str, content: str, note: str = "") -> dict:
+    """把临时探针脚本写进 data/self_iterate/tmp/（源码树一个字节都不碰）。"""
+    name = os.path.basename(str(rel or ""))
+    run = _tmp_script_redirect(rel) or ("%s/%s" % (_TMP_SCRIPT_REL, name))
+    body = str(content if content is not None else "")
+    if run.endswith(".py"):
+        try:
+            import ast
+            ast.parse(body)
+        except SyntaxError as e:
+            return {"ok": False,
+                    "error": "Python 语法错误：第 %s 行 %s（`%s`）\n（没有写盘，改好再提交）"
+                             % (e.lineno, e.msg, (e.text or "").strip()[:80])}
+        except Exception:                    # noqa: BLE001 校验器自己坏了不拦
+            logger.debug("临时脚本语法校验没跑起来", exc_info=True)
+    try:
+        p = _tmp_script_path(run)
+        os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+        old = ""
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                old = fh.read()
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(body)
+    except OSError as e:
+        return {"ok": False, "error": "写盘失败：%s" % e}
+    d = {"added": 0, "removed": 0, "diff": ""}
+    try:
+        from . import selfdev as _sd
+        d = _sd.make_diff(old, body, run) or d
+    except Exception:                        # noqa: BLE001 差异摘要失败不影响写入
+        logger.debug("算临时脚本 diff 失败", exc_info=True)
+    return {"ok": True, "rel": run, "path": p, "chars": len(body), "backup": "",
+            "diff": d, "is_new": not old, "redirected": True, "tmp_script": True,
+            "note": str(note or "")[:120]}
+
+
+def _patch_tmp_script(run: str, find: str, replace: str, note: str = "") -> dict:
+    """`_tmp_` 临时脚本的 patch：读 tmp 目录里那份、精确命中一处才替换。"""
+    p = _tmp_script_path(run)
+    try:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return {"ok": False,
+                "error": "临时脚本还不存在：%s（先用 selfdev_write 写一次，再改）" % run,
+                "rel": run, "redirected": True}
+    find = str(find or "")
+    if not find:
+        return {"ok": False, "error": "find 不能为空"}
+    n = text.count(find)
+    if n == 0:
+        return {"ok": False, "error": "没找到这段原文（空格/缩进/换行必须完全一致）"}
+    if n > 1:
+        return {"ok": False,
+                "error": "这段原文出现了 %d 次，为免改错地方，请给更长的一段上下文" % n}
+    return _write_tmp_script(run, text.replace(find, replace or "", 1), note or "patch")
+
+
+def _tmp_script_note(r: dict) -> str:
+    """临时脚本写成功后的提示语（说清它落在哪儿、为什么不在 backend/）。"""
+    d = (r or {}).get("diff") or {}
+    return ("已写入临时脚本 %s（+%d −%d 行，%d 字）。\n"
+            "⚠️ 文件名以 _tmp_ 开头的脚本一律写到 data/self_iterate/tmp/，"
+            "不再落进 backend/：它不进静态扫描口径、不算产品改动、不进版本库"
+            "（跑一次就扔的探针，别留在源码树里永久压分）。"
+            % ((r or {}).get("rel") or "", int(d.get("added") or 0),
+               int(d.get("removed") or 0), int((r or {}).get("chars") or 0)))
+
+
+def _guarded_write(rel: str, content: str, note: str = "") -> dict:
+    """selfdev.write 的闸门版：① 路径白名单 → ② 静态闸门 → ③ 才真写盘。"""
+    run = _tmp_script_redirect(rel)
+    if run:
+        out = _write_tmp_script(run, content, note)
+        if out.get("ok"):
+            try:
+                from . import selfdev as _sd
+                _sd.journal("write_tmp", str(out.get("rel") or run),
+                            chars=int(out.get("chars") or 0), note=str(note or "")[:120])
+            except Exception:                # noqa: BLE001 留痕失败不拦写盘
+                logger.debug("记临时脚本 journal 失败", exc_info=True)
+        return out
+    g = {"ok": True, "checked": False}
+    try:
+        from . import scoregate as _sg
+        g = _sg.cached_write_gate(str(rel or ""),
+                                  content if isinstance(content, str) else None)
+    except Exception as e:                   # noqa: BLE001 闸门自己坏了不能挡住正常改动
+        logger.debug("写盘前静态闸门没跑起来", exc_info=True)
+        g = {"ok": True, "checked": False, "why": "%s: %s" % (type(e).__name__, e)}
+    if not g.get("ok"):
+        try:
+            from . import selfdev as _sd
+            _sd.journal("write_rejected_score", str(rel or ""),
+                        note=str(note or "")[:120], msg=str(g.get("msg") or "")[:300])
+        except Exception:                    # noqa: BLE001
+            logger.debug("记静态闸门拒绝失败", exc_info=True)
+        return {"ok": False, "reason": "score_regress",
+                "error": g.get("msg") or "静态闸门拒绝：这份内容会新增扣分点",
+                "added": g.get("added") or [], "points": g.get("added") or [],
+                "n_added": int(g.get("n_added") or 0)}
+    orig = _SD_WG.get("orig")
+    if not callable(orig):
+        from . import selfdev as _sd
+        orig = _sd.write
+    return orig(rel, content, note)
+
+
+def _install_write_guard() -> None:
+    """给 selfdev 的写盘入口装上闸门（幂等；**不改 selfdev.py 源码**）。"""
+    if _SD_WG.get("on"):
+        return
+    try:
+        from . import selfdev as _sd
+        orig = getattr(_sd, "write", None)
+        if not callable(orig):
+            return
+        _SD_WG["orig"] = orig
+        _sd.write = _guarded_write
+        _SD_WG["on"] = True
+    except Exception:                        # noqa: BLE001
+        logger.debug("装写盘闸门失败（照常写）", exc_info=True)
+
+
 def apply_patch(rel: str, find: str, replace: str, note: str = "",
                 session: str = "default") -> dict:
     """改源码的**单一入口**：先精确替换，锚点没命中就降级成**整份重写**。
@@ -2463,8 +2631,15 @@ def apply_patch(rel: str, find: str, replace: str, note: str = "",
          `anchor_miss` 事件（带 fallback=rewrite），便于统计这类失败还剩多少。
 
     命中多处仍然拒绝：那种情况必须有更长的上下文才能确认改哪儿。
+
+    ★ 2026-12-02：`_tmp_` 开头的临时脚本走白名单（data/self_iterate/tmp/，不进
+      backend/），其余文件写完前会过一道**静态闸门**（见 _guarded_write）。
     """
     from . import selfdev as _sd
+    _install_write_guard()               # 幂等：装上路径白名单 + 写盘前静态闸门
+    _run = _tmp_script_redirect(rel)
+    if _run:
+        return _patch_tmp_script(_run, find, replace, note)
     try:
         r = _sd.safe_rel(rel)
     except Exception as e:                            # noqa: BLE001
@@ -2673,6 +2848,10 @@ def _do_selfdev(name: str, arguments: dict, context: dict = None,
             _sd_fix._patch_fixed = True
     except Exception:
         logger.debug("silent-except", exc_info=True)
+    # ★ 2026-12-02：写盘入口装两道闸门 —— `_tmp_` 临时脚本改落 data/self_iterate/tmp/，
+    #   其余文件写盘前过静态闸门（新增扣分点 > 0 就拒绝写盘并回具体行号）。
+    #   与上面 `_sd_fix.patch` 同一个套路：不改 selfdev.py 源码，在工具层换入口。
+    _install_write_guard()
     from . import selfdev as _sd
     if not _sd.enabled():
         return ("自开发模式没打开。请让用户点顶栏「🛠 自开发」打开后再试 —— "
@@ -2781,6 +2960,8 @@ def _do_selfdev(name: str, arguments: dict, context: dict = None,
                           str(a.get("note") or ""))
             if not r.get("ok"):
                 return "写入被拒绝：%s" % r.get("error")
+            if r.get("redirected"):
+                return _tmp_script_note(r)
             _selfdev_ui(ui_events, "write", r)
             _code_ledger("selfdev_write", r, str(a.get("note") or ""))
             _score_mark(str(r.get("rel") or ""), str(a.get("note") or ""))
@@ -2842,6 +3023,8 @@ def _do_selfdev(name: str, arguments: dict, context: dict = None,
                 _hint = str(r.get("hint") or "").strip()
                 return "替换失败：%s%s" % (r.get("error"),
                                           ("\n" + _hint) if _hint else "")
+            if r.get("redirected"):
+                return _tmp_script_note(r)
             _selfdev_ui(ui_events, "patch", r)
             _code_ledger("selfdev_patch", r, str(a.get("note") or ""))
             _score_mark(str(r.get("rel") or ""), str(a.get("note") or ""))

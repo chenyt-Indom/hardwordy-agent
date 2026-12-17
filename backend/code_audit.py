@@ -22,6 +22,7 @@ import builtins
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 import logging
@@ -173,6 +174,27 @@ def _read(p: Path) -> str:
         return ""
 
 
+# 当前 audit 的 override（**还没落盘**的拟写源码）：{相对路径: 源码}，线程私有。
+_OV_LOCAL = threading.local()
+
+
+def _ov() -> dict:
+    return getattr(_OV_LOCAL, "ov", None) or {}
+
+
+def _src(p) -> str:
+    """读源码；有 override（拟写内容）就用那份。
+
+    ★ 2026-12-02（教训「跑分退步」）：写盘前的静态闸门要判「这份拟写内容会不会
+      新增扣分点」，所以凡是「按文件读源码」的地方（引用计数、noqa 行、路由表…）
+      都必须认 override —— 否则同一次改动里「加了私有函数 + 接上调用点」会被
+      判成「没人用的死代码」（引用计数读的还是磁盘上的老内容），闸门自己制造假阳性。
+    """
+    r = _rel(p)
+    o = _ov()
+    return o[r] if r in o else _read(p)
+
+
 def _finding(level, kind, rel, line, msg, hint="", noscore=False):
     """noscore=True 表示「只提示、不扣分」。
 
@@ -189,11 +211,16 @@ def _finding(level, kind, rel, line, msg, hint="", noscore=False):
 
 # ---------------------------------------------------------------- 1. 语法
 
-def _check_syntax(paths):
-    """语法错误是硬错误，一条都不用怀疑。"""
+def _check_syntax(paths, overrides=None):
+    """语法错误是硬错误，一条都不用怀疑。
+
+    overrides：{相对路径: 拟写源码} —— 有就用拟写内容（还没落盘的那份）。
+    """
+    ov = overrides if isinstance(overrides, dict) else {}
     out = []
     for p in paths:
-        src = _read(p)
+        _r = _rel(p)
+        src = ov[_r] if _r in ov else _read(p)
         if not src.strip():
             continue
         try:
@@ -615,7 +642,7 @@ def _check_subprocess_bypass(trees):
     for rel, (p, tree) in trees.items():
         if not rel.startswith("backend/"):
             continue
-        src = _read(p)
+        src = _src(p)
         if "procwin" in src:
             continue
         seen = set()
@@ -652,7 +679,7 @@ def _check_subprocess_nowin(trees):
     for rel, (p, tree) in trees.items():
         if not rel.startswith("backend/"):
             continue
-        src = _read(p)
+        src = _src(p)
         if "procwin" in src:
             continue
         seen = set()
@@ -704,7 +731,7 @@ def _has_global_nowin_patch(trees):
     # ② 兜底：AST 看有没有写调用（静态检查在**另一个进程**里跑时，实测会是 False，
     #    这时仍要按「代码里有全局兜底」处理，否则又会炸出几十条误报）。
     for rel, (p, tree) in trees.items():
-        src = _read(p)
+        src = _src(p)
         if "install_nowin_patch" not in src:
             continue
         for node in ast.walk(tree):
@@ -945,14 +972,14 @@ def _check_dead_private_func(trees):
     #   否则「根目录测试在用、backend 内部没人用」会被误报成死代码。
     for p in _ref_files():
         try:
-            for w in _WORD_RE.findall(_read(p)):
+            for w in _WORD_RE.findall(_src(p)):
                 counter[w] = counter.get(w, 0) + 1
         except Exception:
             continue
 
     out = []
     for rel, (p, tree) in trees.items():
-        src_lines = _read(p).splitlines()
+        src_lines = _src(p).splitlines()
         for node in tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -1010,7 +1037,7 @@ def _check_except(trees):
         # 护栏文件（模型改不动）不进来：见 _is_guard_file 的注释。
         if _is_guard_file(rel):
             continue
-        src_lines = _read(p).splitlines()
+        src_lines = _src(p).splitlines()
         silent = 0
         silent_first = 0
         for node in ast.walk(tree):
@@ -1102,7 +1129,7 @@ _FE_CALL_RE = re.compile(r"""["'`](/api/[A-Za-z0-9_\-/.]+)["'`]""")
 def _backend_routes(paths):
     routes = []
     for p in paths:
-        src = _read(p)
+        src = _src(p)
         for m in _ROUTE_RE.finditer(src):
             path = m.group(2)
             line = src.count("\n", 0, m.start()) + 1
@@ -1139,7 +1166,7 @@ def _check_routes(trees):
     known = {r[0] for r in routes}
     out = []
     for p in _js_files():
-        src = _read(p)
+        src = _src(p)
         seen = set()
         for m in _FE_CALL_RE.finditer(src):
             path = m.group(1)
@@ -1458,7 +1485,7 @@ _SLIDE_RE = re.compile(
 def _near_slide(p, lineno, span=4):
     """命中行附近是否出现滑窗切片 / 相邻索引。"""
     try:
-        lines = _read(p).splitlines()
+        lines = _src(p).splitlines()
     except Exception:
         return False
     lo = max(0, lineno - 1 - span)
@@ -1544,17 +1571,57 @@ def _check_index_shift(trees):
     return out
 
 
-def audit(deep_files=None):
+def _norm_override_key(rel):
+    """override 的 key 统一成 `backend/xxx.py` 这种相对写法。"""
+    s = str(rel or "").replace("\\", "/").strip()
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
+def audit(deep_files=None, overrides=None):
     """跑一遍静态自检，返回 findings（按严重程度排序）。
 
     deep_files：可选，交给 LLM 深度审查的文件清单（由调用方决定，
     因为 LLM 审查要花 token，不适合每次自动跑）。
+
+    overrides：可选，{相对路径: 源码文本} —— 用**还没写盘的拟写内容**参与检查。
+    ★ 2026-12-02（教训「跑分退步（低于上一版）」）：selfdev 的写盘前静态闸门
+      必须在**写之前**就知道「这份内容会不会新增扣分点」。先写盘再扫描再回滚
+      等于磁盘已经被改过一次（别的线程可能正好读到那份坏内容），所以这里加
+      一个「虚拟改写」入口：扫描时把这个文件的源码换成拟写内容。新文件（磁盘
+      上还不存在）也会被补进扫描清单，否则「新建一个带 except: pass 的文件」
+      这种最容易退步的情况反而查不出来。
     """
+    ov = {}
+    for _k, _v in (overrides or {}).items():
+        if isinstance(_v, str):
+            ov[_norm_override_key(_k)] = _v
+    _prev = getattr(_OV_LOCAL, "ov", None)
+    _OV_LOCAL.ov = ov                      # 后面所有 _src(p) 都认这份拟写内容
+    try:
+        return _audit_impl(deep_files, ov)
+    finally:
+        _OV_LOCAL.ov = _prev if _prev is not None else {}
+
+
+def _audit_impl(deep_files, ov):
+    """audit() 的真身（override 已经设好，这里只管扫）。"""
     t0 = time.time()
     paths = _py_files()
+    if ov:
+        _have = {str(p) for p in paths}
+        for _r in ov:
+            if not _r.endswith(".py"):
+                continue
+            _p = _ROOT / _r
+            if str(_p) in _have or not _p.parent.is_dir():
+                continue
+            paths.append(_p)
+            _have.add(str(_p))
     trees = {}
     for p in paths:
-        src = _read(p)
+        src = _src(p)                      # 认 override（拟写内容）
         if not src.strip():
             continue
         try:
@@ -1565,7 +1632,7 @@ def audit(deep_files=None):
 
     sym = _module_symbols(trees)
     findings = []
-    findings += _check_syntax(paths)
+    findings += _check_syntax(paths, ov)
     findings += _check_cross_module(trees, sym)
     findings += _check_undefined_call(trees)
     findings += _check_undefined_name(trees)
