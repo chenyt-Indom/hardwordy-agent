@@ -683,6 +683,41 @@ def _valid_ref(ref) -> bool:
     return all(c.isalnum() or c in "-_./" for c in s)
 
 
+# 运行期文件：它们是用户数据，不该被「版本回滚」还原成旧版。
+# 2026-12-18 实测：这些文件曾被 git 跟踪，回滚把已删掉的 kurocat 插件
+# （指向本机不存在的 27420）带了回来、删除历史也被抹掉。
+# 现在它们已移出版本库 + 进 .gitignore；这里再加一道保险：回滚前后原样保住，
+# 即使回滚到还存着它们的旧 commit，也不会覆盖当前内容。
+_RUNTIME_KEEP = ("mcp/servers.json", "mcp/history.json", "mcp/hub_state.json",
+                 "mcp/memory.jsonl")
+
+
+def _runtime_keep_save() -> dict:
+    """回滚前把运行期文件读进内存（bytes）。"""
+    out = {}
+    for rel in _RUNTIME_KEEP:
+        p = os.path.join(project_root(), rel)
+        try:
+            if os.path.isfile(p):
+                with open(p, "rb") as f:
+                    out[rel] = f.read()
+        except OSError:
+            logger.debug("silent-except", exc_info=True)
+    return out
+
+
+def _runtime_keep_restore(saved: dict) -> None:
+    """回滚后把运行期文件写回原样。"""
+    for rel, data in (saved or {}).items():
+        p = os.path.join(project_root(), rel)
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
+        except OSError:
+            logger.debug("silent-except", exc_info=True)
+
+
 def rollback(hash, files=None, note="") -> dict:
     """回滚到某个版本。
 
@@ -703,6 +738,7 @@ def rollback(hash, files=None, note="") -> dict:
     if not rp.get("ok"):
         return {"ok": False, "error": "建还原点失败，已中止回滚：%s" % rp.get("error")}
     restore_hash = rp.get("hash") or ""
+    _keep = _runtime_keep_save()
     # 记下还原点：前端「撤销这次回滚」用它，刷新页面也不丢
     save_undo(restore_hash, target=str(hash)[:7], note=note or "")
 
@@ -715,6 +751,7 @@ def rollback(hash, files=None, note="") -> dict:
             return {"ok": False, "restore_hash": restore_hash,
                     "error": "检出文件失败：%s" % out2[:300]}
         restored = targets
+        _runtime_keep_restore(_keep)
     else:
         ok2, out2 = _run(["checkout", str(hash), "--", "."])
         if not ok2:
@@ -736,6 +773,9 @@ def rollback(hash, files=None, note="") -> dict:
                 except OSError:
                     logger.debug("silent-except", exc_info=True)
 
+    # 2.4) 运行期文件原样保住：旧版本里存着它们的旧内容，不能覆盖回来
+    _runtime_keep_restore(_keep)
+
     # 2.5) 自检：回滚后的 .py 必须还能编译。
     #      用户要求（2026-11-15）：回滚到坏代码会导致应用起不来，
     #      必须**自动撤销**这次回滚并说明原因，不能把人晾在"启动失败"上。
@@ -745,6 +785,7 @@ def rollback(hash, files=None, note="") -> dict:
         if restore_hash:
             ok_u, _out_u = _run(["checkout", str(restore_hash), "--", "."])
             undone = bool(ok_u)
+            _runtime_keep_restore(_keep)
         return {"ok": False, "restore_hash": restore_hash,
                 "auto_undone": undone,
                 "error": ("回滚后的代码语法有错（%s）。已自动撤销这次回滚，"
