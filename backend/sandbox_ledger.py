@@ -199,6 +199,7 @@ def record_subagents(payload: dict) -> dict:
                 "error": _clip(s.get("error"), 240),
                 "tools": [_clip(t, 40) for t in (s.get("tools") or [])[:20]],
                 "ms": int(s.get("ms") or 0),
+                "role": _clip(s.get("role"), 30),
             })
         errs = [s for s in subs if s["state"] == "error"]
         task_id = _clip(p.get("task_id"), 40) or ("sub" + str(int(time.time() * 1000)))
@@ -216,6 +217,15 @@ def record_subagents(payload: dict) -> dict:
                "prompt": prompt, "duration_ms": dur, "steps": steps,
                "artifacts": [], "red_count": len(errs), "red_steps": red_steps,
                "subagents": subs}
+        # ★ 2026-12-20 协同升级：质量监督员的审核结论也入账（谁被打回、为什么）
+        rv = p.get("review")
+        if isinstance(rv, dict):
+            rec["review"] = {
+                "pass": bool(rv.get("pass")),
+                "score": rv.get("score"),
+                "issues": [str(x)[:200] for x in (rv.get("issues") or [])[:8]],
+                "rounds": int(p.get("review_rounds") or 0),
+            }
         detail_ok = _append_jsonl(tasks_path(), rec)
 
         ledger_ok = False

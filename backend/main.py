@@ -9679,6 +9679,10 @@ async def chat(req: ChatRequest,
         # ★ 2026-11-23：这一次请求的**终止令牌**。用户点「■ 终止」→ 后端置位它，
         #   下面每轮开头、每次工具前后都检查 —— 保证"点了就真的不再往下跑"。
         _stop_token = _new_stop_token(session)
+        # ★ 2026-12-20：子智能体进度板**整次生成共用一份**（以前每轮新建 {}）——
+        #   用户要求「后续波次能读到前面波次的结论」：第 1 批查数据、第 2 批写大纲/成品时，
+        #   第 2 批的子智能体能从进度板看到第 1 批得出的结论。
+        _turn_board: dict = {}
         for _round in range(_max_rounds):
             # ★★ 每轮开头先看有没有被终止。用户点终止时后台可能正卡在工具里，
             #   工具一跑完就会走到这里；不检查的话它还会再调一次模型、再跑一轮工具。
@@ -12528,6 +12532,8 @@ async def chat_deepseek(req: ChatRequest,
     _stopped = {"v": False}  # 被终止后要跳过「补句」等收尾动作，别再发请求
     _ACC: list = []          # 本轮完整正文（收尾回填用，见 __end.answer）
     _TOOL_EV: list = []      # 本轮工具事件（name, ok, text），给 _verification_card 用
+    # ★ 2026-12-20：子智能体进度板整次生成共用一份（后续波次能读到前面波次的结论）
+    _cloud_board: dict = {}
 
     async def gen():
         if not x_deepseek_key:

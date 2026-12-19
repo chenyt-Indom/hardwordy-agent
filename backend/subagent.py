@@ -1,31 +1,36 @@
 # -*- coding: utf-8 -*-
-"""并行子智能体调度（2026-12-19 用户要求）
+"""并行子智能体调度（2026-12-19 用户要求；2026-12-20 协同升级）
 
 用户原话：
   「能不能实现并行调度，就是本智能体同时调用多个子智能体或模型？具体多少个由主智能体决定？」
-用户答复的口径：
-  · 权限：和主智能体一样的**全量工具**；每次任务哪些能用，由主智能体决定
-    （tasks[].tools 传白名单，不传 = 全量）
-  · 模型：云端 DeepSeek（不占本地显存）；用户 / 主智能体都能指定（tasks[].model）
-  · 数量：不设硬上限，主智能体自己决定派几个
-  · 上下文：共享完整对话上下文；还能看到当前进度与完成效果（并行进度板）
-  · 前端：每个子智能体一张小卡片，接进沙箱画布（ui 事件 type="subagent"）
-  · 记账：和沙箱任务一样写进 RSI 账本（sandbox_ledger.record_subagents）
+  「我需要子智能体真的能像真正的员工一样协同运作并且协同完成复杂任务」
+
+2026-12-20 协同升级（用户答复的口径）：
+  · 协作：共享黑板 + 定向发消息（A 做完把结论直接交给 B）
+  · 依赖：支持 depends_on —— 按依赖顺序自动跑，互不依赖的仍然并行（DAG 调度）
+  · 角色：每个子智能体带 role（角色）/ deliverable（交付物要求）
+  · 审核：质量监督员对全部交付物挑错，不通过自动打回给对应子智能体重做（轮次上限）
+  · 失败：自动重试 1 次；仍失败 → 汇总里标出来，由主智能体改派
+  · 画布：子智能体分支上画「依赖连线」和「结论传递箭头」
 
 对外入口：
   run(arguments, context, ui_events) -> str
-    arguments = {"tasks": [{name, task, tools?, model?}], "model"?: str}
+    arguments = {"tasks": [{name, role?, task, deliverable?, depends_on?, send_to?, tools?, model?}],
+                 "shared"?: str, "review"?: bool | {"max_rounds"?: int, "criteria"?: str},
+                 "model"?: str}
     context   = 主智能体这一轮的工具上下文（ds_key / history / emit_ui / session…）
-    返回给主模型的一段汇总文本（每个子任务的结论）。
+    返回给主模型的一段汇总文本（每个子任务的结论 + 审核结论）。
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +44,18 @@ _BLOCKED = {"spawn_subagents", "ask_user"}
 _DEFAULT_MODEL = "deepseek-flash"
 _MAX_TASKS = 40          # 纯技术护栏（不写进工具描述，用户要求不设上限）
 _SUB_MAX_ROUNDS = 16     # 单个子智能体最多几轮工具调用
+
+_REVIEW_SYS = (
+    "你是「质量监督员」（审核员），不参与干活，只负责挑错。\n"
+    "根据下面交上来的子智能体结论，判断：\n"
+    "① 是否满足共同约束（shared）；② 是否达到各自的交付物要求（deliverable）；"
+    "③ 彼此之间有没有矛盾、遗漏、明显错误。\n"
+    "只输出一个 JSON，不要 markdown 代码块，不要任何解释文字：\n"
+    '{"pass": true, "score": 8, "issues": [{"who": "子智能体名字", '
+    '"problem": "问题", "fix": "怎么改"}]}\n'
+    "通过 → pass=true、issues=[]；不通过 → pass=false，并在 issues 里指明是谁的问题"
+    "（who 填上面出现的子智能体名字，也可以填它的角色）。score 是 0~10 的整数。"
+)
 
 
 def clip_text(v, n: int) -> str:
@@ -100,14 +117,25 @@ def board_text(board: dict, lock) -> str:
         items = []
     if not items:
         return "（暂无）"
-    st_cn = {"run": "进行中", "start": "刚起步", "tool": "在调工具",
-             "done": "已完成", "error": "失败"}
+    # ★ 2026-12-20：最新的排前面（当前这一波的子智能体优先看到；
+    #   上一波已完成的结论仍保留在后面，后续波次能读到 —— 用户要的「共享进度板」）
+    try:
+        items = [x for x in items if isinstance(x, dict)]
+        items.sort(key=lambda x: float(x.get("t") or 0), reverse=True)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("board sort 失败", exc_info=True)
+    st_cn = {"queued": "排队中", "run": "进行中", "start": "刚起步", "retry": "重试中",
+             "tool": "在调工具", "done": "已完成", "error": "失败"}
     lines = []
-    for it in items[:24]:
+    for it in items[:16]:
         if not isinstance(it, dict):
             continue
-        line = "· %s：%s" % (it.get("name") or "?",
-                             st_cn.get(it.get("state"), it.get("state") or ""))
+        line = "· %s%s：%s" % (
+            it.get("name") or "?",
+            ("[%s]" % it["role"]) if it.get("role") else "",
+            st_cn.get(it.get("state"), it.get("state") or ""))
+        if it.get("task") and not it.get("answer"):
+            line += " ｜ 负责：%s" % str(it["task"])[:70]
         if it.get("last"):
             line += "（%s）" % str(it["last"])[:60]
         if it.get("answer"):
@@ -171,8 +199,77 @@ def schemas_for(schemas: list, allow) -> list:
             if ((s.get("function") or {}).get("name") in a)]
 
 
+# =====================================================================
+# 2026-12-20 协同升级新增的小工具
+# =====================================================================
+
+def _names(v) -> list:
+    """把 depends_on / send_to 统一成字符串列表（支持字符串、逗号/顿号分隔）。"""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        v = (v.replace("，", ",").replace("、", ",")
+              .replace("；", ",").replace(";", ",").split(","))
+    if not isinstance(v, (list, tuple)):
+        return []
+    out = []
+    for x in v:
+        s = clip_text(x, 60)
+        if s and s not in out:
+            out.append(s)
+    return out
+
+
+def _match_key(ref, specs: list):
+    """把「子智能体名字 / 角色」对到 spec 的 key：精确名字 → 精确角色 → 包含 → 序号。
+
+    ⚠️ 2026-12-20 实测踩到：质量监督员在 issues.who 里填的是**角色**（「撰稿人」「研究员」）
+    而不是名字，只认名字的话打回会打空 —— 那几条问题就白提了。
+    """
+    ref = clip_text(ref, 60)
+    if not ref:
+        return None
+    for sp in specs:
+        if sp.get("key") == ref:
+            return sp["key"]
+    for sp in specs:
+        if sp.get("role") and sp["role"] == ref:
+            return sp["key"]
+    for sp in specs:
+        k = sp.get("key") or ""
+        if k and (ref in k or k in ref):
+            return k
+    for sp in specs:
+        r = sp.get("role") or ""
+        if r and (ref in r or r in ref):
+            return sp["key"]
+    m = re.match(r"^#?(\d+)$", ref)
+    if m:
+        i = int(m.group(1)) - 1
+        if 0 <= i < len(specs):
+            return specs[i].get("key")
+    return None
+
+
+def _parse_json_obj(text):
+    """从审核员输出里抠出 JSON 对象（容忍 ```json 围栏 / 前后废话）。"""
+    t = str(text or "")
+    i = t.find("{")
+    j = t.rfind("}")
+    if i < 0 or j <= i:
+        return None
+    raw = t[i:j + 1]
+    try:
+        return json.loads(raw)
+    except Exception:                                       # noqa: BLE001
+        try:
+            return json.loads(raw.replace("“", '"').replace("”", '"'))
+        except Exception:                                   # noqa: BLE001
+            return None
+
+
 def run(arguments, context, ui_events=None) -> str:
-    """主智能体调用 spawn_subagents 的入口：并行跑 N 个子智能体，返回汇总文本。"""
+    """主智能体调用 spawn_subagents 的入口：按依赖图调度 N 个子智能体，返回汇总文本。"""
     from . import tools as _tools
 
     args = arguments if isinstance(arguments, dict) else {}
@@ -180,14 +277,18 @@ def run(arguments, context, ui_events=None) -> str:
     if isinstance(raw, str):
         raw = [{"task": raw}]
     if not isinstance(raw, list) or not raw:
-        return ("[spawn_subagents] 没有给出 tasks。请传 tasks=[{name, task, tools?}, ...]，"
-                "每个 task 写清这个子智能体要独立完成的子任务。")
+        return ("[spawn_subagents] 没有给出 tasks。请传 tasks=[{name, role?, task, deliverable?, "
+                "depends_on?, send_to?, tools?}, ...]，每个 task 写清这个子智能体要独立完成的子任务。")
 
     ctx = context if isinstance(context, dict) else {}
     api_key = str(ctx.get("ds_key") or "").strip()
     if not api_key:
         return ("[spawn_subagents] 没有可用的 DeepSeek Key —— 子智能体走云端模型，"
                 "请先让用户在右上角 🔑 填入 Key，再并行调度。")
+
+    # ★ 2026-12-20（用户要求）：多个子任务必须基于同一前提时（同一出发点 / 同一行程基线 /
+    #   同一份数据），主智能体用 shared 统一给出 —— 每个子智能体都会收到，不用各自猜。
+    shared_text = clip_text(args.get("shared") or "", 600)
 
     specs = []
     for i, t in enumerate(raw[:_MAX_TASKS]):
@@ -204,15 +305,77 @@ def run(arguments, context, ui_events=None) -> str:
             allow = [x.strip() for x in allow.replace("，", ",").split(",") if x.strip()]
         allow = ([str(x).strip() for x in allow if str(x).strip()]
                  if isinstance(allow, list) and allow else None)
+        body = task_text[:6000]
+        if shared_text:
+            body = ("【所有子任务共同约束（主智能体统一给定，必须一致遵守）】%s\n\n%s"
+                    % (shared_text, body))
         specs.append({
             "id": "sa%d-%s" % (i + 1, os.urandom(2).hex()),
             "name": name,
-            "task": task_text[:6000],
+            "role": clip_text(t.get("role") or "", 30),
+            "deliverable": clip_text(t.get("deliverable") or t.get("deliver") or "", 200),
+            "task": body,
             "allow": allow,
             "model": pick_model(t.get("model") or args.get("model")),
+            "deps": _names(t.get("depends_on") if t.get("depends_on") is not None else t.get("deps")),
+            "send_to": _names(t.get("send_to")),
         })
     if not specs:
         return "[spawn_subagents] tasks 里没有一条有效的子任务（每条要有 task 字段）。"
+
+    # ★ 2026-12-20（用户要求，调度规则①）：**至少 2 个互不依赖的子任务才允许派**。
+    if len(specs) < 2:
+        return ("[spawn_subagents] 只给了 %d 个子任务 —— 单个任务没有并行收益，不要派子智能体。\n"
+                "请主智能体**自己直接调用工具**完成这件事。\n"
+                "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
+                "会自动按依赖顺序排。）" % len(specs))
+
+    # ---- 名字唯一化（deps / send_to 都按名字引用）----
+    cnt = {}
+    for sp in specs:
+        nm = sp["name"]
+        if nm in cnt:
+            cnt[nm] += 1
+            sp["name"] = "%s(%d)" % (nm, cnt[nm])
+        else:
+            cnt[nm] = 1
+        sp["key"] = sp["name"]
+
+    notes = []
+    for sp in specs:
+        deps = []
+        for d in sp["deps"]:
+            k = _match_key(d, specs)
+            if k and k != sp["key"] and k not in deps:
+                deps.append(k)
+            elif not k:
+                notes.append("「%s」的依赖「%s」找不到对应子任务，已忽略" % (sp["name"], d))
+        sp["deps"] = deps
+        tg = []
+        for d in sp["send_to"]:
+            k = _match_key(d, specs)
+            if k and k != sp["key"] and k not in tg:
+                tg.append(k)
+        sp["send_to"] = tg
+
+    spec_by_key = {sp["key"]: sp for sp in specs}
+
+    # ---- 审核参数 ----
+    review_on = True
+    review_rounds = 1
+    review_criteria = ""
+    rv = args.get("review")
+    if isinstance(rv, bool):
+        review_on = rv
+    elif isinstance(rv, dict):
+        review_on = bool(rv.get("enabled", True))
+        review_criteria = clip_text(rv.get("criteria") or "", 400)
+        try:
+            review_rounds = max(0, min(3, int(rv.get("max_rounds", 1))))
+        except Exception:                                   # noqa: BLE001
+            review_rounds = 1
+    elif isinstance(rv, str):
+        review_on = rv.strip().lower() not in ("0", "false", "no", "off")
 
     emit_cb = ctx.get("emit_ui")
     board = ctx.get("subagent_board")
@@ -223,6 +386,13 @@ def run(arguments, context, ui_events=None) -> str:
     history = history_msgs(ctx.get("history"))
     stop_cb = ctx.get("should_stop")
 
+    # ★ 2026-12-20（用户要求，调度规则②）：**先把这一波的全部子任务写进进度板（排队中）**。
+    with lock:
+        for sp in specs:
+            board[sp["id"]] = {"id": sp["id"], "name": sp["name"], "state": "queued",
+                               "t": time.time(), "task": clip_text(sp["task"], 90),
+                               "role": sp.get("role") or ""}
+
     def _emit(ev):
         try:
             if callable(emit_cb):
@@ -232,8 +402,14 @@ def run(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent emit 失败", exc_info=True)
 
-    def _worker(spec):
-        sid, name, task_text = spec["id"], spec["name"], spec["task"]
+    # 定向消息收件箱：{目标 key: [{from, text, t}]}
+    inboxes = {}
+
+    def _attempt(spec, extra="", attempt_no=1):
+        """跑一次（不重试）。返回 result dict。"""
+        sid, name = spec["id"], spec["name"]
+        role = spec.get("role") or ""
+        task_text = spec["task"]
         t0 = time.time()
         answer = ""
         err = ""
@@ -243,6 +419,8 @@ def run(arguments, context, ui_events=None) -> str:
             with lock:
                 b = board.get(sid) or {"id": sid, "name": name}
                 b.update({"name": name, "state": state, "t": time.time()})
+                if role:
+                    b["role"] = role
                 if text:
                     b["last"] = clip_text(text, 120)
                 if kw.get("answer"):
@@ -252,6 +430,14 @@ def run(arguments, context, ui_events=None) -> str:
                 board[sid] = b
             msg = {"type": "subagent", "id": sid, "name": name, "state": state,
                    "text": clip_text(text, 300), "ms": int((time.time() - t0) * 1000)}
+            if role:
+                msg["role"] = role
+            if spec["deps"]:
+                msg["deps"] = list(spec["deps"])
+            if spec["send_to"]:
+                msg["send_to"] = list(spec["send_to"])
+            if attempt_no > 1:
+                msg["attempt"] = attempt_no
             if kw.get("answer"):
                 msg["answer"] = clip_text(kw["answer"], 600)
             if kw.get("error"):
@@ -264,6 +450,20 @@ def run(arguments, context, ui_events=None) -> str:
         sub_ctx["emit_ui"] = None
         # 子智能体不能弹框问用户：ask 直接回空
         sub_ctx["ask"] = lambda *_a, **_k: []
+        _last_board = {"snap": ""}
+        seen_inbox = {"n": 0}
+
+        def _inbox_all():
+            with lock:
+                return list(inboxes.get(spec["key"], []))
+
+        def _inbox_new():
+            items = _inbox_all()
+            if len(items) <= seen_inbox["n"]:
+                return []
+            new = items[seen_inbox["n"]:]
+            seen_inbox["n"] = len(items)
+            return new
 
         def _exec(tname, targs):
             if tname in _BLOCKED:
@@ -287,18 +487,58 @@ def run(arguments, context, ui_events=None) -> str:
                     e2.setdefault("subagent_id", sid)
                     e2.setdefault("subagent_name", name)
                     _emit(e2)
+            # ★ 2026-12-20（调度规则②）：每次调完工具，把**最新的进度板**附在结果后面
+            try:
+                snap = board_text(board, lock)
+                if snap and snap != "（暂无）" and snap != _last_board["snap"]:
+                    _last_board["snap"] = snap
+                    res = ("%s\n\n【并行进度板（实时 · 同伴的进展与结论，可参考）】\n%s"
+                           % (str(res), snap[:2000]))
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 进度板附加失败", exc_info=True)
+            # ★ 2026-12-20 协同升级：同伴定向发来的结论（send_to）
+            try:
+                new = _inbox_new()
+                if new:
+                    res = ("%s\n\n【同伴定向发给你的结论】\n%s"
+                           % (str(res),
+                              "\n".join("· %s：%s" % (x["from"], x["text"][:700]) for x in new)))
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 收件箱附加失败", exc_info=True)
             return res
 
-        sys_prompt = (
-            "你是主智能体派出的子智能体「%s」，只负责完成下面这个子任务。\n"
-            "· 可以调用给你的工具；做完用简洁中文给出结论（要点式，300 字以内），不要复述过程。\n"
-            "· 不要调用 ask_user（主智能体负责和用户沟通）。\n\n"
-            "【并行进度板（其他子智能体的状态与已有结论，可参考）】\n%s\n"
-            % (name, board_text(board, lock))
-        )
-        msgs = history + [{"role": "user", "content": (
-            "【子任务】%s\n\n（只做这一件事；完成后直接给结论。当前时间：%s）"
-            % (task_text, time.strftime("%Y-%m-%d %H:%M")))}]
+        inbox_items = _inbox_all()
+        seen_inbox["n"] = len(inbox_items)
+
+        head = "你是主智能体派出的子智能体「%s」" % name
+        if role:
+            head += "（角色：%s）" % role
+        head += "，只负责完成下面这个子任务。\n"
+        pl = [head,
+              "· 可以调用给你的工具；做完用简洁中文给出结论（要点式，300 字以内），不要复述过程。",
+              "· 不要调用 ask_user（主智能体负责和用户沟通）。"]
+        if spec.get("deliverable"):
+            pl.append("· 交付物要求：%s —— 必须满足它再交差。" % spec["deliverable"])
+        if spec["deps"]:
+            pl.append("· 你依赖的同伴：%s —— 它们的结论已经在进度板 / 收件箱里，直接接着做。"
+                      % "、".join(spec["deps"]))
+        if spec["send_to"]:
+            pl.append("· 你完成后，结论会自动交给：%s。" % "、".join(spec["send_to"]))
+        pl.append("· 多个子任务有共同约束（shared）时以它为准；同伴的进展/结论见下面的进度板，"
+                  "每次调完工具后会刷新 —— 避免和同伴重复干活或结论打架。")
+        sys_prompt = "\n".join(pl) + (
+            "\n\n【并行进度板（其他子智能体的状态与已有结论，可参考）】\n%s\n"
+            % board_text(board, lock))
+        if inbox_items:
+            sys_prompt += ("\n【同伴定向发给你的结论】\n%s\n"
+                           % "\n".join("· %s：%s" % (x["from"], x["text"][:700])
+                                       for x in inbox_items))
+
+        utxt = ("【子任务】%s\n\n（只做这一件事；完成后直接给结论。当前时间：%s）"
+                % (task_text, time.strftime("%Y-%m-%d %H:%M")))
+        if extra:
+            utxt += "\n\n" + extra
+        msgs = history + [{"role": "user", "content": utxt}]
 
         _ev("start", clip_text(task_text, 120))
         acc = []
@@ -324,48 +564,275 @@ def run(arguments, context, ui_events=None) -> str:
             _ev("error", err[:200], error=err)
 
         return {
-            "id": sid, "name": name, "state": ("error" if err else "done"),
+            "id": sid, "name": name, "key": spec["key"], "state": ("error" if err else "done"),
             "task": task_text, "answer": answer, "error": err,
             "tools": used, "ms": int((time.time() - t0) * 1000),
-            "model": spec["model"],
+            "model": spec["model"], "role": role,
+            "deliverable": spec.get("deliverable") or "",
+            "deps": list(spec["deps"]), "send_to": list(spec["send_to"]),
         }
 
+    def _worker(spec, extra=""):
+        """跑一个子智能体：失败自动重试 1 次（用户口径）。"""
+        res = _attempt(spec, extra=extra, attempt_no=1)
+        if res["state"] == "error":
+            _emit({"type": "subagent", "id": spec["id"], "name": spec["name"],
+                   "state": "retry", "role": spec.get("role") or "",
+                   "text": "失败，自动重试 1 次：" + clip_text(res["error"], 120)})
+            hint = ("【上一轮失败】%s\n请换一种做法（换个工具 / 换个关键词 / 简化步骤）重试，"
+                    "不要重复同样的动作。" % clip_text(res["error"], 200))
+            if extra:
+                hint = extra + "\n\n" + hint
+            res2 = _attempt(spec, extra=hint, attempt_no=2)
+            res2["retried"] = True
+            return res2
+        return res
+
+    # ---- DAG 调度：依赖满足就开跑，互不依赖的并行 ----
     t_all = time.time()
+    results = {}
+    pending = list(specs)
+    futures = {}
+    pool = ThreadPoolExecutor(max_workers=max(1, min(len(specs), 12)))
     try:
-        with ThreadPoolExecutor(max_workers=len(specs)) as pool:
-            results = list(pool.map(_worker, specs))
-    except Exception as e:                                  # noqa: BLE001
-        logger.warning("[subagent] 并行池执行失败", exc_info=True)
-        return "[spawn_subagents] 并行执行失败：%s" % e
+        while pending or futures:
+            ready = [sp for sp in pending if all(d in results for d in sp["deps"])]
+            if not ready and not futures:
+                # 循环依赖（A 等 B、B 等 A）→ 按原顺序当作无依赖放行，并在汇总里注明
+                ready = list(pending)
+                notes.append("存在循环依赖，已按原顺序放行：%s"
+                             % "、".join(x["name"] for x in ready))
+            for sp in ready:
+                pending.remove(sp)
+                futures[pool.submit(_worker, sp)] = sp
+            if not futures:
+                break
+            done_f, _ = wait(list(futures.keys()), return_when=FIRST_COMPLETED)
+            for f in done_f:
+                sp = futures.pop(f)
+                try:
+                    res = f.result()
+                except Exception as e:                      # noqa: BLE001
+                    res = {"id": sp["id"], "name": sp["name"], "key": sp["key"],
+                           "state": "error", "task": sp["task"], "answer": "",
+                           "error": "%s: %s" % (type(e).__name__, e), "tools": [], "ms": 0,
+                           "model": sp["model"], "role": sp.get("role") or "",
+                           "deliverable": sp.get("deliverable") or "",
+                           "deps": list(sp["deps"]), "send_to": list(sp["send_to"])}
+                results[sp["key"]] = res
+                # 定向投递：把结论放进目标子智能体的收件箱（依赖它的下一批会直接读到）
+                if res.get("state") == "done" and sp["send_to"]:
+                    with lock:
+                        for tgt in sp["send_to"]:
+                            inboxes.setdefault(tgt, []).append({
+                                "from": sp["name"], "text": res.get("answer") or "",
+                                "t": time.time()})
+    finally:
+        try:
+            pool.shutdown(wait=True)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("pool shutdown 失败", exc_info=True)
+
+    # ---- 质量监督员：审全部交付物，不通过就打回给对应子智能体重做 ----
+    review_log = []
+
+    def _review_once(rnd):
+        rid = "rv%d" % rnd
+        rname = "质量监督员" if rnd == 1 else "质量监督员（复核 %d）" % rnd
+        _emit({"type": "subagent", "id": rid, "name": rname, "state": "run",
+               "role": "审核员",
+               "text": "正在审查 %d 个子智能体的交付物…" % len(specs)})
+        lines = []
+        if shared_text:
+            lines.append("【共同约束】" + shared_text)
+        for sp in specs:
+            r = results.get(sp["key"]) or {}
+            lines.append("\n■ %s（角色：%s｜交付物：%s｜状态：%s）\n  结论：%s"
+                         % (sp["name"], sp.get("role") or "-",
+                            sp.get("deliverable") or "-",
+                            "完成" if r.get("state") == "done" else "失败",
+                            (r.get("answer") or r.get("error") or "（无）")[:1500]))
+        if review_criteria:
+            lines.append("\n【主智能体给的验收标准】" + review_criteria)
+        acc = []
+        err = ""
+        try:
+            from . import deepseek_client as _ds
+            for kind, val in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": "\n".join(lines)}], _DEFAULT_MODEL, api_key,
+                    [], lambda _n, _a: "（质量监督员不需要调用工具）",
+                    max_rounds=2, temperature=0.2, max_tokens=2048, thinking=False,
+                    system_prompt=_REVIEW_SYS,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if kind == "content" and val:
+                    acc.append(str(val))
+                elif kind == "error":
+                    err = str(val)
+        except Exception as e:                              # noqa: BLE001
+            err = "%s: %s" % (type(e).__name__, e)
+        txt = "".join(acc).strip()
+        data = _parse_json_obj(txt)
+        out = {"round": rnd, "pass": True, "score": None, "issues": [],
+               "note": "", "raw": txt[:1200]}
+        if err:
+            out["note"] = "审核员调用失败：" + clip_text(err, 200)
+        elif not isinstance(data, dict):
+            out["note"] = "审核员输出无法解析为 JSON，本轮不拦"
+        else:
+            out["pass"] = bool(data.get("pass", True))
+            try:
+                out["score"] = int(data.get("score"))
+            except Exception:                               # noqa: BLE001
+                out["score"] = None
+            iss = data.get("issues")
+            if isinstance(iss, list):
+                for it in iss[:12]:
+                    if isinstance(it, dict):
+                        out["issues"].append({
+                            "who": clip_text(it.get("who") or it.get("name") or "", 40),
+                            "problem": clip_text(it.get("problem") or it.get("issue") or "", 200),
+                            "fix": clip_text(it.get("fix") or it.get("suggest") or "", 200),
+                        })
+            if out["issues"]:
+                out["pass"] = False
+        ans = ("通过（%s 分）" % out["score"]) if out["pass"] else (
+            "不通过：%d 处问题" % len(out["issues"]))
+        if out["note"]:
+            ans += "｜" + out["note"]
+        _emit({"type": "subagent", "id": rid, "name": rname, "role": "审核员",
+               "state": "done" if out["pass"] else "error",
+               "text": ans[:200], "answer": ans})
+        return out
+
+    if review_on and len(specs) >= 2:
+        for rnd in range(1, review_rounds + 2):
+            rvres = _review_once(rnd)
+            review_log.append(rvres)
+            if rvres.get("pass"):
+                break
+            if rnd > review_rounds:
+                break
+            # 打回：issues 里的 who 对到子任务 → 重做它 + 它的下游（下游是基于旧结论做的，也得跟着改）
+            hit = []
+            hit_issue = {}
+            for it in rvres.get("issues") or []:
+                k = _match_key(it.get("who") or "", specs)
+                if k and k in results and k not in hit:
+                    hit.append(k)
+                    hit_issue[k] = it
+            if not hit:
+                break
+            grew = True
+            while grew:
+                grew = False
+                for sp in specs:
+                    if sp["key"] not in hit and any(d in hit for d in sp["deps"]):
+                        hit.append(sp["key"])
+                        grew = True
+            # 按依赖顺序重做：先被点名的，再下游
+            left = list(hit)
+            guard = 0
+            while left and guard < 30:
+                guard += 1
+                for k in list(left):
+                    sp = spec_by_key[k]
+                    if not all((d not in hit) or (d not in left) for d in sp["deps"]):
+                        continue
+                    it = hit_issue.get(k) or {}
+                    extra = ("【质量监督员打回，请按意见修改后重新交付】\n问题：%s\n修改要求：%s\n"
+                             "你上一版结论：%s"
+                             % (it.get("problem") or "上游改了，请按最新上游结论同步更新",
+                                it.get("fix") or "-",
+                                clip_text(results[k].get("answer") or "", 1200)))
+                    new_res = _worker(sp, extra=extra)
+                    new_res["revised"] = True
+                    results[k] = new_res
+                    if sp["send_to"]:
+                        with lock:
+                            for tgt in sp["send_to"]:
+                                inboxes.setdefault(tgt, []).append({
+                                    "from": sp["name"] + "（修订版）",
+                                    "text": new_res.get("answer") or "", "t": time.time()})
+                    left.remove(k)
+            if left:
+                break
+
+    results_list = []
+    for sp in specs:
+        r = results.get(sp["key"])
+        if not isinstance(r, dict):
+            r = {"id": sp["id"], "name": sp["name"], "key": sp["key"], "state": "error",
+                 "task": sp["task"], "answer": "", "error": "没有拿到执行结果",
+                 "tools": [], "ms": 0, "model": sp["model"],
+                 "role": sp.get("role") or "", "deliverable": sp.get("deliverable") or "",
+                 "deps": list(sp["deps"]), "send_to": list(sp["send_to"])}
+        results_list.append(r)
 
     dur_ms = int((time.time() - t_all) * 1000)
-    n_err = sum(1 for r in results if r["state"] == "error")
+    n_err = sum(1 for r in results_list if r.get("state") == "error")
+    n_ok = len(results_list) - n_err
+    n_retry = sum(1 for r in results_list if r.get("retried"))
+    n_rev = sum(1 for r in results_list if r.get("revised"))
 
     # ---- 记进 RSI 账本（和沙箱任务同一套落盘）----
     try:
         from . import sandbox_ledger
         sandbox_ledger.record_subagents({
             "prompt": "并行子智能体 × %d：%s" % (
-                len(results), "；".join(r["name"] for r in results[:8])),
-            "subagents": results,
+                len(results_list), "；".join(r["name"] for r in results_list[:8])),
+            "subagents": results_list,
             "duration_ms": dur_ms,
+            "review": (review_log[-1] if review_log else None),
+            "review_rounds": len(review_log),
         })
     except Exception:                                       # noqa: BLE001
         logger.warning("[subagent] 写账本失败", exc_info=True)
 
     # ---- 汇总给主智能体 ----
-    parts = ["【并行子智能体结果】共 %d 个，用时 %.1f 秒（成功 %d / 失败 %d）"
-             % (len(results), dur_ms / 1000.0, len(results) - n_err, n_err)]
-    for r in results:
+    head = ("【并行子智能体结果】共 %d 个，用时 %.1f 秒（成功 %d / 失败 %d"
+            % (len(results_list), dur_ms / 1000.0, n_ok, n_err))
+    if n_retry:
+        head += "，重试 %d" % n_retry
+    if n_rev:
+        head += "，审核打回重做 %d" % n_rev
+    head += "）"
+    parts = [head]
+    if notes:
+        parts.append("（调度提示：" + "；".join(notes[:5]) + "）")
+    for r in results_list:
+        tag = ""
+        if r.get("role"):
+            tag += "｜角色：%s" % r["role"]
+        if r.get("deps"):
+            tag += "｜依赖：%s" % "、".join(r["deps"])
+        if r.get("revised"):
+            tag += "｜审核后已重做"
+        if r.get("retried"):
+            tag += "｜重试过"
         if r["state"] == "error":
-            parts.append("\n■ %s（失败）\n  任务：%s\n  错误：%s"
-                         % (r["name"], clip_text(r["task"], 160),
+            parts.append("\n■ %s（失败%s）\n  任务：%s\n  错误：%s"
+                         % (r["name"], tag, clip_text(r["task"], 160),
                             clip_text(r["error"], 300)))
         else:
-            parts.append("\n■ %s（%.1fs · 用了 %s）\n  任务：%s\n  结论：%s"
+            parts.append("\n■ %s（%.1fs · 用了 %s%s）\n  任务：%s\n  结论：%s"
                          % (r["name"], r["ms"] / 1000.0,
-                            "、".join(r["tools"][:8]) or "无工具",
+                            "、".join(r["tools"][:8]) or "无工具", tag,
                             clip_text(r["task"], 160), r["answer"][:2000]))
-    parts.append("\n（以上是各子智能体的独立结论，请综合后回复用户；"
-                 "需要文件/成品时以子智能体实际产出的为准。）")
+    if review_log:
+        last = review_log[-1]
+        parts.append("\n【质量监督员审核】%s%s"
+                     % ("通过" if last.get("pass") else "未通过（已达返工轮次上限，"
+                        "主智能体可决定是否改派）",
+                        ("｜得分 %s" % last["score"]) if last.get("score") is not None else ""))
+        if last.get("note"):
+            parts.append("  说明：%s" % last["note"])
+        for it in (last.get("issues") or [])[:8]:
+            parts.append("  · [%s] %s → 建议：%s"
+                         % (it.get("who") or "?", it.get("problem") or "-",
+                            it.get("fix") or "-"))
+        if len(review_log) > 1:
+            parts.append("  共审核 %d 轮，打回 %d 轮" % (len(review_log), len(review_log) - 1))
+    parts.append("\n（以上是各子智能体的结论 + 审核意见，请综合后回复用户；"
+                 "需要文件/成品时以子智能体实际产出的为准；"
+                 "若审核未通过或有人失败，你可以按意见再派一轮或自己补做。）")
     return "\n".join(parts)

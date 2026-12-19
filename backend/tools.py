@@ -3605,34 +3605,71 @@ _SPAWN_SCHEMA = {
     "function": {
         "name": "spawn_subagents",
         "description": (
-            "【并行子智能体】主智能体一次派出多个子智能体**并行**干活"
-            "（走云端 DeepSeek 模型，不占本地显存）。派几个由你决定。\n"
-            "· 每个子智能体拿到完整对话上下文 + 并行进度板，"
-            "能调用和主智能体一样的工具（可用 tools 白名单限定这个子任务能用哪些）；\n"
+            "【并行子智能体 · 协同班组】主智能体一次派出一支子智能体班组干活"
+            "（走云端 DeepSeek 模型，不占本地显存），派几个由你决定。\n"
+            "· 每个子智能体有 name（名字）/ role（角色）/ task（任务）/ deliverable（交付物要求），"
+            "拿到完整对话上下文 + 并行进度板，能调用和主智能体一样的工具（可用 tools 白名单限定）；\n"
+            "· **依赖**：depends_on 写清它等谁 —— 依赖满足才开工，互不依赖的自动并行（不用你分两批）；\n"
+            "· **传话**：send_to 写清它的结论要交给谁 —— 完成后结论会直接进对方的收件箱；\n"
+            "· **审核**：默认会派一个「质量监督员」审全部交付物，不通过会自动打回给对应子智能体重做"
+            "（review.max_rounds 控制返工轮数，默认 1）；\n"
+            "· 子智能体失败会自动重试 1 次；仍失败会在汇总里标出来，由你决定改派；\n"
             "· 子智能体不能问用户（ask_user 不可用），也不会再派子智能体；\n"
-            "· 返回各子智能体的结论汇总，你据此综合回复用户。\n"
-            "适合：多个彼此不依赖的子任务（同时查几块资料 / 分别起草几段 / 并行排查几个方向）。"
-            "有前后依赖的事不要并行派。"
+            "· 返回各子智能体的结论 + 审核意见，你据此综合回复用户。\n"
+            "⚠️ 使用规则（必须遵守）：\n"
+            "1) 只在有 **至少 2 个** 子任务时用；只给 1 个任务会被直接拒绝"
+            "（单任务没有并行收益，你自己直接调工具做）。\n"
+            "2) 有先后的用 depends_on 连起来（例：写稿 depends_on 查数据）；互不依赖的就并行。\n"
+            "3) 多个子任务必须基于同一前提（同一出发点 / 同一行程基线 / 同一份数据）时，"
+            "用 shared 写清共同约束，每个子智能体都会收到；不要指望它们自己对齐。\n"
+            "4) 每个子智能体做完后，同伴的进度板上能看到它的结论；想定向交付就用 send_to。\n"
+            "5) 有成品产出（Word/PPT/Excel/代码）时，用 review.criteria 写清验收标准，"
+            "让质量监督员照着审。"
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "tasks": {
                     "type": "array",
-                    "description": "要并行派出的子任务列表（数量由你决定）",
+                    "description": "要并行派出的子任务列表（至少 2 个，数量由你决定）",
                     "items": {
                         "type": "object",
                         "properties": {
                             "name": {"type": "string",
                                      "description": "子智能体名字，短一点，如「查价格」「写方案」"},
+                            "role": {"type": "string",
+                                     "description": "角色（如：研究员 / 路线规划师 / 撰稿人 / 审核员）"},
                             "task": {"type": "string",
                                      "description": "这个子智能体要独立完成的子任务（写清要求与产出）"},
+                            "deliverable": {"type": "string",
+                                            "description": "交付物要求（交什么、几条、多长、必须包含什么）"},
+                            "depends_on": {"type": "array", "items": {"type": "string"},
+                                           "description": ("依赖哪些子智能体（填它们的 name）。"
+                                                           "依赖满足才开工；不填=立刻和其他任务并行")},
+                            "send_to": {"type": "array", "items": {"type": "string"},
+                                        "description": ("做完后把结论定向交给谁（填 name）。"
+                                                        "不填=只进公共进度板，谁都能看到")},
                             "tools": {"type": "array", "items": {"type": "string"},
                                       "description": "只允许这个子智能体用的工具名；不填=全量工具"},
                             "model": {"type": "string",
                                       "description": "可选：子智能体用的云端模型（deepseek-flash / deepseek-v4-pro）"},
                         },
                         "required": ["task"],
+                    },
+                },
+                "shared": {"type": "string",
+                           "description": ("可选：所有子任务共同的约束/前提（如「从广州民航职业技术学院"
+                                           "花都赤坭校区出发」「行程日期 12-20 一日游」「已确认的 3 个点位」）。"
+                                           "会原样附给每个子智能体，保证它们口径一致。")},
+                "review": {
+                    "type": "object",
+                    "description": ("可选：质量监督员审核（默认开）。不通过会自动打回给对应子智能体重做。"
+                                    "传 {\"enabled\": false} 可关闭；max_rounds 是返工轮数上限（默认 1，最大 3）；"
+                                    "criteria 写验收标准（如「必须含时间/地址/交通方式」）。"),
+                    "properties": {
+                        "enabled": {"type": "boolean"},
+                        "max_rounds": {"type": "integer"},
+                        "criteria": {"type": "string"},
                     },
                 },
                 "model": {"type": "string",

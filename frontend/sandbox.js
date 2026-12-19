@@ -165,7 +165,8 @@
        ".sbx-srow.err{border-color:#fecaca;background:#fff7f7}",
        ".sbx-srow.open{border-color:#818cf8;background:#eef2ff}",
        ".sbx-sic{flex:none;width:14px;text-align:center}",
-       ".sbx-sname{flex:0 1 auto;max-width:34%;font-weight:700;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        ".sbx-sname{flex:0 1 auto;max-width:34%;font-weight:700;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        ".sbx-srole{flex:none;padding:0 5px;border-radius:6px;background:#eef2ff;color:#4f46e5;font-size:10px;font-weight:600;white-space:nowrap}",
        ".sbx-spbar{flex:1 1 60px;min-width:40px;height:4px;border-radius:2px;background:#e2e8f0;overflow:hidden}",
        ".sbx-spbar i{display:block;height:100%;border-radius:2px;background:#6366f1;transition:width .3s}",
        ".sbx-spbar i.ok{background:#22c55e}",
@@ -352,7 +353,7 @@
     var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
     var i, j;
     var bx = Math.round(W * 0.40);        // 分支节点所在列
-    var spineX = bx - 30;                 // 树干（竖线）
+    var spineX = bx - 46;                 // 树干（竖线）· 右侧留出 34px 给依赖/传话连线
     var tiny = H < 260;                   // 画布被压得很矮时（卡片模式 + 预览同时开着）省掉标题、贴着顶画
     var ROW_MIN = 70;                     // 一行分支的最小高度：名字(20)+进度条(26)+圆点链(42)+文字(60)
     var top = tiny ? 8 : 84;
@@ -411,6 +412,13 @@
       ctx.font = "600 12px " + FONT;
       ctx.fillStyle = "#64748b";
       ctx.fillText("⑂ 并行调度 · " + subs.length + " 个子智能体", W - 20, 34);
+      // 图例：虚线=依赖（谁等谁）  实线=传结论（谁把结论交给谁）
+      ctx.font = "10.5px " + FONT;
+      ctx.fillStyle = "#16a34a";
+      ctx.fillText("━━ 传结论", W - 20, 51);
+      var _w1 = ctx.measureText("━━ 传结论").width;
+      ctx.fillStyle = "#6366f1";
+      ctx.fillText("┄┄ 依赖", W - 20 - _w1 - 10, 51);
     }
 
     for (i = 0; i < maxN; i++) {
@@ -516,6 +524,53 @@
       ctx.font = "11.5px " + FONT;
       ctx.fillStyle = s.state === "error" ? "#dc2626" : "#475569";
       ctx.fillText(fitText(ctx, cleanSubText(cur), xEnd - x0), x0, y + 58);
+    }
+
+    // ★ 2026-12-20：协同连线 —— 依赖（谁等谁，虚线）/ 结论传递（谁把结论交给谁，实线）
+    function _sIdx(nm) {
+      var q, s2 = String(nm || "");
+      if (!s2) return -1;
+      for (q = 0; q < maxN; q++) if (subs[q].name === s2) return q;
+      for (q = 0; q < maxN; q++) {
+        var sn = String(subs[q].name || "");
+        if (sn && (sn.indexOf(s2) >= 0 || s2.indexOf(sn) >= 0)) return q;
+      }
+      return -1;
+    }
+    function _sLink(yFrom, yTo, color, dashed) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 1.6;
+      if (dashed) ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(bx - 13, yFrom);
+      ctx.bezierCurveTo(bx - 30, yFrom, bx - 30, yTo, bx - 14, yTo);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(bx - 13, yTo);
+      ctx.lineTo(bx - 20, yTo - 4);
+      ctx.lineTo(bx - 20, yTo + 4);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.restore();
+    }
+    for (i = 0; i < maxN; i++) {
+      var sL = subs[i], cyL = top + i * rowH + 22, q2;
+      var dArr = sL.deps || [];
+      for (q2 = 0; q2 < dArr.length; q2++) {
+        var di = _sIdx(dArr[q2]);
+        if (di < 0 || di === i) continue;
+        _sLink(top + di * rowH + 22, cyL, "#6366f1", true);
+      }
+      var tArr = sL.send_to || [];
+      for (q2 = 0; q2 < tArr.length; q2++) {
+        var ti = _sIdx(tArr[q2]);
+        if (ti < 0 || ti === i) continue;
+        _sLink(cyL, top + ti * rowH + 22, "#16a34a", false);
+      }
     }
     if (hasMore) {
       ctx.textAlign = "left";
@@ -1344,6 +1399,9 @@
       tl.subs.push(s);
     }
     if (u.name) s.name = String(u.name);
+    if (u.role) s.role = String(u.role);
+    if (u.deps && u.deps.length) s.deps = u.deps;
+    if (u.send_to && u.send_to.length) s.send_to = u.send_to;
     if (u.state) s.state = u.state;
     if (u.text) s.text = String(u.text).slice(0, 300);
     if (u.answer) s.answer = String(u.answer).slice(0, 600);
@@ -1395,6 +1453,7 @@
       h += '<div class="sbx-srow ' + cls + (open ? " open" : "") + '" data-sid="' + sbxEsc(s.id) + '">' +
              '<span class="sbx-sic">' + ico + '</span>' +
              '<span class="sbx-sname">' + sbxEsc(s.name || "子智能体") + '</span>' +
+             (s.role ? '<span class="sbx-srole">' + sbxEsc(s.role) + '</span>' : '') +
              '<span class="sbx-spbar"><i class="' + cls + '" style="width:' + pct + '%"></i></span>' +
              '<span class="sbx-smeta">' + stps.length + ' 步' + (s.ms ? ' · ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</span>' +
              '<span class="sbx-scar">' + (open ? "▾" : "▸") + '</span>' +
@@ -1404,6 +1463,9 @@
         h += '<div class="sbx-sdet">' +
              '<div class="sbx-sdmeta">状态：' + stt + ' · 步骤 ' + stps.length +
                (s.ms ? ' · 耗时 ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</div>';
+        if (s.role) h += '<div class="sbx-sdmeta">角色：' + sbxEsc(s.role) + '</div>';
+        if (s.deps && s.deps.length) h += '<div class="sbx-sdmeta">依赖：' + sbxEsc(s.deps.join("、")) + '</div>';
+        if (s.send_to && s.send_to.length) h += '<div class="sbx-sdmeta">结论交给：' + sbxEsc(s.send_to.join("、")) + '</div>';
         if (stps.length) {
           for (j = 0; j < stps.length; j++) {
             var q = stps[j];

@@ -82,7 +82,8 @@ def test_parallel_fake():
 
     assert "并行子智能体结果" in r and "共 2 个" in r, r[:200]
     assert "甲" in r and "乙" in r
-    assert len(seen_models) == 2, seen_models
+    # 2 个子智能体 + 1 次质量监督员审核（2026-12-20 协同升级后默认带审核）
+    assert len(seen_models) >= 2, seen_models
     subs = [e for e in evs if isinstance(e, dict) and e.get("type") == "subagent"]
     states = [e.get("state") for e in subs]
     assert "start" in states and "done" in states, states
@@ -103,12 +104,13 @@ def test_failure_recorded():
         evs = []
         ctx = {"ds_key": "sk-test-not-real", "history": [], "emit_ui": evs.append,
                "subagent_board": {}}
-        r = subagent.run({"tasks": [{"name": "丙", "task": "会失败的任务"}]}, ctx, [])
+        r = subagent.run({"tasks": [{"name": "丙", "task": "会失败的任务"},
+                                   {"name": "丁", "task": "也会失败的任务"}]}, ctx, [])
     finally:
         ds.chat_stream_with_tools = orig
     assert "失败" in r, r
     errs = [e for e in evs if isinstance(e, dict) and e.get("state") == "error"]
-    assert errs and errs[0].get("name") == "丙", evs
+    assert any(e.get("name") == "丙" for e in errs), evs
 
 
 def test_record_subagents_ledger():
