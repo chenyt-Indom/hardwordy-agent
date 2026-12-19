@@ -174,29 +174,38 @@
         ".sbx-subs.fold .sbx-scaret{transform:rotate(-90deg)}",
         ".sbx-slbody{display:grid;grid-template-rows:1fr;opacity:1;overflow:hidden;transition:grid-template-rows .3s cubic-bezier(.4,0,.2,1),opacity .24s ease}",
         ".sbx-subs.fold .sbx-slbody{grid-template-rows:0fr;opacity:0}",
-        ".sbx-slinner{min-height:0;max-height:168px;overflow:auto;padding:2px 0 2px}",
-        ".sbx-sitem{overflow:hidden}",
+        ".sbx-slinner{min-height:0;max-height:200px;overflow:auto;padding:3px 2px 4px;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;align-items:start}",
+        ".sbx-sitem{overflow:hidden;min-width:0;border-radius:10px}",
         ".sbx-sdet{display:grid;grid-template-rows:0fr;overflow:hidden;transition:grid-template-rows .28s cubic-bezier(.4,0,.2,1)}",
         ".sbx-sitem.open .sbx-sdet{grid-template-rows:1fr}",
         ".sbx-sdetin{min-height:0;overflow:hidden}",
         ".sbx-siss{flex:none;padding:0 5px;border-radius:6px;background:#fee2e2;color:#b91c1c;font-size:10px;font-weight:700;white-space:nowrap}",
        ".sbx-slst{font-weight:400;color:#64748b}",
        ".sbx-sltip{margin-left:auto;font-weight:400;font-size:11px;color:#94a3b8}",
-       ".sbx-srow{display:flex;align-items:center;gap:6px;padding:4px 8px;margin-bottom:4px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;cursor:pointer;font-size:12px;line-height:1.5}",
-       ".sbx-srow:hover{border-color:#a5b4fc;background:#f5f7ff}",
-       ".sbx-srow.ok{border-color:#bbf7d0}",
-       ".sbx-srow.err{border-color:#fecaca;background:#fff7f7}",
-       ".sbx-srow.open{border-color:#818cf8;background:#eef2ff}",
-       ".sbx-sic{flex:none;width:14px;text-align:center}",
-        ".sbx-sname{flex:0 1 auto;max-width:34%;font-weight:700;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+       ".sbx-srow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:'ava info car' 'bar bar bar' 'meta meta meta';align-items:center;gap:5px 8px;padding:7px 9px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;font-size:12px;line-height:1.4;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:border-color .18s,background .18s,box-shadow .18s}",
+       ".sbx-srow:hover{border-color:#a5b4fc;background:#f8f9ff;box-shadow:0 3px 10px rgba(99,102,241,.14)}",
+        ".sbx-sava{grid-area:ava;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;background:linear-gradient(135deg,#94a3b8,#cbd5e1);flex:none}",
+        ".sbx-srow.run .sbx-sava{background:linear-gradient(135deg,#6366f1,#818cf8)}",
+        ".sbx-srow.ok .sbx-sava{background:linear-gradient(135deg,#16a34a,#4ade80)}",
+        ".sbx-srow.err .sbx-sava{background:linear-gradient(135deg,#dc2626,#f87171)}",
+        ".sbx-sinfo{grid-area:info;min-width:0;display:flex;flex-direction:column;gap:2px}",
+        ".sbx-snmline{display:flex;align-items:center;gap:4px;min-width:0}",
+        ".sbx-sroles{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}",
+".sbx-srow.ok{border-color:#bbf7d0;background:#fbfffc}",
+        ".sbx-srow.err{border-color:#fecaca;background:#fff8f8}",
+        ".sbx-srow.open{border-color:#818cf8;background:#f3f5ff;box-shadow:0 3px 12px rgba(99,102,241,.2)}",
+        ".sbx-sic{flex:none;width:12px;font-size:10px;text-align:center}",
+        ".sbx-sname{flex:0 1 auto;min-width:0;font-weight:700;color:#1e293b;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
         ".sbx-srole{flex:none;padding:0 5px;border-radius:6px;background:#eef2ff;color:#4f46e5;font-size:10px;font-weight:600;white-space:nowrap}",
-       ".sbx-spbar{flex:1 1 60px;min-width:40px;height:4px;border-radius:2px;background:#e2e8f0;overflow:hidden}",
+       ".sbx-spbar{grid-area:bar;height:4px;border-radius:2px;background:#e2e8f0;overflow:hidden}",
        ".sbx-spbar i{display:block;height:100%;border-radius:2px;background:#6366f1;transition:width .3s}",
        ".sbx-spbar i.ok{background:#22c55e}",
        ".sbx-spbar i.err{background:#dc2626}",
-       ".sbx-smeta{flex:none;font-size:11px;color:#64748b;white-space:nowrap}",
-       ".sbx-scar{flex:none;font-size:11px;color:#64748b}",
-        ".sbx-sdetin{margin-left:14px;padding:5px 8px 7px;border-left:3px solid #a5b4fc;border-radius:0 8px 8px 0;background:#fff;font-size:11.5px;color:#334155;max-height:190px;overflow:auto}",
+       ".sbx-smeta{grid-area:meta;font-size:10.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+       ".sbx-scar{grid-area:car;align-self:start;font-size:11px;color:#64748b}",
+        ".sbx-sitem.open{grid-column:1/-1}",
+        ".sbx-sitem.open .sbx-srow{border-bottom-left-radius:0;border-bottom-right-radius:0}",
+        ".sbx-sdetin{margin:0;padding:6px 10px 8px;border:1px solid #c7d2fe;border-top:0;border-radius:0 0 10px 10px;background:#fff;font-size:11.5px;color:#334155;max-height:190px;overflow:auto}",
         ".sbx-sdmeta{margin-bottom:4px;color:#64748b}",
         /* ★ 2026-12-21：质检未通过时逐条列出「谁 / 问题 / 建议」 */
         ".sbx-sdrev{margin:5px 0;padding:5px 7px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca}",
@@ -215,7 +224,7 @@
        ".sbx-sderr{color:#b91c1c}",
        ".sbx-sdans b,.sbx-sderr b{display:block;margin-bottom:2px;font-size:11px;color:#64748b}",
        /* 卡片模式地方小：列表 / 详情再压矮一点，别把画布和预览挤没了 */
-        ".sbx-ov.card .sbx-slinner{max-height:104px}",
+        ".sbx-ov.card .sbx-slinner{max-height:118px;grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}",
         ".sbx-ov.card .sbx-sdetin{max-height:120px}",
       "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
     ].join("\n");
@@ -1523,9 +1532,9 @@
       ov.subs.innerHTML =
         '<div class="sbx-slhd" data-a="subsfold">' +
           '<span class="sbx-scaret">▾</span>' +
-          '<span>🧩 子智能体 <b class="sbx-slcnt"></b> 个</span>' +
+          '<span>👥 子智能体名单 <b class="sbx-slcnt"></b> 人</span>' +
           '<span class="sbx-slst"></span>' +
-          '<span class="sbx-sltip">点标题折叠 / 展开 · 点一行看详情</span>' +
+          '<span class="sbx-sltip">点标题折叠 / 展开 · 点员工卡看详情</span>' +
         '</div>' +
         '<div class="sbx-slbody"><div class="sbx-slinner"></div></div>';
       B = ov._subBox = {
@@ -1559,10 +1568,14 @@
         el.className = "sbx-sitem";
         el.innerHTML =
           '<div class="sbx-srow">' +
-            '<span class="sbx-sic"></span><span class="sbx-sname"></span>' +
-            '<span class="sbx-srole" hidden></span><span class="sbx-siss" hidden></span>' +
-            '<span class="sbx-spbar"><i></i></span><span class="sbx-smeta"></span>' +
+            '<span class="sbx-sava"></span>' +
+            '<span class="sbx-sinfo">' +
+              '<span class="sbx-snmline"><span class="sbx-sname"></span><span class="sbx-sic"></span></span>' +
+              '<span class="sbx-sroles"><span class="sbx-srole" hidden></span><span class="sbx-siss" hidden></span></span>' +
+            '</span>' +
             '<span class="sbx-scar">▸</span>' +
+            '<span class="sbx-spbar"><i></i></span>' +
+            '<span class="sbx-smeta"></span>' +
           '</div>' +
           '<div class="sbx-sdet"><div class="sbx-sdetin"></div></div>';
         el.firstChild.setAttribute("data-sid", s.id);
@@ -1570,6 +1583,7 @@
         it = B.items[s.id] = {
           el: el, row: el.firstChild,
           ic: el.querySelector(".sbx-sic"), nm: el.querySelector(".sbx-sname"),
+          ava: el.querySelector(".sbx-sava"),
           role: el.querySelector(".sbx-srole"), iss: el.querySelector(".sbx-siss"),
           bar: el.querySelector(".sbx-spbar i"), meta: el.querySelector(".sbx-smeta"),
           car: el.querySelector(".sbx-scar"), det: el.querySelector(".sbx-sdetin"),
@@ -1585,13 +1599,16 @@
       it.row.className = "sbx-srow " + cls + (open ? " open" : "");
       it.ic.textContent = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
       it.nm.textContent = s.name || "子智能体";
+      it.ava.textContent = String(s.name || "员").replace(/\s+/g, "").slice(0, 1) || "员";
+      it.ava.title = (s.name || "子智能体") + (s.role ? " · " + s.role : "");
       it.role.textContent = s.role || "";
       it.role.hidden = !s.role;
       it.iss.hidden = !nIss;
       if (nIss) it.iss.textContent = "⚠ " + nIss + " 处问题";
       it.bar.style.width = pct + "%";
       it.bar.className = cls;
-      it.meta.textContent = stps.length + " 步" + (s.ms ? " · " + (s.ms / 1000).toFixed(1) + "s" : "");
+      it.meta.textContent = (cls === "err" ? "失败" : (cls === "ok" ? "已完成" : "进行中")) +
+        " · " + stps.length + " 步" + (s.ms ? " · " + (s.ms / 1000).toFixed(1) + "s" : "");
       it.car.textContent = open ? "▾" : "▸";
       // 详情：内容没变就不动它（免得把正在跑的展开动画打断 / 把滚动条弹回顶部）
       var sig = open ? [s.state, stps.length, s.ms || 0, s.answer || "", s.error || "",
