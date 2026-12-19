@@ -77,7 +77,7 @@
     st.id = "sbxStyle";
     st.textContent = [
       /* 聊天区小画布 */
-      ".sbx-mini{margin:10px 0 4px;border:1px solid #e2e8f0;border-radius:12px;background:#fbf9f3;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,.05)}",
+      ".sbx-mini{flex:0 0 auto;margin:10px 0 4px;border:1px solid #e2e8f0;border-radius:12px;background:#fbf9f3;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,.05)}",
       ".sbx-mhd{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12.5px;color:#334155;background:#f1f5f9;border-bottom:1px solid #e2e8f0}",
       ".sbx-mhd b{font-weight:700}",
       ".sbx-grow{flex:1 1 auto}",
