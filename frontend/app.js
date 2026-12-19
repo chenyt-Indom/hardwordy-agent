@@ -3403,6 +3403,17 @@
     if (!a) return;
     const url = fixApiUrl(a.getAttribute("href") || a.href || "");
     if (url.indexOf("/api/") !== 0) return;
+    // 2026-12-19 用户报「点这个按钮没法直接打开」：Office 文档点一下 = 用本机
+    // 程序直接打开（后端 os.startfile），不再走「另存为」/浏览器下载。
+    const _relM = /[?&]rel=([^&]+)/.exec(url);
+    let _rel = "";
+    if (_relM) { try { _rel = decodeURIComponent(_relM[1]); } catch (e) { _rel = _relM[1]; } }
+    if (_rel && /\.(docx?|xlsx?|pptx?)$/i.test(_rel)
+        && window.__Artifacts && typeof window.__Artifacts.openWithSystem === "function") {
+      e.preventDefault();
+      window.__Artifacts.openWithSystem(_rel);
+      return;
+    }
     const api = bridgeApi();
     if (!api || typeof api.save_file !== "function") return;   // 浏览器：默认下载
     e.preventDefault();
