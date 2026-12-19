@@ -2372,6 +2372,8 @@
       '<div class="sbx-room">' +
         '<div class="sbx-room-mem"></div>' +
         '<div class="sbx-room-msgs"></div>' +
+        // ★ 2026-12-23：待发送卡片（和主输入框共用同一份队列：可堆叠 / 折叠 / 拖动 / 改了立刻转达）
+        '<div class="pendq pendq-room" data-pendq></div>' +
         '<div class="sbx-room-in">' +
           '<input class="sbx-room-inp" type="text" placeholder="在群里说句话 / 安排任务（回车发送）">' +
           '<button class="sbx-room-send" type="button">发送</button>' +
@@ -2396,6 +2398,11 @@
       var t = String(e.inp.value || "").trim();
       if (!t) return;
       e.inp.value = "";
+      if (window.SharedInput) window.SharedInput.set("", e.inp);
+      // ★ 2026-12-23（用户要求）：协作室发指令 = **立刻响应**（immediate）——
+      //   正在跑就打断当前轮、保留上一轮记忆与已完成情况，按新要求调整；
+      //   同时变成一张「待发送卡片」（可折叠 / 拖动 / 发了还能改）。
+      if (window.PendingQ) { window.PendingQ.submit(t, { immediate: true }); return; }
       fetch("/api/sandbox/room/send", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: t })
@@ -2422,6 +2429,8 @@
       e.inp.focus();
     });
     host._roomEls = e;
+    try { if (window.PendingQ) window.PendingQ.render(); } catch (e0) {}
+    try { if (window.SharedInput) window.SharedInput.set(window.SharedInput.get(), null); } catch (e0) {}
     return e;
   }
   function _roomPull(host, force) {

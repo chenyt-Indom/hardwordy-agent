@@ -7920,10 +7920,32 @@
   window.__sendChatText = function (text) {
     try {
       inputEl.value = String(text || "");
+      if (window.SharedInput) window.SharedInput.set(inputEl.value, inputEl);
       if (typeof autoGrow === "function") autoGrow();
       send();
       return true;
     } catch (e) { return false; }
+  };
+  // ★ 2026-12-23（用户要求）：正在跑的时候用户又发来新指令 → **立刻响应**：
+  //   打断当前这一轮（保留上一轮的记忆 + 已完成的情况），把新要求当成下一轮接着发。
+  //   和「■ 终止」的区别：终止 = 作废；这里 = 中途调整，历史里写的是「按新要求调整，别推翻重做」。
+  let _interjectText = "";
+  window.__chatBusy = function () { return !!streaming; };
+  window.__interjectText = function (text) {
+    const t = String(text || "").trim();
+    if (!t) return false;
+    if (!streaming) return window.__sendChatText(t);
+    _interjectText = t;
+    aborted = true;
+    pausedNow = false;
+    try { abortCtl && abortCtl.abort(); } catch (e) { /* 忽略 */ }
+    try {
+      fetch("/api/chat/stop", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+    } catch (e) { /* 忽略 */ }
+    return true;
   };
   async function send() {
     // ★ 2026-11-23：用户直接发新消息 → 上一次的「暂停断点」就作废了（按钮一并收起）
@@ -7940,6 +7962,7 @@
     if (text && isBillAsk(text) && !imgB64.length && !videoB64) {
       addMsg("user", text);
       inputEl.value = ""; autoGrow();
+      if (window.SharedInput) window.SharedInput.set("", inputEl);
       await showBillCard(7);
       return;
     }
@@ -8016,6 +8039,7 @@
     }
     images = []; videoB64 = null; docs = []; renderAttachments();
     inputEl.value = ""; autoGrow();
+    if (window.SharedInput) window.SharedInput.set("", inputEl);
     // 任务已经开始做了，「抄近道」提示条就该收起来（它只在动手之前有用）
     hideTaskReuse();
     await doSend(promptText, media.length ? media : null, docPayload);
@@ -9685,6 +9709,17 @@
         if (typeof showToast === "function") {
           showToast(keepP ? "已暂停，点「▶ 继续」接着写" : "已暂停");
         }
+      } else if (aborted && _interjectText) {
+        // ★ 2026-12-23（用户要求）：用户中途调整了要求 —— **不是作废**。
+        //   已完成的成果、上下文记忆全部保留，只让模型按新要求调整后接着做。
+        answerBubble.classList.remove("empty-answer");
+        const _keepI = String(answer || "").trim();
+        const _markI = "〔用户中途调整要求〕上一轮执行中老板发来了新指令：「" + _interjectText
+          + "」。已完成的成果和上面的内容都保留（不要推翻重做、不要当作废）；"
+          + "请按新要求调整任务，接着把事做完。";
+        answerBubble.textContent = _keepI ? _keepI + "\n\n" + _markI : _markI;
+        history.push({ role: "assistant", content: answerBubble.textContent });
+        try { persistSession(); } catch (e) { /* 落盘失败不影响使用 */ }
       } else if (aborted || (err && err.name === "AbortError")) {
         // 用户点了「■ 终止」：把已经生成出来的部分留着，别报成错误
         answerBubble.classList.remove("empty-answer");
@@ -9724,6 +9759,16 @@
       streaming = false;
       _hardStall = false;
       abortCtl = null;
+      // ★ 2026-12-23（用户要求）：这一轮收尾后 ——
+      //   ① 有「中途调整」的新指令 → 立刻接着发（保留记忆和已完成情况）；
+      //   ② 否则看有没有堆着的「待发送」卡片 → 自动接着发。
+      if (_interjectText) {
+        const _itTxt = _interjectText;
+        _interjectText = "";
+        setTimeout(function () { try { window.__sendChatText(_itTxt); } catch (e) {} }, 60);
+      } else if (window.PendingQ && typeof window.PendingQ.onRoundEnd === "function") {
+        try { window.PendingQ.onRoundEnd(); } catch (e) {}
+      }
       // 2026-11-09：不管正常结束、被终止、还是流卡住，**必须把闪烁光标清掉**。
       //   原来 aborted 分支不碰气泡，结果"内容停一半 + 光标一直闪"。
       try {
@@ -9911,8 +9956,24 @@
     } catch (e) { /* 后端没起 / 老版本没这个接口 → 忽略 */ }
   })();
 
-  $("#sendBtn").onclick = send;
-  inputEl.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+  // ★ 2026-12-23（用户要求）：上一轮还没跑完时按回车 / 点发送 → 不是弹「等它结束」，
+  //   而是变成一张「待发送」卡片（可折叠 / 拖动排序 / ✈ 立即插入 / 跑完自动发）。
+  $("#sendBtn").onclick = function () {
+    if (window.PendingQ && window.PendingQ.busy() && String(inputEl.value || "").trim()) {
+      window.PendingQ.fromMain();
+      return;
+    }
+    send();
+  };
+  inputEl.onkeydown = (e) => {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    e.preventDefault();
+    if (window.PendingQ && window.PendingQ.busy() && String(inputEl.value || "").trim()) {
+      window.PendingQ.fromMain();
+      return;
+    }
+    send();
+  };
   function autoGrow() { inputEl.style.height = "auto"; inputEl.style.height = inputEl.scrollHeight + "px"; }
   inputEl.addEventListener("input", autoGrow);
 

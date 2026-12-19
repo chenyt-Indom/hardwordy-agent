@@ -3780,13 +3780,36 @@ def api_sandbox_room_send(payload: dict = Body(...)):
     if not text:
         return {"ok": False, "error": "消息不能为空"}
     mentions = collab_room.mention_names(text)
+    # ★ 2026-12-23（用户要求）：mid=True = 上一轮还没跑完时老板发来的「中途调整」——
+    #   保留上一轮记忆与在岗员工，主智能体按新要求调整任务（不重洗名单、不作废）
+    mid = bool((payload or {}).get("mid"))
     rec = collab_room.post("老板", "老板", text[:600], kind="user",
                            meta=({"mentions": mentions} if mentions else None))
     # ★ 2026-12-22（用户要求）：走「主智能体先思考有没有关 → 按需招人 → 相关者才回收到」，
     #   不再无条件全员回「收到！」（on_user_task 内部 15 秒去重，主对话入口再调也不会重复）
-    tr = collab_room.on_user_task(text)
+    tr = collab_room.on_user_task(text, mid=mid)
     return {"ok": True, "item": rec, "mentions": mentions, "triage": tr,
             "active": collab_room.active_members()}
+
+
+@app.post("/api/sandbox/room/update")
+def api_sandbox_room_update(payload: dict = Body(...)):
+    """★ 2026-12-23（用户要求）：发出去的指令还能改 —— 改完立刻转达给正在干的智能体。
+
+    payload: {id: 群消息 id, text: 新内容}
+    """
+    from . import collab_room
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        return {"ok": False, "error": "内容不能为空"}
+    rec = collab_room.edit_message((payload or {}).get("id"), text)
+    # 立刻让在岗员工「偷听」到修订后的要求（下一次调完工具就看到）
+    try:
+        from . import subagent as _sa_up
+        _sa_up.whisper("老板改了指令，以这条为准：" + text)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("room/update whisper 失败", exc_info=True)
+    return {"ok": True, "item": rec}
 
 
 @app.get("/api/delivery/checklist")

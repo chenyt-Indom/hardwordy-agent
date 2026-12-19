@@ -149,6 +149,39 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
     return rec
 
 
+def edit_message(mid, text: str) -> dict | None:
+    """★ 2026-12-23（用户要求）：老板发出去的指令还能改。
+
+    追加一条 kind="edit" 的修订行（to=原消息 id），recent() 读的时候用它覆盖原消息正文。
+    不重写 room.jsonl 的历史行 —— 仍然是 append-only。
+    """
+    t = str(text or "").strip()
+    if not t:
+        return None
+    try:
+        mid = int(mid)
+    except Exception:                                       # noqa: BLE001
+        return None
+    rec = {
+        "id": 0,
+        "t": round(time.time(), 3),
+        "ts": time.strftime("%H:%M:%S"),
+        "sender": "老板",
+        "role": "老板",
+        "kind": "edit",
+        "to": str(mid),
+        "text": t[:1600],
+    }
+    try:
+        with _LOCK:
+            rec["id"] = _next_id_locked()
+            _write_line(rec)
+    except Exception:                                       # noqa: BLE001
+        logger.warning("collab_room edit_message 写入失败", exc_info=True)
+        return None
+    return rec
+
+
 # =====================================================================
 # ★ 2026-12-22（用户要求）：协作室「实时流式」——
 #   每个智能体（主 / 子 / 质检）的思考过程、实时工作、进度都要能一条条流式刷出来。
@@ -274,6 +307,16 @@ def recent(limit: int = 300, since: int = 0) -> list:
     byid = {}
     merged = []
     for o in out:
+        # ★ 2026-12-23（用户要求）：老板发出去的指令还能改 —— kind=edit 是修订行，
+        #   读取时用它覆盖原消息正文（room.jsonl 仍是 append-only，不改已写的行）
+        if o.get("kind") == "edit":
+            tgt = byid.get(str(o.get("to") or ""))
+            if tgt is not None:
+                tgt["text"] = str(o.get("text") or "")
+                _mt = tgt.get("meta") if isinstance(tgt.get("meta"), dict) else {}
+                _mt["edited"] = True
+                tgt["meta"] = _mt
+            continue
         if o.get("kind") == "patch":
             tgt = byid.get(str(o.get("to") or ""))
             if tgt is not None:
@@ -312,8 +355,12 @@ def triage(text: str) -> dict:
     return {"need": False, "reason": "单一问题，主智能体直接处理即可"}
 
 
-def on_user_task(text: str) -> dict | None:
-    """用户发来一条任务：写「老板」消息 + 主智能体分诊结论。同一条 15 秒内不重复记。"""
+def on_user_task(text: str, mid: bool = False) -> dict | None:
+    """用户发来一条任务：写「老板」消息 + 主智能体分诊结论。同一条 15 秒内不重复记。
+
+    ★ 2026-12-23（用户要求）：mid=True = 用户是在**上一轮还没做完时**发来的调整指令 ——
+      不重洗在岗名单（员工继续干）、不清记忆，主智能体按新要求调整任务。
+    """
     t = _clip(text, 300)
     if not t:
         return None
@@ -331,7 +378,12 @@ def on_user_task(text: str) -> dict | None:
         tr = triage(t)
         # ★ 2026-12-22（用户要求）：**一开始只有主智能体** —— 新任务开始时在岗名单清零
         #   （只留主智能体），并让上一轮还在跑的员工线程立刻作废（世代号 +1）。
-        if looks_new_task(t):
+        if mid:
+            # ★ 2026-12-23：中途调整 —— 保留上一轮的记忆与在岗员工，不洗牌
+            post("主智能体", "协调",
+                 "收到老板的中途调整：不重洗在岗名单，上一轮的记忆和已完成的情况都保留；"
+                 "我按新要求调整任务，接着把事做完。", kind="whisper")
+        if looks_new_task(t) and not mid:
             session_reset()
             post("主智能体", "协调",
                  "新一轮开始：在岗名单清零，只留我（主智能体）；上一轮还在跑的员工立即停手。"
@@ -342,7 +394,10 @@ def on_user_task(text: str) -> dict | None:
         #   名册只当参考（「以前有过类似员工」），绝不自动 add_active。
         picked = []
         hints = pick_members(t, tr)
-        if tr.get("need"):
+        if mid:
+            think = ("思考：这是老板的中途调整（%s）—— 在岗的员工继续干、不重新招人，"
+                     "上一轮的记忆和已完成的情况都保留；我按新要求调整任务。" % tr["reason"])
+        elif tr.get("need"):
             think = ("思考：这次需要分工（%s）。在岗目前只有我；要不要派人、派几个、叫什么名字、"
                      "各自负责什么，由我按这次任务重新定%s。"
                      % (tr["reason"],
