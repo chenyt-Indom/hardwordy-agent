@@ -345,7 +345,7 @@ body {
    按钮默认带边框/内边距/系统字体，这里全部清掉，让它看起来仍是那个方块 logo。 */
 .logo {
   width: 46px; height: 46px; border-radius: 12px; display: grid;
-  place-items: center; font-size: 26px; background: linear-gradient(135deg,#4f8bf9,#7b5cf0);
+  place-items: center; font-size: 26px; background: transparent;
   border: none; padding: 0; color: #fff; font-family: inherit; line-height: 1;
   cursor: pointer; flex: 0 0 auto;
   transition: transform .18s cubic-bezier(.4,0,.2,1),
@@ -355,6 +355,7 @@ body {
    hover 是 translateY(-1px)，active 又回到 translateY(0) —— 按下瞬间整块上移 1px 再落回，
    加上侧栏同时折叠，观感就是"抖一下 + 瞬间偏移"。
    现在只用 scale 表达按压，不再有任何位移，按下/松开都只在原地缩放。 */
+.logo img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
 .logo:hover {
   transform: scale(1.05);
   box-shadow: 0 6px 18px rgba(79,139,249,.38);
