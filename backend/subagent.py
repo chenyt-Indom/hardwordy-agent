@@ -38,8 +38,10 @@ TOOL_NAME = "spawn_subagents"
 
 # 子智能体**不许**用的工具：
 #   · spawn_subagents —— 禁止嵌套（子智能体再派子智能体，数量会失控）
-#   · ask_user        —— 它要弹框等用户点，会把并行线程卡死
-_BLOCKED = {"spawn_subagents", "ask_user"}
+# ★ 2026-12-25（用户要求）：ask_user 放开了 —— 沙箱里的子智能体缺关键信息时也能问老板，
+#   走主通道弹「询问卡片」（主界面 + 协作室都看得到）；它阻塞的只是自己这条线程，
+#   主流程那边还在轮询 live_ui，卡片能正常弹出来、答完就接着做。
+_BLOCKED = {"spawn_subagents"}
 
 # =====================================================================
 # 2026-12-22（用户要求）：员工「偷听」用户中途指令 + 员工主动找主智能体对话
@@ -71,6 +73,44 @@ _TELL_MAIN_SCHEMA = {
 
 # ★ 2026-12-24（用户要求）：子智能体之间可以随时开会交流（主智能体可以不在场）——
 #   任意两个 / 多个智能体都能协同开会；涉及关键步骤 / 关键改变 → ask_main=true 请示主智能体。
+# ★ 2026-12-26（用户要求）：计划是活的 —— 子智能体可以「请示改做法」、碰壁可以「上报」
+_PROPOSE_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "propose",
+        "description": ("觉得自己的做法比主智能体原定计划更周到 → 请示主智能体。"
+                        "主智能体同意就放行实施，并把新做法写进计划（不用死守原计划）。"
+                        "content 说清你的做法为什么更周到；new_task 填你想改成的新做法（可空）。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "你的提议 + 为什么更周到"},
+                "new_task": {"type": "string", "description": "你希望改成的新任务指令（可空）"},
+                "new_deliverable": {"type": "string", "description": "新的交付要求（可空）"},
+            },
+            "required": ["content"],
+        },
+    },
+}
+
+_BLOCKER_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "report_blocker",
+        "description": ("任务碰壁（卡住 / 做不到 / 连续失败）→ 上报主智能体，"
+                        "主智能体会重新思考给出路：换做法 / 召集同伴开会 / 降级交付。"
+                        "problem 说清卡在哪；tried 写你已经试过什么。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "problem": {"type": "string", "description": "卡在哪、为什么做不下去"},
+                "tried": {"type": "string", "description": "已经试过什么（可空）"},
+            },
+            "required": ["problem"],
+        },
+    },
+}
+
 _MEET_SCHEMA = {
     "type": "function",
     "function": {
@@ -149,9 +189,10 @@ _REVIEW_SYS = (
     "（who 填上面出现的子智能体名字，也可以填它的角色）。score 是 0~10 的整数。"
 )
 
-# ★ 2026-12-24（用户要求）：多个监督员同时监督所有子智能体 —— 每个子智能体 1 个「专属监督员」，
-#   用同一套审核标准，但只审自己负责的那一份（sys prompt 前缀区分，便于日志/统计分辨）。
-_PS_REVIEW_SYS = ("你是「质量监督员」（专属监督员，只盯 1 个子智能体）。\n" + _REVIEW_SYS)
+# ★ 2026-12-24（用户要求）：多个监督员同时监督所有子智能体。
+# ★ 2026-12-25（用户要求）：**按工作量分组**派监督员 —— 不再 1 个子智能体配 1 个；
+#   一个监督员盯一组（同组的几份交付物一起审，sys prompt 前缀区分，便于日志/统计分辨）。
+_PS_REVIEW_SYS = ("你是「质量监督员」（按工作量分组，只盯你负责的那一组子智能体）。\n" + _REVIEW_SYS)
 
 
 def clip_text(v, n: int) -> str:
@@ -728,6 +769,200 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return ("【会议结论】已和 %s 开会（主智能体不在场），按讨论执行。"
                 % "、".join(p["name"] for p in peers))
 
+    # ★ 2026-12-26（用户要求）：计划是**活的**，不是定死就不改 ——
+    #   ① propose：子智能体觉得自己的做法比主智能体的计划更周到 → 请示主智能体；
+    #      主智能体同意就**放行实施**，并把新做法写进计划（spec + 进度板 + 协作室 + 通知同伴）。
+    #   ② report_blocker：任务碰壁（卡住 / 做不到 / 连续失败）→ 上报主智能体，
+    #      主智能体**重新思考**：换做法（replan）/ 召集同伴一起开会解决（meet）/ 降级交付（accept）。
+    def _ask_main_json(sys_txt, user_txt, max_tokens=420):
+        """问主智能体一次、要它回 JSON；失败回 {}。"""
+        _acc = []
+        try:
+            from . import deepseek_client as _ds
+            for _k, _v in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": user_txt}], _DEFAULT_MODEL, api_key, [],
+                    lambda _n, _a: "（裁决不需要调用工具）",
+                    max_rounds=1, temperature=0.2, max_tokens=max_tokens, thinking=False,
+                    system_prompt=sys_txt,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if _k == "content" and _v:
+                    _acc.append(str(_v))
+        except Exception:                                       # noqa: BLE001
+            logger.debug("主智能体裁决调用失败", exc_info=True)
+        return _parse_json_obj("".join(_acc)) or {}
+
+    def _apply_plan(spec, new_task="", new_deliverable="", why="", notify=None):
+        """主智能体放行 / 重新思考后：把新做法写进计划（spec + 进度板），并通知相关同伴。"""
+        ch = []
+        _nt = clip_text(new_task, 400)
+        _nd = clip_text(new_deliverable, 200)
+        if _nt and _nt != (spec.get("task") or ""):
+            spec["task"] = _nt
+            ch.append("任务指令")
+        if _nd and _nd != (spec.get("deliverable") or ""):
+            spec["deliverable"] = _nd
+            ch.append("交付要求")
+        if not ch:
+            return ""
+        with lock:
+            b = board.get(spec["id"])
+            if isinstance(b, dict):
+                if _nt:
+                    b["task"] = clip_text(_nt, 90)
+                if _nd:
+                    b["deliverable"] = clip_text(_nd, 120)
+                board[spec["id"]] = b
+        # 通知相关同伴：主智能体点名的 + 原本 send_to 的
+        _tg = list(notify or []) + list(spec.get("send_to") or [])
+        _seen = set()
+        for nm in _tg:
+            k = _match_key(nm, specs)
+            if not k or k == spec["key"] or k in _seen:
+                continue
+            _seen.add(k)
+            try:
+                with lock:
+                    inboxes.setdefault(k, []).append({
+                        "from": "主智能体 · 计划变更",
+                        "text": "「%s」的做法已调整：%s" % (
+                            spec["name"], clip_text(why or spec["task"], 220)),
+                        "t": time.time()})
+            except Exception:                               # noqa: BLE001
+                logger.debug("计划变更通知投递失败", exc_info=True)
+        try:
+            _room("主智能体", "协调",
+                  "已放行「%s」的做法调整（%s 已更新）：%s"
+                  % (spec["name"], "、".join(ch), clip_text(why or spec["task"], 160)),
+                  kind="dm", to=spec["name"])
+            _coord("计划已更新：「%s」的%s按主智能体批准的新做法执行"
+                   % (spec["name"], "、".join(ch)), state="run")
+        except Exception:                                       # noqa: BLE001
+            logger.debug("计划更新回写失败", exc_info=True)
+        return "、".join(ch)
+
+    def _propose(spec, content, new_task="", new_deliverable="", meet=False):
+        t = clip_text(content, 400)
+        if not t:
+            return "（propose：没有给 content —— 说清你的做法为什么更周到）"
+        nt = clip_text(new_task, 400)
+        nd = clip_text(new_deliverable, 200)
+        _room(spec["name"], spec.get("role") or "成员",
+              "→ 请示主智能体（提议改做法）：" + clip_text(t, 260), kind="dm", to="主智能体",
+              color=spec.get("color") or "")
+        _all = "、".join(sp["name"] for sp in specs if sp["key"] != spec["key"]) or "（无）"
+        _sys = ("你是主智能体（项目负责人）。手下员工「%s」（%s）觉得自己的做法比原定计划更周到，"
+                "来请示你。你可以同意放行（同意就按他的新做法改计划，不必死守原计划），"
+                "也可以只同意一部分或驳回。只输出 JSON，不要 Markdown："
+                "{\"approve\": true/false, \"reply\": \"对员工说的话（≤70字）\", "
+                "\"new_task\": \"放行后他的新任务指令（≤120字，可留空=按他的提议）\", "
+                "\"new_deliverable\": \"新的交付要求（可留空）\", "
+                "\"notify\": [\"要同步的同伴名字\"], \"meet\": true/false}"
+                % (spec["name"], spec.get("role") or "成员"))
+        _ut = ("【总任务】%s\n【他的原分工】%s\n【原交付要求】%s\n【他的提议】%s\n"
+               "【他想要的新做法】%s\n【其他同伴】%s\n请裁决。"
+               % (clip_text(shared_text or specs[0]["task"], 240),
+                  clip_text(spec["task"], 220), clip_text(spec.get("deliverable") or "-", 100),
+                  t, nt or "（按他的提议）", _all))
+        d = _ask_main_json(_sys, _ut)
+        rep = clip_text(d.get("reply") or "", 300)
+        if not d:
+            rep = "（主智能体没回上：先按原计划做，把你的想法写进结论）"
+            _room("主智能体", "协调", "→ 对「%s」说：%s" % (spec["name"], rep),
+                  kind="dm", to=spec["name"])
+            return "【主智能体的回复】" + rep
+        if not d.get("approve"):
+            rep = rep or "先按原计划做。"
+            _room("主智能体", "协调", "→ 对「%s」说（未放行）：%s" % (spec["name"], rep),
+                  kind="dm", to=spec["name"])
+            _coord("员工「%s」提议改做法，我没同意：%s" % (spec["name"], clip_text(rep, 120)),
+                   state="run")
+            return "【主智能体未放行 —— 按原计划执行】" + rep
+        # 同意 → 放行：把新做法写进计划
+        _nt = nt or clip_text(d.get("new_task") or "", 400)
+        if not _nt:
+            _nt = clip_text((spec.get("task") or "") + "　【主智能体已批准调整】" + t, 400)
+        _nd = nd or clip_text(d.get("new_deliverable") or "", 200)
+        _why = "%s → 新做法：%s" % (t, _nt)
+        ch = _apply_plan(spec, _nt, _nd, _why, notify=d.get("notify"))
+        try:
+            _room("主智能体", "协调", "→ 对「%s」说（已放行 ✓）：%s" % (spec["name"], rep or "同意。"),
+                  kind="dm", to=spec["name"])
+        except Exception:                                       # noqa: BLE001
+            logger.debug("放行回写失败", exc_info=True)
+        out = ("【主智能体已放行 ✓ 按新做法执行】%s\n【计划已更新（%s）】新做法：%s"
+               % (rep or "同意。", ch or "任务指令", clip_text(spec["task"], 280)))
+        # 主智能体认为需要让同伴知道 → 开一场同步会
+        if meet or d.get("meet"):
+            _wm = list(d.get("notify") or []) or list(spec.get("send_to") or [])
+            if not _wm:
+                _wm = [sp["name"] for sp in specs if sp["key"] != spec["key"]][:3]
+            if _wm:
+                try:
+                    _mr = _meet(spec, "方案变更同步", _wm,
+                                "主智能体已批准：%s → %s" % (clip_text(t, 120), clip_text(_nt, 140)))
+                    out += "\n【方案同步会】" + clip_text(_mr, 300)
+                except Exception:                               # noqa: BLE001
+                    logger.debug("方案变更同步会失败", exc_info=True)
+        return out
+
+    def _blocker(spec, problem, tried=""):
+        p = clip_text(problem, 400)
+        if not p:
+            return "（report_blocker：没有给 problem —— 说清卡在哪、为什么做不下去）"
+        tr = clip_text(tried, 300)
+        _room(spec["name"], spec.get("role") or "成员",
+              "⚠ 碰壁上报：" + clip_text(p, 260), kind="dm", to="主智能体",
+              color=spec.get("color") or "")
+        _all = "、".join(sp["name"] for sp in specs if sp["key"] != spec["key"]) or "（无）"
+        _sys = ("你是主智能体（项目负责人）。手下员工「%s」（%s）干活碰壁了，向你上报。"
+                "请你重新思考并给一条出路，三选一：\n"
+                "· replan：换一种做法 / 缩小范围 / 换工具 —— 填 new_task（他接下来怎么做，≤120字）\n"
+                "· meet：需要和同伴一起商量 —— 填 meet_with（同伴名字）和 topic\n"
+                "· accept：接受当前结果 / 降级交付 —— 填 new_deliverable\n"
+                "只输出 JSON，不要 Markdown：{\"decision\": \"replan|meet|accept\", "
+                "\"reply\": \"对员工说的话（≤70字）\", \"new_task\": \"...\", "
+                "\"new_deliverable\": \"...\", \"meet_with\": [\"名字\"], \"topic\": \"...\"}"
+                % (spec["name"], spec.get("role") or "成员"))
+        _ut = ("【总任务】%s\n【他的分工】%s\n【交付要求】%s\n【碰壁情况】%s\n【已经试过】%s\n"
+               "【其他同伴】%s\n请重新思考，给出路。"
+               % (clip_text(shared_text or specs[0]["task"], 240), clip_text(spec["task"], 220),
+                  clip_text(spec.get("deliverable") or "-", 100), p, tr or "（没说）", _all))
+        d = _ask_main_json(_sys, _ut)
+        if not d:
+            rep = "（主智能体没回上：换一种做法再试；把卡住的地方写进结论）"
+            _room("主智能体", "协调", "→ 对「%s」说：%s" % (spec["name"], rep),
+                  kind="dm", to=spec["name"])
+            return "【主智能体的回复】" + rep
+        dec = str(d.get("decision") or "").strip().lower()
+        rep = clip_text(d.get("reply") or "", 300)
+        _nt = clip_text(d.get("new_task") or "", 400)
+        _nd = clip_text(d.get("new_deliverable") or "", 200)
+        _coord("员工「%s」碰壁上报（%s），我重新思考后：%s"
+               % (spec["name"], clip_text(p, 80), rep or dec or "-"), state="run")
+        try:
+            _room("主智能体", "协调", "→ 对「%s」说（重新思考后）：%s" % (spec["name"], rep or dec or "-"),
+                  kind="dm", to=spec["name"])
+        except Exception:                                       # noqa: BLE001
+            logger.debug("碰壁回复回写失败", exc_info=True)
+        out = "【主智能体重新思考后的指示】" + (rep or dec or "换一种做法再试。")
+        if dec == "meet":
+            _wm = [str(x) for x in (d.get("meet_with") or []) if str(x).strip()]
+            _keys = [k for k in (_match_key(x, specs) for x in _wm) if k and k != spec["key"]]
+            if not _keys:
+                _keys = [sp["key"] for sp in specs if sp["key"] != spec["key"]][:3]
+            _wm2 = [spec_by_key[k]["name"] for k in _keys]
+            if _wm2:
+                try:
+                    _mr = _meet(spec, clip_text(d.get("topic") or "碰壁求助", 60), _wm2,
+                                "我卡在：%s；已经试过：%s" % (clip_text(p, 160), tr or "-"))
+                    out += "\n【碰壁会商】" + clip_text(_mr, 300)
+                except Exception:                               # noqa: BLE001
+                    logger.debug("碰壁会商失败", exc_info=True)
+        ch = _apply_plan(spec, _nt, _nd, "碰壁重规划：%s → %s" % (clip_text(p, 120), _nt or _nd))
+        if ch:
+            out += "\n【计划已更新（%s）】新做法：%s" % (ch, clip_text(spec["task"], 280))
+        return out
+
     # ★ 2026-12-22（用户要求）：开会**自动触发**（不需要用户指示）——
     #   一开工主智能体就主持一场「开工会议」：员工各说一句自己的想法，主智能体当场裁决
     #   （采纳 / 修正 / 授权），会议内容**流式**写进协作室（kind=meeting / meeting_say / meeting_end），
@@ -815,6 +1050,50 @@ def _run_impl(arguments, context, ui_events=None) -> str:
               "开始执行：" + clip_text(_sp["task"], 120), kind="task",
               color=_sp.get("color") or "")
 
+    # ★ 2026-12-25（用户要求）：监督员按「工作量」派发 —— 不再 1 个子智能体配 1 个监督员。
+    #   把每个子任务折算成「工作量单位」（任务描述 + 交付物的字数 ÷ 120，至少 0.5），
+    #   再按总工作量决定派几个监督员（1~3 个）：
+    #     · 只有 1~2 个子任务 → 1 个监督员盯全部
+    #     · 工作量越大 → 组数越多（每名监督员大约扛 6 个单位）
+    #   分组用「贪心均衡」：工作量大的先挑，放进当前最轻的那一组（各组负载尽量持平）。
+    def _rv_groups():
+        _n = len(specs)
+        if not _n:
+            return []
+
+        def _wl(sp):
+            return max(0.5, (len(sp.get("task") or "")
+                             + len(sp.get("deliverable") or "")) / 120.0)
+
+        _wls = [_wl(sp) for sp in specs]
+        _total = sum(_wls)
+        _g = 1 if _n <= 2 else int(_total / 6.0 + 0.999)
+        _g = max(1, min(3, _g, _n))
+        _order = sorted(range(_n), key=lambda i2: -_wls[i2])
+        _buckets = [[] for _ in range(_g)]
+        _loads = [0.0] * _g
+        for i2 in _order:
+            k = min(range(_g), key=lambda q: _loads[q])
+            _buckets[k].append(i2)
+            _loads[k] += _wls[i2]
+        out = []
+        for k in range(_g):
+            if not _buckets[k]:
+                continue
+            nm = "质量监督员" if _g == 1 else "质量监督员·%d组" % (k + 1)
+            out.append({"name": nm, "specs": [specs[i2] for i2 in sorted(_buckets[k])]})
+        return out
+
+    _RVG = _rv_groups()
+    _RV_NAME = {}
+    for _g0 in _RVG:
+        for _sp0 in _g0["specs"]:
+            _RV_NAME[_sp0["key"]] = _g0["name"]
+
+    def _rv_of(sp):
+        """★ 2026-12-25（用户要求）：这个子智能体归哪个监督员管 —— 按工作量分组，不再每人一个。"""
+        return _RV_NAME.get(sp["key"], "质量监督员")
+
     # ★ 2026-12-21：主智能体先亮出「作战方案」（谁并行 / 谁等谁 / 谁把结论交给谁 / 谁验收）
     try:
         _plan = []
@@ -829,9 +1108,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             if sp.get("deliverable"):
                 _p += "　｜交付：%s" % clip_text(sp["deliverable"], 60)
             _plan.append(_p)
-        # ★ 2026-12-24（用户要求）：监督必不可少 —— 只要有子智能体就一定有监督，
-        #   而且是「1 个子智能体配 1 个专属监督员」并行实时监督。
-        _rvtxt = ("质量监督员：开（%d 名，每人 1 个专属监督员）" % max(1, len(specs))
+        # ★ 2026-12-24（用户要求）：监督必不可少 —— 只要有子智能体就一定有监督。
+        # ★ 2026-12-25（用户要求）：监督员**按工作量派发**（不再 1 个子智能体 1 个），
+        #   方案里直接写清楚「谁盯哪几个」。
+        _rvtxt = ("质量监督员：开（按工作量派 %d 名：%s）"
+                  % (max(1, len(_RVG)),
+                     "；".join("%s 盯 %s" % (g0["name"], "、".join(x["name"] for x in g0["specs"]))
+                               for g0 in _RVG) or "-")
                   + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
         _par = [sp["name"] for sp in specs if not sp["deps"]]
         _coord("方案：共 %d 个子任务，先并行 %d 个（%s）；%s"
@@ -845,7 +1128,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
               % (len(specs),
                  "、".join("%s（%s）" % (sp["name"], sp.get("role") or "成员")
                           for sp in specs[:8]),
-                 "｜质量监督员：开（%d 名专属）" % max(1, len(specs)) if (review_on and specs) else ""),
+                  "｜质量监督员：开（按工作量派 %d 名）" % max(1, len(_RVG)) if (review_on and specs) else ""),
               kind="plan")
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 派活消息失败", exc_info=True)
@@ -875,10 +1158,6 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-21（用户要求）：质量监督员**及时**质检 —— 员工每完成一步就异步看一眼，
     #   发现跑偏立刻叫停并纠正（纠正意见塞进该员工的收件箱，下一步它就会读到）。
     #   员工**不等待**质检（这里是后台线程，不阻塞它继续干活）。
-    def _rv_of(sp):
-        """★ 2026-12-24（用户要求）：每个子智能体配一个**专属监督员** ——
-        多个监督员同时在岗，实时盯着各自的员工（同时监督所有子智能体）。"""
-        return "质量监督员·%s" % sp["name"]
 
     def _mid_check(spec, step_text):
         _rn = _rv_of(spec)
@@ -1007,8 +1286,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         sub_ctx["subagent"] = {"id": sid, "name": name}
         # 子智能体内部工具的事件由 _exec 统一转发（避免直接写主通道乱序）
         sub_ctx["emit_ui"] = None
-        # 子智能体不能弹框问用户：ask 直接回空
-        sub_ctx["ask"] = lambda *_a, **_k: []
+        # ★ 2026-12-25（用户要求）：沙箱里的子智能体也能问老板 —— 复用主通道弹询问卡片
+        #   （主界面能看到，协作室里同时会留一张 ❓ 卡片）；没有主通道时回空，不卡死。
+        def _sub_ask(payload=None, *_a, **_k):
+            _pa = ctx.get("ask")
+            if callable(_pa):
+                return _pa(payload or {})
+            return []
+        sub_ctx["ask"] = _sub_ask
+        # 子智能体提问不受「深度询问第一轮至少 5~7 个」那条约束（它是缺信息才问 1~3 个）
+        sub_ctx["ask_mode"] = "quick"
         _last_board = {"snap": ""}
         seen_inbox = {"n": 0}
         # ★ 2026-12-22：这一轮员工「偷听」到哪儿了（用户中途说的话，下一次调完工具就附上）
@@ -1043,6 +1330,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 return _meet(spec, _ta.get("topic") or _ta.get("title") or "",
                              _wm, _ta.get("message") or _ta.get("say") or "",
                              bool(_ta.get("ask_main")))
+            # ★ 2026-12-26（用户要求）：请示改做法 / 碰壁上报
+            if tname == "propose":
+                _ta = targs if isinstance(targs, dict) else {}
+                return _propose(spec, _ta.get("content") or _ta.get("message") or "",
+                                _ta.get("new_task") or "", _ta.get("new_deliverable") or "",
+                                bool(_ta.get("meet")))
+            if tname == "report_blocker":
+                _ta = targs if isinstance(targs, dict) else {}
+                return _blocker(spec, _ta.get("problem") or _ta.get("content") or "",
+                                _ta.get("tried") or "")
             if tname in _BLOCKED:
                 return "子智能体不能调用 %s（需要和用户交互 / 不允许嵌套调度）。" % tname
             if spec["allow"] is not None and tname not in spec["allow"]:
@@ -1121,7 +1418,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         head += "，只负责完成下面这个子任务。\n"
         pl = [head,
               "· 可以调用给你的工具；做完用简洁中文给出结论（要点式，300 字以内），不要复述过程。",
-              "· 不要调用 ask_user（主智能体负责和用户沟通）。"]
+              "· 真缺关键信息（不问就会做错）→ 可以调用 ask_user 问老板：会弹「询问卡片」，"
+              "主界面和协作室都能看到，答完你接着做。一次只问最关键的 1~3 个；"
+              "能自己合理决定的就别问，别把该干的活推回给老板。"]
         if spec.get("deliverable"):
             pl.append("· 交付物要求：%s —— 必须满足它再交差。" % spec["deliverable"])
         if spec["deps"]:
@@ -1139,6 +1438,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                   "「with」留空 = 找主智能体开会。")
         pl.append("· 涉及**关键步骤 / 关键改变**（改方案、改交付物、改风格口径）→ "
                   "调 meet（ask_main=true）或 tell_main 请示主智能体，得到回复再改。")
+        pl.append("· 觉得自己的做法比原定计划**更周到** → 调 propose 请示主智能体；"
+                  "它同意就放行并改计划（计划是活的，不必从头到尾死守原计划）。")
+        pl.append("· 任务**碰壁**（卡住 / 做不到 / 连续失败）→ 调 report_blocker 上报主智能体，"
+                  "它会重新思考：换做法 / 召集同伴开会 / 降级交付 —— 别硬撑也别闷头瞎试。")
         pl.append("· 用户可能中途发新指令：你每次调完工具后若看到「用户刚说的（你偷听到了）」，"
                   "以用户最新要求为准调整做法，并在结论里说明你改了什么。")
         sys_prompt = "\n".join(pl) + (
@@ -1195,7 +1498,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             from . import deepseek_client as _ds
             for kind, val in _ds.chat_stream_with_tools(
                     msgs, spec["model"], api_key,
-                    schemas_for(tool_schemas, spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA], _exec,
+                    schemas_for(tool_schemas, spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA,
+                                                               _PROPOSE_SCHEMA, _BLOCKER_SCHEMA], _exec,
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
                     max_tokens=4096, thinking=True,
                     system_prompt=sys_prompt,
@@ -1311,24 +1615,27 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ---- 质量监督员：审全部交付物，不通过就打回给对应子智能体重做 ----
     review_log = []
 
-    # ★ 2026-12-24（用户要求）：**多个监督员同时监督所有子智能体** ——
-    #   每个子智能体配 1 个专属监督员「质量监督员·<名字>」，并发审它的交付物，
-    #   并专门核对「有没有偏离主智能体的方案」。
-    def _per_spec_review(rnd):
+    # ★ 2026-12-25（用户要求）：**按工作量分组派监督员** —— 一个监督员盯一组
+    #   （不再 1 个子智能体配 1 个），组内几份交付物一起审，并核对「有没有偏离主智能体的方案」。
+    #   只有 1 组时，_review_once 里那次「总审核」已经审过全部交付物了，这里不再重复调。
+    def _group_review(rnd):
         outs = {}
+        if len(_RVG) <= 1:
+            return outs
         plan_lines = ["· %s（%s）：%s%s" % (
             sp["name"], sp.get("role") or "成员", clip_text(sp["task"], 120),
             ("｜交付：%s" % clip_text(sp.get("deliverable") or "", 60))
             if sp.get("deliverable") else "") for sp in specs[:12]]
 
-        def _one(sp):
+        def _one(grp):
+            gname = grp["name"]
+            gspecs = grp["specs"]
             try:
-                r = results.get(sp["key"]) or {}
-                rn = _rv_of(sp)
                 try:
-                    _room(rn, "审核员",
-                          "🛡 专属监督（第 %d 轮）：正在审「%s」的交付物（同时核对是否偏离主智能体方案）…"
-                          % (rnd, sp["name"]), kind="monitor")
+                    _room(gname, "审核员",
+                          "🛡 监督（第 %d 轮）：正在审 %d 个子智能体 —— %s（同时核对是否偏离主智能体方案）…"
+                          % (rnd, len(gspecs), "、".join(x["name"] for x in gspecs)),
+                          kind="monitor")
                 except Exception:                           # noqa: BLE001
                     pass
                 _ln = []
@@ -1337,11 +1644,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 _ln.append("【主智能体的方案（判断有没有偏离它）】\n总任务：%s\n共同约束：%s\n分工：\n%s"
                            % (clip_text(shared_text or (specs[0]["task"] if specs else ""), 300),
                               clip_text(shared_text or "-", 200), "\n".join(plan_lines)))
-                _ln.append("\n■ %s（角色：%s｜交付物：%s｜状态：%s）\n  结论：%s"
-                           % (sp["name"], sp.get("role") or "-", sp.get("deliverable") or "-",
-                              "完成" if r.get("state") == "done" else "失败",
-                              (r.get("answer") or r.get("error") or "（无）")[:1500]))
-                _ln.append("\n只审「%s」这一份；issues 里的 who 只填「%s」。" % (sp["name"], sp["name"]))
+                for sp in gspecs:
+                    r = results.get(sp["key"]) or {}
+                    _ln.append("\n■ %s（角色：%s｜交付物：%s｜状态：%s）\n  结论：%s"
+                               % (sp["name"], sp.get("role") or "-", sp.get("deliverable") or "-",
+                                  "完成" if r.get("state") == "done" else "失败",
+                                  (r.get("answer") or r.get("error") or "（无）")[:1500]))
+                _ln.append("\n你负责上面这 %d 个子智能体；issues 里的 who 填对应子智能体的名字。"
+                           % len(gspecs))
                 if review_criteria:
                     _ln.append("\n【主智能体给的验收标准】" + review_criteria)
                 _acc = []
@@ -1349,7 +1659,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 for _k, _v in _ds.chat_stream_with_tools(
                         [{"role": "user", "content": "\n".join(_ln)}], _DEFAULT_MODEL, api_key,
                         [], lambda _n, _a: "（质量监督员不需要调用工具）",
-                        max_rounds=1, temperature=0.2, max_tokens=900, thinking=False,
+                        max_rounds=1, temperature=0.2, max_tokens=1200, thinking=False,
                         system_prompt=_PS_REVIEW_SYS,
                         should_stop=stop_cb if callable(stop_cb) else None):
                     if _k == "content" and _v:
@@ -1360,32 +1670,36 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     _o["pass"] = bool(_d.get("pass", True))
                     _iss = _d.get("issues")
                     if isinstance(_iss, list):
-                        for it in _iss[:6]:
+                        for it in _iss[:8]:
                             if isinstance(it, dict):
                                 _o["issues"].append({
-                                    "who": sp["name"],
+                                    "who": clip_text(
+                                        it.get("who") or (gspecs[0]["name"] if len(gspecs) == 1 else ""),
+                                        40),
                                     "problem": clip_text(it.get("problem") or it.get("issue") or "", 200),
                                     "fix": clip_text(it.get("fix") or it.get("suggest") or "", 200),
                                 })
                     if _o["issues"]:
                         _o["pass"] = False
-                outs[sp["key"]] = _o
+                for sp in gspecs:
+                    outs[sp["key"]] = _o
                 try:
-                    _room(rn, "审核员",
-                          "审核（专属）：%s｜%s"
+                    _room(gname, "审核员",
+                          "审核（按组）：%s｜%s"
                           % ("通过" if _o["pass"] else "不通过（%d 处）" % len(_o["issues"]),
-                             sp["name"]), kind="review")
+                             "、".join(x["name"] for x in gspecs)), kind="review")
                 except Exception:                           # noqa: BLE001
                     pass
             except Exception:                               # noqa: BLE001
-                logger.debug("专属监督员审核失败", exc_info=True)
+                logger.debug("分组监督员审核失败", exc_info=True)
 
-        _ths = [threading.Thread(target=_one, args=(sp,), daemon=True) for sp in specs]
+        _ths = [threading.Thread(target=_one, args=(grp,), daemon=True) for grp in _RVG]
         for _t in _ths:
             _t.start()
         for _t in _ths:
             _t.join(timeout=90)
         return outs
+
 
     def _review_once(rnd):
         rid = "rv%d" % rnd
@@ -1468,25 +1782,30 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                         })
             if out["issues"]:
                 out["pass"] = False
-        # ★ 2026-12-24（用户要求）：多个专属监督员并发审核各自负责的子智能体 → 结果并入总审核
+        # ★ 2026-12-25（用户要求）：监督员按工作量分组 → 每组只审自己那几个人，
+        #   结果并入总审核（同一组的结论只并一次，不重复记问题）。
         try:
-            _ps = _per_spec_review(rnd)
-            for sp in specs:
-                _o = _ps.get(sp["key"])
+            _ps = _group_review(rnd)
+            for _g in _RVG:
+                _gs = _g.get("specs") or []
+                if not _gs:
+                    continue
+                _o = _ps.get(_gs[0]["key"])
                 if not _o:
                     continue
                 if not _o.get("pass"):
                     out["pass"] = False
                     if _o.get("issues"):
-                        for it in _o["issues"][:6]:
+                        for it in _o["issues"][:8]:
                             if len(out["issues"]) < 24:
                                 out["issues"].append(it)
                     elif len(out["issues"]) < 24:
                         out["issues"].append({
-                            "who": sp["name"], "problem": "专属监督员判不通过",
+                            "who": _gs[0]["name"],
+                            "problem": "监督员（%s）判不通过" % _g.get("name", "质量监督员"),
                             "fix": "按主智能体方案核对后重做"})
         except Exception:                                   # noqa: BLE001
-            logger.debug("多监督员并发审核合并失败", exc_info=True)
+            logger.debug("分组监督员审核合并失败", exc_info=True)
         ans = ("通过（%s 分）" % out["score"]) if out["pass"] else (
             "不通过：%d 处问题" % len(out["issues"]))
         if out["note"]:

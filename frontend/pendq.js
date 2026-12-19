@@ -123,6 +123,9 @@
     var it = { id: seq++, text: t, st: "wait", fold: false, editing: false, rid: 0 };
     items.push(it);
     render();
+    // ★ 2026-12-25（用户要求）：opts.hold = 强制先排队（协作室回车在任务运行中走这条：
+    //   就算 busy() 状态有偏差，也绝不打断当前轮）
+    if (opts && opts.hold) return it;
     if (!busy() || (opts && opts.immediate)) sendItem(it);
     return it;
   }

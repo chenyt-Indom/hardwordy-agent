@@ -111,14 +111,14 @@ def test_force_review_and_multi_supervisors():
     # ① 强制开：传 enabled=False 仍然有审核
     assert any(x["kind"] == "review" and x["sender"] == "质量监督员" for x in items), \
         "传 review.enabled=false 后监督员不该消失"
-    # ② 多个专属监督员（每个子智能体 1 个）同时出现
+    # ② ★ 2026-12-25（用户要求）：监督员按工作量派发 —— 2 个子任务 = 1 个监督员盯全部，
+    #    不再 1 个子智能体配 1 个专属监督员
     rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("质量监督员·")}
-    assert ("质量监督员·甲" in rvs) and ("质量监督员·乙" in rvs), rvs
-    # ③ 专属监督员的监控 / 审核消息进协作室
-    assert any(x["sender"] == "质量监督员·甲" and x["kind"] in ("monitor", "review")
-               for x in items)
-    assert any(x["sender"] == "质量监督员·乙" and x["kind"] in ("monitor", "review")
-               for x in items)
+    assert not rvs, "2 个子任务不该再派「一人一个」专属监督员：%s" % rvs
+    assert any(x["sender"] == "质量监督员" and x["kind"] == "review" for x in items)
+    # ③ 方案里写明「按工作量派 N 名」
+    plans = [x["text"] for x in items if x["kind"] in ("plan", "triage") or "方案" in str(x.get("text"))]
+    assert any("按工作量派 1 名" in t for t in plans), plans[:3]
     # ④ 重要产出：done 带完整详细内容（>300 字）+ important 标记
     dns = [x for x in items if x["kind"] == "done"]
     assert dns, "没有 done 重要产出消息"
@@ -131,10 +131,10 @@ def test_force_review_and_multi_supervisors():
 
 
 def test_single_subagent_still_supervised():
-    """review=False（bool 形式）也不许关监督；每个子智能体都有专属监督员。
+    """review=False（bool 形式）也不许关监督；工作量不大时 1 个监督员盯全部（按工作量派发）。
 
     注：subagent.run 本身要求 ≥2 个子任务才派（单任务会被拒），所以这里用 2 个任务，
-    验证「review=False 仍然强制审」+「每人 1 个专属监督员」。
+    验证「review=False 仍然强制审」+「不再一人一个监督员」。
     """
     _reset()
     _MEET_CALLED["n"] = 0
@@ -144,10 +144,12 @@ def test_single_subagent_still_supervised():
     ], False)
     assert any(x["kind"] == "review" and x["sender"] == "质量监督员" for x in items), \
         "传 review=False 时也必须审"
-    assert any(str(x.get("sender") or "").startswith("质量监督员·丁") for x in items), \
-        "丁 没有专属监督员"
-    assert any(str(x.get("sender") or "").startswith("质量监督员·戊") for x in items), \
-        "戊 没有专属监督员"
+    # ★ 2026-12-25（用户要求）：监督员按工作量派发 —— 这点工作量只派 1 个，不搞「一人一个」
+    assert not [x for x in items if str(x.get("sender") or "").startswith("质量监督员·")], \
+        "工作量不大时不该派多个监督员"
+    # 主智能体的派活消息里写清了「按工作量派 N 名」
+    assert any("按工作量派 1 名" in str(x.get("text") or "") for x in items), \
+        "派活消息没写监督员是按工作量派的"
 
 
 def test_subagents_meeting_without_main():
@@ -176,13 +178,38 @@ def test_subagents_meeting_without_main():
                for x in items), "关键改变没有请示主智能体"
 
 
+def test_supervisors_dispatched_by_workload():
+    """★ 2026-12-25（用户要求）：监督员按「工作量」派发 —— 活多就多派几个，活少就 1 个。
+
+    6 个重任务（每个任务描述 ~200 字）→ 总工作量 ≈ 10 个单位 → 派 2 组监督员
+    （质量监督员·1组 / 质量监督员·2组），每组盯 3 个，不再一人一个。
+    """
+    _reset()
+    _MEET_CALLED["n"] = 0
+    heavy = "请围绕这个子任务做完整调研并给出可核对的依据与结论。" * 8
+    tasks = [{"name": "员%d" % i, "role": "研究员", "task": heavy,
+              "deliverable": "一份 300 字的小结 + 3 条可核实来源"} for i in range(6)]
+    items = _run(tasks, {"enabled": True})
+    rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("质量监督员·")}
+    assert ("质量监督员·1组" in rvs) and ("质量监督员·2组" in rvs), rvs
+    assert len(rvs) >= 2 and len(rvs) <= 3, rvs        # 最多 3 组
+    # 不再是「每人一个专属监督员」（6 个人只派了 2~3 个）
+    assert not any(str(x.get("sender") or "").startswith("质量监督员·员") for x in items), rvs
+    # 每组都发了「监督（第 1 轮）」的巡检 / 审核消息
+    for gname in rvs:
+        assert any(x["sender"] == gname and x["kind"] in ("monitor", "review") for x in items), gname
+    # 派活消息里写明按工作量派了几名
+    assert any(("按工作量派 %d 名" % len(rvs)) in str(x.get("text") or "") for x in items), \
+        "派活消息没写清按工作量派了几名监督员：%s" % rvs
+
+
 if __name__ == "__main__":
     try:
         sys.stdout.reconfigure(errors="replace")
     except Exception:                                       # noqa: BLE001
         pass
     _tests = [test_force_review_and_multi_supervisors, test_single_subagent_still_supervised,
-              test_subagents_meeting_without_main]
+              test_subagents_meeting_without_main, test_supervisors_dispatched_by_workload]
     _ok = 0
     for _t in _tests:
         try:

@@ -3634,10 +3634,10 @@ _SPAWN_SCHEMA = {
              "名册里的旧员工只是参考，**不会自动上岗**。要不要派人、派几个、叫什么名字、"
              "各自负责什么，都必须由你按**这次任务**重新定（重新调用老员工也要重写 role/task/deliverable，"
              "不能照搬上次的分工）。\n"
-              "7) **监督必不可少（强制）**：只要有子智能体就一定开监督（传 enabled=false 也无效）；"
-              "每个子智能体配 1 个专属监督员（质量监督员·<名字>）实时盯它的每一步、"
-              "核对是否偏离你的方案；总质量监督员最后审全部交付物并打回重做。"
-              "有成品时把 review.criteria 写清。\n"
+               "7) **监督必不可少（强制）**：只要有子智能体就一定开监督（传 enabled=false 也无效）；"
+                "⚠️ 监督员**按工作量派发**（不是 1 个子智能体配 1 个）：系统按各子任务的工作量自动分成 1~3 组，"
+               "每组 1 个监督员（质量监督员·N组）实时盯它那一组的每一步、核对是否偏离你的方案；"
+               "总质量监督员最后审全部交付物并打回重做。有成品时把 review.criteria 写清。\n"
               "8) 子智能体之间可以随时用 meet 开会（主智能体可不在场）；涉及关键步骤 / 关键改变"
               "时会请示你（tell_main）。"
         ),
@@ -9477,6 +9477,11 @@ def _do_ask_user(arguments, context=None):
 
     # ---------- 深度询问的两道代码层兜底（见函数说明）----------
     session = str((context or {}).get("session") or "")
+    # ★ 2026-12-25（用户要求）：沙箱里的子智能体也能问老板 —— 它的提问次数单独计数，
+    #   不和主智能体的「第几轮」混在一起（否则主智能体第二轮会被误判成「重复问」）。
+    _sub_ctx = (context or {}).get("subagent") or {}
+    if _sub_ctx:
+        session = session + "#sub:" + str(_sub_ctx.get("id") or _sub_ctx.get("name") or "")
     deep = str((context or {}).get("ask_mode") or "").lower() == "deep"
     g = _ASK_GUARD.setdefault(session, {"calls": 0, "rejected": 0, "asked": []})
     # ⚠️⚠️ **第二轮起：不许重复问**（2026-09-23 实测：模型第二轮把"受众/页数/风格"又问了一遍，
@@ -9515,13 +9520,35 @@ def _do_ask_user(arguments, context=None):
     g["calls"] += 1
     # 记下这一轮问过什么 —— 下一轮的"不许复问"就靠它比对（见上面的去重）
     g.setdefault("asked", []).extend([q["question"] for q in norm])
+    # ★ 2026-12-25（用户要求）：询问卡片在「协作室 / 沙箱」和「主界面」都看得到 ——
+    #   先把问题写进协作室（沙箱半屏里的群聊消息流），弹框本身照旧走主通道。
+    _who = str(_sub_ctx.get("name") or "主智能体")
+    _who_role = "子智能体" if _sub_ctx else "主智能体"
+    try:
+        from . import collab_room as _cr_ask
+        _qlines = ["%d. %s" % (_i, _q["question"]) for _i, _q in enumerate(norm[:10], 1)]
+        _cr_ask.post(_who, _who_role,
+                     "❓ 需要老板确认（%d 个问题）—— 回答会走询问卡片，主界面 / 沙箱都能看到：\n%s"
+                     % (len(norm), "\n".join(_qlines)),
+                     kind="ask", meta={"questions": norm})
+    except Exception:                                       # noqa: BLE001
+        logger.debug("ask 写协作室失败", exc_info=True)
     answers = ask({"questions": norm,
                    "hint": ("🔍 深度询问：模型可以多轮追问，问透为止。"
                             "填完它就接着做；不想答的直接跳过。"
                             if deep
                             else "💬 快速了解：只问最关键的几条，答完就开工。"
                                  "不想答的直接跳过。")})
+    def _room_ans(txt: str) -> None:
+        """把「老板怎么答的」也写回协作室 —— 沙箱里能顺着那张 ❓ 卡片看到结果。"""
+        try:
+            from . import collab_room as _cr_ask2
+            _cr_ask2.post(_who, _who_role, txt, kind="ask_ok")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("ask 回答写协作室失败", exc_info=True)
+
     if not answers:
+        _room_ans("⏭ 老板没回答（关掉了询问卡片）—— 按最合理的默认假设继续做")
         return ("用户没有回答（可能直接关掉了弹框）。请**按最合理的默认假设继续做**，"
                 "并在回答开头明确写出你替他假设了哪些条件，方便他纠正。")
     # ⚠️ 2026-09-28 实测：用户"打开了提问框但一条都没填"时，answers 是**非空列表**、
@@ -9532,9 +9559,19 @@ def _do_ask_user(arguments, context=None):
         _filled = [a for a in answers
                    if str((a.get("answer") if isinstance(a, dict) else a) or "").strip()]
         if not _filled:
+            _room_ans("⏭ 老板打开了询问卡片但一条都没填 —— 按最合理的默认假设继续做")
             return ("用户打开了提问框但**一条都没填**。请**按最合理的默认假设继续做**，"
                     "并在回答开头写明你替他假设了什么，方便他纠正 —— "
                     "不要停下来等，也不要重复问同样的问题。")
+    try:
+        _al = []
+        for _i, _a in enumerate(answers, 1):
+            _aq = str(_a.get("question", "")) if isinstance(_a, dict) else ""
+            _aa = str(_a.get("answer", "")) if isinstance(_a, dict) else str(_a)
+            _al.append("%d. %s → %s" % (_i, _aq, _aa))
+        _room_ans("✅ 老板已回答：\n" + "\n".join(_al))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("ask 回答汇总写协作室失败", exc_info=True)
     lines = ["【用户补充的信息】"]
     for i, a in enumerate(answers, 1):
         if isinstance(a, dict):

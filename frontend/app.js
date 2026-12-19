@@ -7607,7 +7607,30 @@
       d.querySelector(".x").onclick = () => { videoB64 = null; renderAttachments(); };
       box.appendChild(d);
     }
+    // ★ 2026-12-25（用户要求）：附件一变就广播 —— 协作室（沙箱里的输入框）显示的是同一份附件
+    try { window.dispatchEvent(new CustomEvent("attachments-changed")); } catch (e) { /* 忽略 */ }
   }
+
+  // ★ 2026-12-25（用户要求）：沙箱 / 协作室的输入框也要能上传附件（图片 / 文档 / 视频）——
+  //   和主输入框共用同一份附件状态（images / docs / videoB64），这里只暴露三个动作。
+  window.__attachPick = function (kind) {
+    const el = kind === "doc" ? $("#docInput") : (kind === "vid" ? $("#videoInput") : $("#fileInput"));
+    if (el) { el.click(); return true; }
+    return false;
+  };
+  window.__attachState = function () {
+    return {
+      images: images.slice(),
+      docs: docs.map(function (d) { return { name: d.name, chars: d.chars || 0, loading: !!d.loading }; }),
+      video: !!videoB64
+    };
+  };
+  window.__attachRemove = function (kind, idx) {
+    if (kind === "img") images.splice(idx, 1);
+    else if (kind === "doc") docs.splice(idx, 1);
+    else videoB64 = null;
+    renderAttachments();
+  };
 
   // ---------- 发送 / 流式接收 ----------
   // 检索来源列表：回答下方的可伸缩面板（默认折叠）
@@ -8993,7 +9016,13 @@
     // 问答框：材料不足时模型可以在这里问细节。用户填完它接着做，
     // 不用把需求重新描述一遍 —— 这是"写得像你要的"和"瞎猜一篇"的区别。
     const showAskDialog = (ui) => {
-      if (document.querySelector(".ask-layer")) return;
+      // ★ 2026-12-25（用户要求）：询问卡片主界面 / 沙箱都能看 —— 先在沙箱画布记一步
+      try { if (window.Sandbox && window.Sandbox.ui) window.Sandbox.ui({ type: "ask", questions: ui.questions || [] }); } catch (e) { /* 忽略 */ }
+      // 同一时刻只弹一张：后面的排队，前一张答完自动接着弹（否则并发提问会被直接丢掉）
+      if (document.querySelector(".ask-layer")) {
+        window.__askQueue = (window.__askQueue || []).concat([ui]);
+        return;
+      }
       const qs = ui.questions || [];
       if (!qs.length) return;
       // title / hint 可以由后端指定 —— 比如"请填高德 key"那种场景，
@@ -9045,6 +9074,11 @@
           showToast("提交失败：" + String(e.message || e), "warn");
         } finally {
           layer.remove();
+          // 排队的下一张询问卡片接着弹
+          try {
+            const nx = (window.__askQueue || []).shift();
+            if (nx) showAskDialog(nx);
+          } catch (e) { /* 忽略 */ }
         }
       };
       layer.querySelector('[data-act="skip"]').onclick = () => finish(true);

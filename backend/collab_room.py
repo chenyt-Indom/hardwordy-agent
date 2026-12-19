@@ -137,7 +137,7 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
         "role": _clip(role or "", 20),
         # ★ 2026-12-22：完整指令（kind=order）要保留换行与全文，其余照旧压成一行
         # ★ 2026-12-24（用户要求）：重要产出（kind=done / summary）不折叠 —— 详细内容要完整保留
-        "text": (str(text or "").strip()[:2000] if kind in ("order", "done", "summary")
+        "text": (str(text or "").strip()[:2000] if kind in ("order", "done", "summary", "ask")
                  else _clip(text or "", 600)),
         "kind": _clip(kind or "msg", 16),
         "to": _clip(to or "", 30),

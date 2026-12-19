@@ -47,7 +47,9 @@ def test_sub_tool_schemas_filter():
     sch = subagent.sub_tool_schemas([{"task": "查一下资料"}])
     names = {(s.get("function") or {}).get("name") for s in sch}
     assert "spawn_subagents" not in names, "子智能体不该再拿到 spawn_subagents（禁止嵌套）"
-    assert "ask_user" not in names, "子智能体不该拿到 ask_user（会卡住并行线程）"
+    # ★ 2026-12-25（用户要求）：沙箱里的子智能体缺信息时也能问老板 —— ask_user 放开了，
+    #   走主通道弹「询问卡片」（主界面 + 协作室都看得到），不再是「直接回空」。
+    assert "ask_user" in names, "子智能体应该能调 ask_user（走主通道弹询问卡片）"
 
 
 def test_parallel_fake():

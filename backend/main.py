@@ -9741,6 +9741,7 @@ async def chat(req: ChatRequest,
         # 「要图却没画」也只兜一次（同样的道理：模型常把画面写成文字就收工）
         _img_nudge_done = False
         _ask_nudge_done = False      # 深度询问兜底只放一次
+        _triage_nudge_done = False   # ★ 2026-12-25：自动分诊兜底只放一次
         # 「回答被截断在半句」的自动续写次数（最多 2 次，见下面的 [continue] 段）
         _cont_used = 0
         # 轮次/时间预算（用户要求把调度次数放宽到最多）
@@ -10291,6 +10292,27 @@ async def chat(req: ChatRequest,
                         "（用途/受众、范围与篇幅、风格或口径、硬性约束、交付形式、参考样例…），"
                         "每个都要能改变你怎么做。**不要**在正文里写问句，也不要把问题写成一串文字。\n"
                         "拿到答复后接着把活做完，不要再停。")})
+                    continue
+
+                # ★ 2026-12-25（用户要求）：**分工自动决定**的代码层兜底 ——
+                #   用户没开口说「派子智能体」，模型也可能根本不提分诊、自己闷头做完
+                #   （实测 DeepSeek flash：洛阳三天行程 → 8 次 web_search + map_plan，
+                #    一条 spawn_subagents 都没调）。这里推回去让它**自己分诊**：
+                #   要么派 spawn_subagents，要么明写「分诊：不需要派，直接答」。
+                if (not _triage_nudge_done and round_msg["content"].strip()
+                        and _triage_wanted(last_user)
+                        and "spawn_subagents" not in used_tools
+                        and _round + 1 < _max_rounds):
+                    _triage_nudge_done = True
+                    logger.warning("[triage] 看着能拆的活却没派子智能体（已用工具=%s），退回一轮让它分诊",
+                                   sorted(used_tools))
+                    if len(final_text) > _round_text0:
+                        final_text = final_text[:_round_text0]
+                        yield json.dumps({"message": {"content_reset": True}},
+                                         ensure_ascii=False) + "\n"
+                    yield json.dumps({"note": (
+                        "这条任务看着能拆，我让它先做一次分诊（派子智能体还是自己做）。")}) + "\n"
+                    working.append({"role": "user", "content": _TRIAGE_NUDGE})
                     continue
 
                 # ⚠️⚠️ 【要图却没画 的最后一道兜底】（2026-11-08）
@@ -12237,6 +12259,44 @@ def _looks_like_task(text: str) -> bool:
     return any(v in t for v in _TASK_VERBS)
 
 
+# ★ 2026-12-25（用户要求）：分工要**自动决定** —— 用户没开口说「派子智能体」时，
+#   主智能体也得自己分诊。提示词里写了，但实测（DeepSeek flash，洛阳三天行程）
+#   模型自己查完资料就交差，一条 spawn_subagents 都没调 → 代码层再兜一轮。
+_TRIAGE_STRONG = ("行程", "攻略", "方案", "报告", "调研", "对比", "计划", "清单", "PPT", "ppt",
+                  "Word", "word", "Excel", "excel", "表格", "文档", "代码", "程序", "脚本",
+                  "网页", "网站", "系统", "预算", "策划", "手册", "教程", "设计一个", "做一个")
+_TRIAGE_WEAK = ("规划", "分析", "总结", "整理", "评估", "研究", "梳理", "拆解", "安排", "设计")
+_TRIAGE_SKIP = ("你好", "谢谢", "在吗", "哈哈", "好的", "是什么", "什么意思", "为什么", "怎么读")
+
+
+def _triage_wanted(text: str) -> bool:
+    """这句话看着像「能拆成多个子任务」的活吗？
+
+    注意：这里只决定**要不要提醒模型做分诊**，不替它决定派不派 ——
+    模型要么派 spawn_subagents，要么明写「分诊：不需要派，直接答」。
+    """
+    t = (text or "").strip()
+    if len(t) < 12:
+        return False
+    if any(k in t for k in _TRIAGE_SKIP):
+        return False
+    if any(k in t for k in _TRIAGE_STRONG):
+        return True
+    return sum(1 for k in _TRIAGE_WEAK if k in t) >= 2
+
+
+# 推回去让模型自己分诊的那句话（本地通道 / 云端通道共用，口径一致）
+# ⚠️ 实测（2026-12-25，DeepSeek flash）：写成「二选一」时模型会说「分诊：不需要派」就糊弄过去；
+#    写成硬性要求后它才会真的调 spawn_subagents —— 所以这里必须写死。
+_TRIAGE_NUDGE = (
+    "（系统提示）这条任务**符合派子智能体的硬性条件**（能拆成 ≥2 个子任务 / 要多路来源 / 要出成品），"
+    "但这一轮你**没有调用 spawn_subagents**，而是自己闷头做完了 —— 这不符合规则。\n"
+    "现在**必须**调用 spawn_subagents 派 ≥2 个子智能体（写清 name / role / task / deliverable；"
+    "有先后的用 depends_on；共同前提写 shared；谁把结论交给谁用 send_to；有成品就写 review.criteria），"
+    "拿到它们的结论后再汇总回复。\n"
+    "⚠️ 只有「单一事实问答（几点、算个数、查天气）/ 改一句话 / 寒暄」才可以不派 —— 这条不属于。")
+
+
 _IMG_HINTS = ("画一张", "画个", "画幅", "画张", "生成一张", "生成图片", "生成一张图",
               "帮我画", "出图", "来张图", "来一张图", "做一张图", "配图", "画出来")
 
@@ -12255,6 +12315,7 @@ def _ds_guard_factory(last_user: str):
     office = _is_office_task(last_user) and not _is_code_task(last_user)
     want_file = _wants_file(last_user)
     want_img = any(k in (last_user or "") for k in _IMG_HINTS)
+    want_triage = _triage_wanted(last_user)
 
     def guard(used: set, text: str):
         if office and not (used & _OFFICE_MAKER_TOOLS):
@@ -12275,6 +12336,9 @@ def _ds_guard_factory(last_user: str):
                 "（系统提示）用户要的是**落到文件上的成品**。现在立即调用对应工具"
                 "（write_file / make_docx / make_xlsx / make_pptx）把文件真正写出来，"
                 "再告诉用户文件路径。不要只在回复里贴内容。")
+        # ★ 2026-12-25（用户要求）：自动分诊兜底 —— 符合「能拆」条件的活却没派子智能体
+        if want_triage and "spawn_subagents" not in used:
+            return _TRIAGE_NUDGE
         return None
 
     return guard

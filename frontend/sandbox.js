@@ -356,7 +356,14 @@
          ".sbx-rg-c.lo{color:#991b1b;background:#fee2e2}",
          ".sbx-rg-t{margin-top:3px;font-size:11px;color:#475569;font-style:italic;font-family:Georgia,'KaiTi',serif}",
          ".sbx-rg-nv{margin-top:4px;padding:4px 6px;border-left:3px solid #94a3b8;background:#f8fafc;font-size:11px;color:#64748b;font-style:italic;line-height:1.6}",
-         ".sbx-room-in{display:flex;gap:6px;padding-top:6px;border-top:1px solid #e2e8f0;flex:none}",
+          ".sbx-room-in{display:flex;gap:6px;padding-top:6px;border-top:1px solid #e2e8f0;flex:none;align-items:center}",
+          /* ★ 2026-12-25（用户要求）：协作室输入框的上传按钮 + 附件条（和主输入框一样） */
+          ".sbx-room-ico{border:1px solid #e2e8f0;background:#f8fafc;border-radius:8px;padding:0 6px;font-size:13px;line-height:1;height:28px;cursor:pointer;flex:none}",
+          ".sbx-room-ico:hover{background:#e0e7ff;border-color:#a5b4fc}",
+          ".sbx-room-atts{max-height:78px;overflow:auto;padding:4px 0 2px;flex:none}",
+          ".sbx-room-atts[hidden]{display:none}",
+          ".sbx-room-atts .attachment{width:42px;height:42px}",
+          ".sbx-room-atts .attachment.doc{width:auto;height:auto;min-height:30px}",
          ".sbx-room-inp{flex:1 1 auto;min-width:0;border:1px solid #cbd5e1;border-radius:8px;padding:6px 9px;font-size:12.5px;outline:none}",
          ".sbx-room-inp:focus{border-color:#818cf8;box-shadow:0 0 0 2px rgba(99,102,241,.15)}",
           ".sbx-room-send{border:0;background:#4f46e5;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;flex:none}",
@@ -442,8 +449,8 @@
     var k = xf || 0.30;
     var x = Math.round(W * k + Math.sin(i * 1.02) * Math.min(k < 0.2 ? 40 : 110, W * 0.08));
     var tx = x + 42;
-    // 有子智能体分支时，右边是分支泳道（bx = W*0.40，圆点半径 13）—— 详情卡右缘要留出 24px，不压分支
-    return hasSubs ? Math.max(70, Math.round(W * 0.40) - tx - 34) : Math.max(140, W - tx - 40);
+    // 有子智能体分支时，右边是「子智能体卡片区」（左缘 _sbBranchLeft(W)）—— 详情卡右缘要留出 10px，不压卡片
+    return hasSubs ? Math.max(70, _sbBranchLeft(W) - tx - 10) : Math.max(140, W - tx - 40);
   }
   function stepDetailText(step) {
     var t = String(step.text || "").replace(/\s+/g, " ").trim();
@@ -640,21 +647,28 @@
     ctx.closePath();
   }
 
-  // ★ 2026-12-20：并行子智能体 —— 在 spawn 那一笔右侧长成一棵「树」：
-  //   主干竖线(spine) → 每个子智能体一个分支节点（序号/✓/⚠）→ 节点右侧一条分步链（每步一个圆点）
-  //   点浮层列表里的某一行会高亮对应分支（S.selSub）。
+  // ★ 2026-12-25（用户要求）：子智能体分支重排 —— 原来「一行一行往下堆」又挤又不好看：
+  //   改成「卡片网格」：宽度够就排 2 列（4 个 = 2×2，不再叠成一条长龙），每张卡有圆角 / 底色 /
+  //   描边 / 左侧状态色条；名字 / 耗时步数 / 进度条 / 分步圆点 / 当前步骤 / 依赖·传话 各就各位，
+  //   文字按卡片宽度截断，绝不压到隔壁卡片、也不会裁出画布；点序号圆 = 展开 / 收起详情。
+  function _sbBranchLeft(W) { return Math.round(W * 0.40) - 34; }
+
   function drawBranches(ctx, W, H, tl, clock, st, xf, yBase) {
     var subs = tl.subs || [];
     if (!subs.length) return;
     var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
     var i, j;
-    var bx = Math.round(W * 0.40);        // 分支节点所在列
-    var spineX = bx - 46;                 // 树干（竖线）· 右侧留出 34px 给依赖/传话连线
-    var tiny = H < 260;                   // 画布被压得很矮时（卡片模式 + 预览同时开着）省掉标题、贴着顶画
-    var ROW_MIN = 70;                     // 一行分支的最小高度：名字(20)+进度条(26)+圆点链(42)+文字(60)
+    var tiny = H < 260;
     var top = tiny ? 8 : 84;
-    // ★ 2026-12-21（用户要求）：点圆可以展开 / 收起这条分支 —— 展开时多出几行详情，
-    //   高度按动画进度（s._anim 0→1）平滑长出来，后面的分支跟着往下让，不会叠字。
+    var leftX = _sbBranchLeft(W);
+    var rightX = W - 18;
+    var areaW = Math.max(160, rightX - leftX);
+    var cols = (subs.length >= 2 && areaW >= 460) ? 2 : 1;
+    var GAPX = 14, GAPY = 12;
+    var cardW = Math.max(150, Math.floor((areaW - GAPX * (cols - 1)) / cols));
+    var spineX = leftX - 16;
+
+    // 展开 / 收起的过渡动画
     var i0;
     for (i0 = 0; i0 < subs.length; i0++) {
       var tg = subs[i0]._open ? 1 : 0;
@@ -666,22 +680,55 @@
       if (an !== tg) st.animating = true;
     }
     function _dlines(s) { return Math.min(4, Math.max(1, (s.steps || []).length)); }
-    function _extra(s) { return (s._anim > 0.01) ? ((_dlines(s) * 15 + 10) * s._anim) : 0; }
-    function _fitH(n) { var ex = 0, q; for (q = 0; q < n; q++) ex += _extra(subs[q]); return ROW_MIN * n + ex; }
-    var maxN = Math.min(subs.length, Math.max(1, Math.floor((H - top - 8) / ROW_MIN)));
-    while (maxN > 1 && _fitH(maxN) > H - top - 8) maxN--;
-    var hasMore = subs.length > maxN;
-    if (hasMore) {
-      while (maxN > 1 && _fitH(maxN) > H - top - 26) maxN--;   // 底部要给「+N」留一行
+    function _hasLink(s) { return !!((s.deps && s.deps.length) || (s.send_to && s.send_to.length)); }
+    function _cardH(s) {
+      var h = 86 + (_hasLink(s) ? 17 : 0);
+      if (s._anim > 0.01) h += (_dlines(s) * 15 + 6) * s._anim;
+      return Math.round(h);
     }
-    var exSum = 0, qi;
-    for (qi = 0; qi < maxN; qi++) exSum += _extra(subs[qi]);
-    var availH = Math.max(ROW_MIN, H - top - (hasMore ? 26 : 8));
-    var rowH = Math.max(ROW_MIN, Math.min(104, Math.floor((availH - exSum) / maxN)));
-    var ys = [], yy = top;
-    for (i0 = 0; i0 < maxN; i0++) { ys.push(yy); yy += rowH + _extra(subs[i0]); }
-    var y0 = top + 22, y1 = ys[maxN - 1] + 22;
-    st.bhits = [];                        // 圆的可点区域（点圆 = 展开 / 收起这条分支）
+
+    // 每张卡的高度 → 逐行排（一行高度 = 该行最高那张卡）
+    var arr = [];
+    for (i0 = 0; i0 < subs.length; i0++) arr.push({ s: subs[i0], h: _cardH(subs[i0]) });
+    var rows = Math.ceil(arr.length / cols);
+    var availH = Math.max(70, H - top - (tiny ? 6 : 12));
+    function _rowH(r2) {
+      var h2 = 0;
+      for (var c2 = 0; c2 < cols; c2++) {
+        var it2 = arr[r2 * cols + c2];
+        if (it2) h2 = Math.max(h2, it2.h);
+      }
+      return h2;
+    }
+    function _fitRows(avail) {
+      var n2 = 0, u2 = 0;
+      for (var r2 = 0; r2 < rows; r2++) {
+        var h2 = _rowH(r2);
+        var add = h2 + (n2 ? GAPY : 0);
+        if (u2 + add > avail) break;
+        u2 += add; n2++;
+      }
+      return n2;
+    }
+    var visRows = _fitRows(availH);
+    if (visRows < rows) visRows = _fitRows(Math.max(40, availH - 18));   // 给「还有 N 个」留一行
+    if (visRows < 1) visRows = 1;
+    var visN = Math.min(arr.length, visRows * cols);
+    var hasMore = visN < arr.length;
+
+    // 每张卡的位置
+    var pos = new Array(visN);
+    var yy = top, r, c;
+    for (r = 0; r < visRows; r++) {
+      var rh = _rowH(r);
+      for (c = 0; c < cols; c++) {
+        var idx = r * cols + c;
+        if (idx >= visN) break;
+        pos[idx] = { x: leftX + c * (cardW + GAPX), y: yy, w: cardW, h: arr[idx].h };
+      }
+      yy += rh + GAPY;
+    }
+    st.bhits = [];                        // 序号圆的可点区域（点圆 = 展开 / 收起这条分支）
 
     // 分叉点 = spawn_subagents 那一步
     var si = -1;
@@ -696,130 +743,131 @@
       sy = g.y - st.scroll;
     }
 
-    // 树干：分叉横线 + 竖脊
+    // 树干 + 每行的「总线」横线（画在卡片下面，只在缝隙里露出来 → 像一棵真正的树）
+    var y0 = pos[0].y + 22, y1 = pos[visN - 1].y + 22;
     ctx.lineCap = "round";
-    ctx.strokeStyle = "#6366f1";
-    ctx.globalAlpha = 0.45;
+    ctx.strokeStyle = "#c7d2fe";
     ctx.lineWidth = 2.5;
     if (sx >= 0 && sy > -40 && sy < H + 40) {
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(spineX, sy); ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(spineX, sy);
+      ctx.moveTo(spineX, Math.min(sy, y0)); ctx.lineTo(spineX, Math.max(sy, y1));
       ctx.stroke();
-      var spTop = Math.min(sy, y0), spBot = Math.max(sy, y1);
-      ctx.beginPath();
-      ctx.moveTo(spineX, spTop);
-      ctx.lineTo(spineX, spBot);
-      ctx.stroke();
-      ctx.globalAlpha = 0.75;
-      ctx.fillStyle = "#6366f1";
-      ctx.beginPath();
-      ctx.arc(spineX, sy, 3.5, 0, Math.PI * 2);
-      ctx.fill();
     } else {
+      ctx.beginPath(); ctx.moveTo(spineX, y0); ctx.lineTo(spineX, y1); ctx.stroke();
+    }
+    for (r = 0; r < visRows; r++) {
+      var lastIdx = Math.min(visN - 1, r * cols + cols - 1);
+      var pF = pos[r * cols], pL = pos[lastIdx];
+      if (!pF || !pL) continue;
       ctx.beginPath();
-      ctx.moveTo(spineX, y0);
-      ctx.lineTo(spineX, y1);
+      ctx.moveTo(spineX, pF.y + 22);
+      ctx.lineTo(pL.x + pL.w, pF.y + 22);
       ctx.stroke();
     }
-    ctx.globalAlpha = 1;
+    if (sx >= 0 && sy > -40 && sy < H + 40) {
+      ctx.fillStyle = "#6366f1";
+      ctx.beginPath(); ctx.arc(spineX, sy, 3.5, 0, Math.PI * 2); ctx.fill();
+    }
 
-    // 右上角：树的标题（画布太矮时省掉，免得压住分支）
+    // 右上角：树的标题 + 图例（画布太矮时省掉，免得压住卡片）
     if (!tiny) {
       ctx.textAlign = "right";
       ctx.textBaseline = "alphabetic";
       ctx.font = "600 12px " + FONT;
       ctx.fillStyle = "#64748b";
-      ctx.fillText("⑂ 并行调度 · " + subs.length + " 个子智能体 · 点圆展开/收起", W - 20, 34);
-      // 图例：虚线=依赖（谁等谁）  实线=传结论（谁把结论交给谁）
+      ctx.fillText("⑂ 并行调度 · " + subs.length + " 个子智能体 · 点序号圆展开/收起", W - 20, 34);
       ctx.font = "10.5px " + FONT;
       ctx.fillStyle = "#16a34a";
-      ctx.fillText("━━ 传结论", W - 20, 51);
-      var _w1 = ctx.measureText("━━ 传结论").width;
+      ctx.fillText("⤴ 交 = 结论交给谁", W - 20, 51);
+      var _w1 = ctx.measureText("⤴ 交 = 结论交给谁").width;
       ctx.fillStyle = "#6366f1";
-      ctx.fillText("┄┄ 依赖", W - 20 - _w1 - 10, 51);
+      ctx.fillText("⤵ 等 = 等谁", W - 20 - _w1 - 14, 51);
     }
 
-    for (i = 0; i < maxN; i++) {
-      var s = subs[i];
-      var y = ys[i];
+    for (i = 0; i < visN; i++) {
+      var s = subs[i], P = pos[i];
+      var x = P.x, y = P.y, w = P.w, h = P.h;
       var cy = y + 22;
-      st.bhits.push({ id: s.id, x: bx, y: cy, r: 17 });
       var col = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : "#6366f1");
       var sel = S.selSub === s.id;
+      var bx = x + 24;                    // 序号圆中心
+      var x0 = x + 46;                    // 文字左缘
+      var xEnd = x + w - 12;
 
-      // 选中的分支：整行浅底高亮（名字 / 进度条 / 圆点链 / 文字都包进来）
-      if (sel) {
-        ctx.fillStyle = "rgba(99,102,241,.09)";
-        ctx.strokeStyle = "rgba(99,102,241,.45)";
-        ctx.lineWidth = 1.5;
-        rrect(ctx, bx - 20, y - 2, W - (bx - 20) - 16, rowH + _extra(s) - 6, 10);
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      // 肘线：树干 → 分支节点
-      ctx.strokeStyle = col;
-      ctx.globalAlpha = 0.6;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(spineX, cy);
-      ctx.lineTo(bx - 13, cy);
+      // 卡片底 + 轻投影
+      ctx.save();
+      ctx.shadowColor = "rgba(15,23,42,.10)";
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+      ctx.fillStyle = sel ? "#eef2ff" : "#ffffff";
+      rrect(ctx, x, y, w, h, 12);
+      ctx.fill();
+      ctx.restore();
+      // 描边
+      ctx.lineWidth = sel ? 2 : 1.2;
+      ctx.strokeStyle = sel ? "#6366f1" : "rgba(148,163,184,.45)";
+      rrect(ctx, x, y, w, h, 12);
       ctx.stroke();
-      ctx.globalAlpha = 1;
+      // 左侧状态色条
+      ctx.save();
+      rrect(ctx, x, y, w, h, 12);
+      ctx.clip();
+      ctx.fillStyle = col;
+      ctx.fillRect(x, y, 4, h);
+      ctx.restore();
 
-      // 分支节点（圆）
+      // 序号圆（点它展开 / 收起）
+      st.bhits.push({ id: s.id, x: bx, y: cy, r: 15 });
       ctx.beginPath();
-      ctx.arc(bx, cy, 13, 0, Math.PI * 2);
+      ctx.arc(bx, cy, 11, 0, Math.PI * 2);
       ctx.fillStyle = s.state === "error" ? "#fee2e2" : (s.state === "done" ? "#dcfce7" : "#eef2ff");
       ctx.fill();
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2;
       ctx.strokeStyle = col;
       ctx.stroke();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.font = "700 12px " + FONT;
+      ctx.font = "700 11px " + FONT;
       ctx.fillStyle = col;
       ctx.fillText(s.state === "error" ? "!" : (s.state === "done" ? "✓" : String(i + 1)), bx, cy + 1);
       ctx.textBaseline = "alphabetic";
 
-      // 名字（左）+ 耗时/步数（右）—— 先量右侧宽度，名字按剩余宽度截断，不会和右侧文字叠上
+      // 名字（左）+ 耗时 / 步数（右）
       var stps = s.steps || [];
-      var x0 = bx + 20;
-      var xEnd = W - 22;
       var meta = (s.ms ? (s.ms / 1000).toFixed(1) + "s · " : "") + stps.length + " 步";
       ctx.font = "11px " + FONT;
       var metaW = ctx.measureText(meta).width;
       ctx.textAlign = "left";
       ctx.font = "700 13px " + FONT;
       ctx.fillStyle = "#1e293b";
-      ctx.fillText(fitText(ctx, cleanSubText(s.name || "子智能体"), xEnd - x0 - metaW - 10), x0, y + 20);
+      ctx.fillText(fitText(ctx, cleanSubText(s.name || "子智能体"), Math.max(24, xEnd - x0 - metaW - 8)), x0, cy + 5);
       ctx.textAlign = "right";
       ctx.font = "11px " + FONT;
       ctx.fillStyle = "#64748b";
-      ctx.fillText(meta, xEnd, y + 20);
+      ctx.fillText(meta, xEnd, cy + 5);
 
       // 进度条
       var pct = (s.state === "done" || s.state === "error") ? 1 : Math.min(0.92, 0.06 + stps.length * 0.14);
       ctx.fillStyle = "#e2e8f0";
-      ctx.fillRect(x0, y + 26, xEnd - x0, 3);
+      ctx.fillRect(x0, y + 36, xEnd - x0, 3);
       ctx.fillStyle = col;
-      ctx.fillRect(x0, y + 26, (xEnd - x0) * pct, 3);
+      ctx.fillRect(x0, y + 36, (xEnd - x0) * pct, 3);
 
-      // 分步链：每个步骤一个圆点，沿横线排开
-      var chainY = y + 42;
-      ctx.strokeStyle = "#cbd5e1";
+      // 分步链：每个步骤一个圆点（超出的用 +N 收在卡片里，不再裁出画布）
+      var chainY = y + 54;
+      ctx.strokeStyle = "#e2e8f0";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(x0, chainY);
       ctx.lineTo(xEnd, chainY);
       ctx.stroke();
-      var stepW = 15;
-      var maxDots = Math.max(1, Math.floor((xEnd - x0 - 10) / stepW));
+      var stepW = 13;
+      var maxDots = Math.max(1, Math.floor((xEnd - x0 - 30) / stepW));
       var nd = Math.min(stps.length, maxDots);
       for (j = 0; j < nd; j++) {
         var q = stps[j];
-        var dx = x0 + 8 + j * stepW;
+        var dx = x0 + 6 + j * stepW;
         var isCur = (j === stps.length - 1 && s.state === "run");
         if (q.state === "error") ctx.fillStyle = "#dc2626";
         else if (isCur) ctx.fillStyle = "#6366f1";
@@ -830,26 +878,43 @@
         ctx.fill();
       }
       if (stps.length > nd) {
-        ctx.textAlign = "left";
+        ctx.textAlign = "right";
         ctx.font = "10.5px " + FONT;
         ctx.fillStyle = "#64748b";
-        ctx.fillText("+" + (stps.length - nd), x0 + 8 + nd * stepW, chainY + 3);
+        ctx.fillText("+" + (stps.length - nd), xEnd, chainY + 3);
       }
 
-      // 当前步骤文字
+      // 当前步骤文字（按卡片宽度截断，绝不压到隔壁卡片）
       var cur = stps.length ? String(stps[stps.length - 1].text || "") : "等待开始…";
       if (s.state === "done" && s.answer) cur = String(s.answer).replace(/\s+/g, " ");
       if (s.state === "error") cur = s.error || cur;
       ctx.textAlign = "left";
       ctx.font = "11.5px " + FONT;
       ctx.fillStyle = s.state === "error" ? "#dc2626" : "#475569";
-      ctx.fillText(fitText(ctx, cleanSubText(cur), xEnd - x0), x0, y + 58);
+      ctx.fillText(fitText(ctx, cleanSubText(cur), xEnd - x0), x0, y + 72);
 
-      // ★ 2026-12-21（用户要求）：点圆展开后的详情 —— 最近几步 + 思考，按 _anim 淡入、行高跟着长
+      // 依赖 / 传话（用卡片里的小字标出，不再画跨卡片的乱线）
+      if (_hasLink(s)) {
+        var lx = x0, ly = y + 88;
+        ctx.font = "10.5px " + FONT;
+        if (s.deps && s.deps.length) {
+          var dt = "⤵ 等：" + s.deps.join("、");
+          ctx.fillStyle = "#4f46e5";
+          ctx.fillText(fitText(ctx, dt, xEnd - lx), lx, ly);
+          lx += Math.min(ctx.measureText(dt).width, xEnd - lx) + 10;
+        }
+        if (s.send_to && s.send_to.length && lx < xEnd - 24) {
+          ctx.fillStyle = "#16a34a";
+          ctx.fillText(fitText(ctx, "⤴ 交：" + s.send_to.join("、"), xEnd - lx), lx, ly);
+        }
+      }
+
+      // 点圆展开后的详情（最近几步），按 _anim 淡入、卡片跟着长高
       if (s._anim > 0.01) {
         var dn = _dlines(s);
         var all = stps;
         var dstart = Math.max(0, all.length - dn);
+        var dy0 = y + 86 + (_hasLink(s) ? 17 : 0) + 12;
         ctx.save();
         ctx.globalAlpha = Math.min(1, s._anim);
         ctx.textAlign = "left";
@@ -861,64 +926,18 @@
                    (qd.state === "think" ? "💭 " : (qd.state === "tool" ? "🔧 " : "")) +
                    String(qd.text || "");
           ctx.fillStyle = qd.state === "error" ? "#dc2626" : (qd.state === "think" ? "#6d28d9" : "#64748b");
-          ctx.fillText(fitText(ctx, cleanSubText(qt), xEnd - x0), x0, y + 76 + j * 15);
+          ctx.fillText(fitText(ctx, cleanSubText(qt), xEnd - x0), x0, dy0 + j * 15);
         }
         ctx.restore();
       }
     }
 
-    // ★ 2026-12-20：协同连线 —— 依赖（谁等谁，虚线）/ 结论传递（谁把结论交给谁，实线）
-    function _sIdx(nm) {
-      var q, s2 = String(nm || "");
-      if (!s2) return -1;
-      for (q = 0; q < maxN; q++) if (subs[q].name === s2) return q;
-      for (q = 0; q < maxN; q++) {
-        var sn = String(subs[q].name || "");
-        if (sn && (sn.indexOf(s2) >= 0 || s2.indexOf(sn) >= 0)) return q;
-      }
-      return -1;
-    }
-    function _sLink(yFrom, yTo, color, dashed) {
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.6;
-      ctx.lineWidth = 1.6;
-      if (dashed) ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(bx - 13, yFrom);
-      ctx.bezierCurveTo(bx - 30, yFrom, bx - 30, yTo, bx - 14, yTo);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(bx - 13, yTo);
-      ctx.lineTo(bx - 20, yTo - 4);
-      ctx.lineTo(bx - 20, yTo + 4);
-      ctx.closePath();
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.restore();
-    }
-    for (i = 0; i < maxN; i++) {
-      var sL = subs[i], cyL = ys[i] + 22, q2;
-      var dArr = sL.deps || [];
-      for (q2 = 0; q2 < dArr.length; q2++) {
-        var di = _sIdx(dArr[q2]);
-        if (di < 0 || di === i) continue;
-        _sLink(ys[di] + 22, cyL, "#6366f1", true);
-      }
-      var tArr = sL.send_to || [];
-      for (q2 = 0; q2 < tArr.length; q2++) {
-        var ti = _sIdx(tArr[q2]);
-        if (ti < 0 || ti === i) continue;
-        _sLink(cyL, ys[ti] + 22, "#16a34a", false);
-      }
-    }
     if (hasMore) {
       ctx.textAlign = "left";
       ctx.font = "11px " + FONT;
       ctx.fillStyle = "#64748b";
-      ctx.fillText("+" + (subs.length - maxN) + " 个子智能体（在列表里查看全部）", bx - 20,
-        Math.min(H - 6, ys[maxN - 1] + rowH + 16));
+      ctx.fillText("+" + (subs.length - visN) + " 个子智能体（在「智能体」列表里查看全部）",
+        leftX, Math.min(H - 5, yy - GAPY + 14));
     }
   }
 
@@ -1088,7 +1107,7 @@
           pen = { x: tip.x, y: tip.y, c: K.color };
         }
       }
-      drawNode(ctx, W, mode, g, steps[i], ease(pr), hasSubs ? Math.max(110, Math.round(W * 0.40) - g.x - 42) : 0);
+      drawNode(ctx, W, mode, g, steps[i], ease(pr), hasSubs ? Math.max(110, _sbBranchLeft(W) - g.x - 42) : 0);
       if (mode === "full") st.shits.push({ i: i, x: g.x, y: g.y, r: g.r + 6 });
     }
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
@@ -1888,6 +1907,13 @@
       addArt({ type: "map", title: u.title || "地图卡片", text: "（地图卡片已生成，可回到对话查看）" });
     }
     else if (u.type === "sources") event({ kind: "result", label: "检索来源", text: (u.items && u.items.length) ? (u.items.length + " 条") : "" });
+    // ★ 2026-12-25（用户要求）：询问卡片在沙箱里也留一步 —— 沙箱画布上看得到「在问老板什么」
+    else if (u.type === "ask") {
+      var _qs = u.questions || [];
+      var _q0 = (_qs[0] || {}).question || "";
+      event({ kind: "result", label: "询问老板（" + _qs.length + " 个问题）",
+              text: _q0 + (_qs.length > 1 ? " …" : "") });
+    }
     else if (u.type === "subagent") subEvent(u);
     else if (u.b64) {
       addArt({ type: "image", title: u.prompt ? String(u.prompt).slice(0, 40) : "图片", thumb: "data:" + (u.mime || "image/png") + ";base64," + u.b64 });
@@ -2415,6 +2441,44 @@
     });
   }
 
+  // ★ 2026-12-25（用户要求）：协作室输入框也要有上传（图片 / 文档 / 视频）—— 和主输入框共用同一份附件
+  var _roomHosts = [];
+  if (!window.__roomAttsBound) {
+    window.__roomAttsBound = true;
+    window.addEventListener("attachments-changed", function () {
+      for (var i = _roomHosts.length - 1; i >= 0; i--) {
+        var h = _roomHosts[i];
+        if (!h || !h.isConnected) { _roomHosts.splice(i, 1); continue; }
+        try { if (h._roomAttsSync) h._roomAttsSync(); } catch (e) { /* 忽略 */ }
+      }
+    });
+  }
+  function _roomRenderAtts(host) {
+    var e = host && host._roomEls;
+    if (!e || !e.atts) return;
+    var st = (typeof window.__attachState === "function") ? window.__attachState() : null;
+    if (!st) { e.atts.hidden = true; e.atts.innerHTML = ""; return; }
+    var h = "", i;
+    for (i = 0; i < (st.images || []).length; i++) {
+      h += '<div class="attachment" title="图片"><img src="' + st.images[i] + '">' +
+           '<span class="x" data-attdel="img:' + i + '">✕</span></div>';
+    }
+    for (i = 0; i < (st.docs || []).length; i++) {
+      var d = st.docs[i];
+      h += '<div class="attachment doc' + (d.loading ? " loading" : "") + '" title="文档">' +
+           '<span class="doc-ico">📄</span>' +
+           '<span class="doc-meta"><b>' + sbxEsc(d.name || "") + '</b><em>' +
+           (d.loading ? "解析中…" : ((d.chars || 0) + " 字")) + '</em></span>' +
+           '<span class="x" data-attdel="doc:' + i + '">✕</span></div>';
+    }
+    if (st.video) {
+      h += '<div class="attachment vid" title="视频"><span style="font-size:22px">🎬</span>' +
+           '<span class="x" data-attdel="vid:0">✕</span></div>';
+    }
+    e.atts.innerHTML = h;
+    e.atts.hidden = !h;
+  }
+
   function _roomEls(host) {
     if (host._roomEls) return host._roomEls;
     host.innerHTML =
@@ -2423,7 +2487,12 @@
         '<div class="sbx-room-msgs"></div>' +
         // ★ 2026-12-23：待发送卡片（和主输入框共用同一份队列：可堆叠 / 折叠 / 拖动 / 改了立刻转达）
         '<div class="pendq pendq-room" data-pendq></div>' +
+        // ★ 2026-12-25（用户要求）：协作室输入框和主输入框功能一致 —— 也能上传图片 / 文档 / 视频
+        '<div class="attachments sbx-room-atts" data-atts hidden></div>' +
         '<div class="sbx-room-in">' +
+          '<button type="button" class="sbx-room-ico" data-att="img" title="上传图片（也可以直接把图拖进来）">🖼</button>' +
+          '<button type="button" class="sbx-room-ico" data-att="doc" title="上传文档（PDF / Word / Excel / PPT / txt 等）">📎</button>' +
+          '<button type="button" class="sbx-room-ico" data-att="vid" title="上传视频">🎬</button>' +
           '<input class="sbx-room-inp" type="text" placeholder="在群里说句话 / 安排任务（回车发送）">' +
           '<button class="sbx-room-send" type="button">发送</button>' +
         '</div>' +
@@ -2431,6 +2500,8 @@
     var e = {
       mem: host.querySelector(".sbx-room-mem"),
       msgs: host.querySelector(".sbx-room-msgs"),
+      atts: host.querySelector(".sbx-room-atts"),
+      inRow: host.querySelector(".sbx-room-in"),
       inp: host.querySelector(".sbx-room-inp"),
       btn: host.querySelector(".sbx-room-send")
     };
@@ -2500,7 +2571,24 @@
     };
     e.btn.addEventListener("click", send);
     e.inp.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter") { ev.preventDefault(); send(); }
+      if (ev.key !== "Enter" || ev.shiftKey) return;
+      ev.preventDefault();
+      // ★ 2026-12-25（用户要求）：协作室按回车 = 主输入框一模一样 ——
+      //   任务在跑 → 变成「待发送」卡片堆叠等待（不打断当前轮）；空闲 → 正常发出去。
+      //   ⚠️ 不能直接调 send()：它在这个按钮变成「■ 终止」时走的是终止任务那条路，
+      //      一按回车就把正在跑的活掐了（用户实测踩到）。
+      var t = String(e.inp.value || "").trim();
+      if (!t) return;
+      var running = e.btn.getAttribute("data-running") === "1" ||
+                    !!(window.PendingQ && window.PendingQ.busy && window.PendingQ.busy());
+      if (running) {
+        if (!window.PendingQ) { toast("正在执行中，等这一轮结束再发"); return; }
+        e.inp.value = "";
+        if (window.SharedInput) window.SharedInput.set("", e.inp);
+        window.PendingQ.submit(t, { hold: true });
+        return;
+      }
+      send();
     });
     // ★ 2026-12-21（用户要求）：点成员头像 = @ 他；可以连点多个（同时 @ 多个员工）
     e.mem.addEventListener("click", function (ev) {
@@ -2514,7 +2602,23 @@
       e.inp.value = cur;
       e.inp.focus();
     });
+    // ★ 2026-12-25（用户要求）：协作室输入框的上传按钮 —— 和主输入框走同一套附件（images / docs / videoB64）
+    e.inRow.addEventListener("click", function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest("[data-att]") : null;
+      if (!b) return;
+      if (typeof window.__attachPick === "function") window.__attachPick(b.getAttribute("data-att"));
+      else toast("附件功能还没准备好");
+    });
+    e.atts.addEventListener("click", function (ev) {
+      var x = ev.target && ev.target.closest ? ev.target.closest("[data-attdel]") : null;
+      if (!x) return;
+      var p = String(x.getAttribute("data-attdel") || "").split(":");
+      if (typeof window.__attachRemove === "function") window.__attachRemove(p[0], Number(p[1]) || 0);
+    });
+    host._roomAttsSync = function () { _roomRenderAtts(host); };
+    if (_roomHosts.indexOf(host) < 0) _roomHosts.push(host);
     host._roomEls = e;
+    try { _roomRenderAtts(host); } catch (e1) { /* 忽略 */ }
     // ★ 2026-12-24：按钮一建出来就按当前任务状态摆好（在跑 = 红色「■ 终止」）
     try { _applyRoomRunning(window.__taskRunning); } catch (e0) {}
     try { if (window.PendingQ) window.PendingQ.render(); } catch (e0) {}
@@ -2587,7 +2691,7 @@
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
     var h = "";
-    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 ", order: "📨 ", work: "🔧 ", monitor: "🛡 " };
+    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 ", order: "📨 ", work: "🔧 ", monitor: "🛡 ", ask: "❓ ", ask_ok: "✅ " };
     // ★ 2026-12-22（用户要求）：开会 —— 同一场会（meta.meeting_id）折叠成一张卡片，
     //   点开就能看详细发言；会议发言是流式追加的（轮询 1.5s 会刷进来）。
     var groups = {}, seq = [];
