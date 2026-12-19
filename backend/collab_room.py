@@ -389,12 +389,24 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
             post("主智能体", "协调",
                  "收到老板的中途调整：不重洗在岗名单，上一轮的记忆和已完成的情况都保留；"
                  "我按新要求调整任务，接着把事做完。", kind="whisper")
-        if looks_new_task(t) and not mid:
-            session_reset()
-            post("主智能体", "协调",
-                 "新一轮开始：在岗名单清零，只留我（主智能体）；上一轮还在跑的员工立即停手。"
-                 "员工名册与记忆保留，但要不要招人、招几个、叫什么、各自分工 —— 都由我按这次任务重新定。",
-                 kind="session")
+        # ★ 2026-12-27（用户要求）：不再「一开始就清空」—— 先由主智能体判断这句是不是
+        #   上一轮对话的延续：是延续 → 不清空（在岗员工接着干）；与上一轮无关 → 立刻清空。
+        _cv = {}
+        if not mid:
+            _cv = continuation_verdict(t)
+            if _cv.get("continued"):
+                post("主智能体", "协调",
+                     "先判断：这句是上一轮对话的延续（%s）→ 不清空在岗名单，员工接着干。"
+                     % _cv.get("reason"),
+                     kind="think", meta={"continued": True, "score": _cv.get("score"),
+                                         "vec": _cv.get("vec"), "cov": _cv.get("cov")})
+            elif looks_new_task(t):
+                session_reset()
+                post("主智能体", "协调",
+                     "先判断：与上一轮无关（%s）→ 立刻清空：在岗名单清零，只留我（主智能体）；"
+                     "上一轮还在跑的员工立即停手。员工名册与记忆保留，但要不要招人、招几个、"
+                     "叫什么、各自分工 —— 都由我按这次任务重新定。" % _cv.get("reason"),
+                     kind="session", meta={"continued": False, "score": _cv.get("score")})
         # ★ 2026-12-22（用户要求）：**不再把名册里的老员工自动拉上岗** ——
         #   派不派、派谁、人数、详细分工，全部由主模型按本次任务决定（spawn_subagents 时才登记）；
         #   名册只当参考（「以前有过类似员工」），绝不自动 add_active。
@@ -403,6 +415,10 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         if mid:
             think = ("思考：这是老板的中途调整（%s）—— 在岗的员工继续干、不重新招人，"
                      "上一轮的记忆和已完成的情况都保留；我按新要求调整任务。" % tr["reason"])
+        elif _cv.get("continued"):
+            think = ("思考：这是上一轮的延续（%s）—— 在岗员工继续干、不清空；"
+                     "要不要加人 / 调分工，由我按这条要求定（%s）。"
+                     % (_cv.get("reason"), tr["reason"]))
         elif tr.get("need"):
             think = ("思考：这次需要分工（%s）。在岗目前只有我；要不要派人、派几个、叫什么名字、"
                      "各自负责什么，由我按这次任务重新定%s。"
@@ -799,6 +815,121 @@ def looks_new_task(t: str) -> bool:
     if len(s) < 6 and ("继续" in s or "下一步" in s or "再来" in s):
         return False
     return True
+
+
+# ===================== 延续判定（2026-12-27 用户要求）=====================
+# 用户要求：多轮对话时**先由主智能体判断**这句是不是上一轮对话的延续，再决定清不清空员工；
+#   · 是延续 → 不清空（在岗员工接着干，不洗牌、不作废）；
+#   · 与上一轮无关 → 立刻清空（session_reset：在岗清零 + 世代号 +1）。
+# 判断三路：指代/延续词 → 语义相似度（本地 embedding）→ 词面覆盖率（兜底）。
+_CONT_PRONOUN = re.compile(r"(这个|那个|它|上面|刚才|前面|同样|一样|这份|那份|这版|那版)")
+_CONT_CONTINUE = re.compile(
+    r"(继续|接着|然后|还有|另外|顺便|再改|再调|再写|再来|改一下|改成|调整|换成|加上|加个|"
+    r"删掉|去掉|补充|细化|展开|详细点|短一点|长一点|紧凑|排版|重做|修一下|优化一下|压一压)"
+)
+
+# 阈值按本机实测校准（bge-small-zh）：延续句 0.51~0.68，无关句 0.26~0.45
+_CONT_VEC_MIN = 0.48      # 语义相似度 ≥ 这个值 → 算延续
+_CONT_FUSE_MIN = 0.45     # 语义 + 词面融合分 ≥ 这个值 → 算延续
+_CONT_COV_MIN = 0.34      # 词面覆盖率 ≥ 这个值 → 算延续（embedding 不可用时的兜底）
+
+
+def _last_boss_text(cur: str) -> str:
+    """上一条老板消息（排除当前这条）—— 判断本轮是不是上一轮延续的基准。"""
+    try:
+        c = str(cur or "").strip()
+        for m in reversed(recent(limit=80)):
+            if m.get("kind") != "user":
+                continue
+            t = str(m.get("text") or "").strip()
+            if t and t != c:
+                return t
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 取上一条老板消息失败", exc_info=True)
+    return ""
+
+
+def _round_task_text() -> str:
+    """本轮在岗员工的分工文本（role + task）—— 延续判定的另一份基准。"""
+    try:
+        g = room_gen()
+        parts = []
+        for m in roster():
+            if int(m.get("gen") or -1) == int(g):
+                s = " ".join([str(m.get("role") or ""), str(m.get("task") or "")]).strip()
+                if s:
+                    parts.append(s)
+        return " ".join(parts)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 取本轮分工文本失败", exc_info=True)
+        return ""
+
+
+def _text_sim(a: str, b: str) -> tuple:
+    """两句的「语义相似度 + 词面覆盖率」。语义不可用时只用词面。"""
+    cov = 0.0
+    try:
+        ta, tb = _tokens(a), _tokens(b)
+        if ta and tb:
+            cov = len(ta & tb) / float(len(tb))
+    except Exception:                                       # noqa: BLE001
+        cov = 0.0
+    vec = 0.0
+    try:
+        from . import embed
+        m = embed.embed_texts([str(a or "")[:400], str(b or "")[:400]])
+        if m is not None and getattr(m, "shape", (0, 0))[0] == 2:
+            vec = float(m[0] @ m[1])
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 延续判定向量化失败（退回词面）", exc_info=True)
+    return vec, cov
+
+
+def continuation_verdict(text: str, prev: str | None = None) -> dict:
+    """主智能体先判断：这句是上一轮对话的延续，还是与上一轮无关的新任务。
+
+    返回 {"continued": bool, "reason": str, "score": float, "vec": float,
+          "cov": float, "prev": str}
+    """
+    t = " ".join(str(text or "").split())
+    res = {"continued": False, "reason": "", "score": 0.0, "vec": 0.0,
+           "cov": 0.0, "prev": ""}
+    if not t:
+        res["reason"] = "空消息"
+        return res
+    p = str(prev).strip() if prev is not None else _last_boss_text(t)
+    res["prev"] = p
+    if not p:
+        res["reason"] = "没有上一轮记录 → 按新任务处理"
+        return res
+    if _ACK_LIKE.match(t):
+        res["continued"] = True
+        res["reason"] = "确认 / 应答语，接上一轮"
+        return res
+    m = _CONT_PRONOUN.search(t)
+    if m and len(t) <= 60:
+        res["continued"] = True
+        res["reason"] = "含指代词「%s」，指的就是上一轮" % m.group(1)
+        return res
+    m = _CONT_CONTINUE.search(t)
+    if m and len(t) <= 30:
+        res["continued"] = True
+        res["reason"] = "含延续词「%s」，接上一轮继续做" % m.group(1)
+        return res
+    # 两份基准分别比：上一条老板消息 + 本轮在岗员工的分工（拼一起会稀释相似度，所以取 max）
+    vec, cov = _text_sim(p, t)
+    rt = _round_task_text()
+    if rt:
+        v2, c2 = _text_sim(rt, t)
+        vec, cov = max(vec, v2), max(cov, c2)
+    score = 0.7 * vec + 0.3 * cov
+    res.update({"score": round(score, 3), "vec": round(vec, 3), "cov": round(cov, 3)})
+    if vec >= _CONT_VEC_MIN or score >= _CONT_FUSE_MIN or cov >= _CONT_COV_MIN:
+        res["continued"] = True
+        res["reason"] = "与上一轮有关（语义 %.2f / 词面 %.2f）" % (vec, cov)
+    else:
+        res["reason"] = "与上一轮无关（语义 %.2f / 词面 %.2f）" % (vec, cov)
+    return res
 
 
 def _member_score(text: str, m: dict) -> int:
