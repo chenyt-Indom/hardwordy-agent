@@ -3,8 +3,13 @@
  * 2026-12-19 用户要求：
  *   「沙箱画布，能够在预览里实时看一笔一画的全过程，可以选择进入与退出看」
  *   补充：所有任务都要（写文档 / 画图 / 查资料…）；聊天区里嵌一块小画布，
- *         点一下放大（半屏 / 全屏可自选）；「进入沙箱」进去，点「退出」或 Esc 回来；
+ *         点一下放大（卡片 / 全屏可自选）；「进入沙箱」进去，点「退出」或 Esc 回来；
  *         实时看 + 事后重播都要；过程可导出录像，带开关。
+ * 2026-12-19 追加（用户要求）：
+ *   · 浮层只有两种形态：全屏 / 卡片（不再有半屏）；
+ *   · 实时显示「成品预览」（工具产出的文档 / 图片 / 代码，浮层里实时刷新）；
+ *   · 模型犯错的步骤画布上标红（红圈 + 红色标题 + 原因）；
+ *   · 一轮结束把全过程（含标红步骤及原因）POST /api/sandbox/record → RSI 账本 + 教训库。
  *
  * 做法：
  *   · 一轮对话开始时在聊天区挂一块小画布（canvas），每来一个过程事件就落一笔：
@@ -92,10 +97,15 @@
       /* 浮层（全屏 / 半屏） */
       ".sbx-ov{position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center}",
       ".sbx-ov[hidden]{display:none}",
-      ".sbx-ov.half{align-items:flex-end}",
+      ".sbx-ov.card{align-items:flex-end;justify-content:flex-end;padding:16px}",
       ".sbx-panel{width:min(1180px,94vw);height:min(780px,90vh);background:#fbf9f3;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden}",
-      ".sbx-ov.half .sbx-panel{width:100vw;height:58vh;border-radius:18px 18px 0 0}",
+      ".sbx-ov.card .sbx-panel{width:min(720px,92vw);height:min(540px,82vh);border-radius:16px}",
       ".sbx-ov.full .sbx-panel{width:100vw;height:100vh;border-radius:0}",
+      ".sbx-prev{flex:none;max-height:36%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
+      ".sbx-prev[hidden]{display:none}",
+      ".sbx-prev-t{font-weight:700;margin-bottom:4px;color:#0f172a}",
+      ".sbx-prev img{max-width:100%;max-height:180px;border-radius:8px;display:block}",
+      ".sbx-prev-x{white-space:pre-wrap;font-family:Consolas,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto}",
       ".sbx-hd{display:flex;align-items:center;gap:7px;padding:8px 14px;background:#fff;border-bottom:1px solid #e2e8f0;font-size:13px;flex-wrap:wrap;flex:none}",
       ".sbx-ttl{font-size:14px;white-space:nowrap}",
       ".sbx-sub{color:#64748b;font-size:12px;max-width:26vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
@@ -191,6 +201,16 @@
     ctx.lineWidth = mode === "mini" ? 2 : 3;
     ctx.strokeStyle = "#ffffff";
     ctx.stroke();
+    // 标红步骤：外面套一圈红色虚线圈（mini / full 都看得见）
+    if (step.red) {
+      ctx.strokeStyle = "#dc2626";
+      ctx.lineWidth = mode === "mini" ? 2 : 3;
+      ctx.setLineDash(mode === "mini" ? [3, 3] : [6, 4]);
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, r + (mode === "mini" ? 5 : 8), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     // 图标
     ctx.font = (mode === "mini" ? 12 : 19) + "px 'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
     ctx.textAlign = "center";
@@ -220,16 +240,17 @@
       ctx.textBaseline = "alphabetic";
       ctx.globalAlpha = k;
       ctx.font = "700 16px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
-      ctx.fillStyle = "#1f2937";
-      var head = K.name + (step.label && step.label !== K.name ? " · " + step.label : "");
+      ctx.fillStyle = step.red ? "#dc2626" : "#1f2937";
+      var head = (step.red ? "🔴 标红 · " : "") + K.name + (step.label && step.label !== K.name ? " · " + step.label : "");
       ctx.fillText(fitText(ctx, head, maxW), tx, g.y - 2);
       var body = String(step.text || "").replace(/\s+/g, " ").trim();
+      if (step.red) body = "原因：" + (step.reason || body || "模型报错");
       if (body) {
         if (step.kind === "think" || step.kind === "answer") {
           body = body.length > 90 ? "…" + body.slice(-90) : body;
         }
         ctx.font = "14px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
-        ctx.fillStyle = "#6b7280";
+        ctx.fillStyle = step.red ? "#dc2626" : "#6b7280";
         ctx.fillText(fitText(ctx, body, maxW), tx, g.y + 21);
       }
       ctx.globalAlpha = 1;
@@ -344,6 +365,16 @@
     ctx.restore();
 
     if (mode === "full") {
+      // 左上：有标红步骤时给一个醒目的红字计数
+      var redN = 0;
+      for (i = 0; i < n; i++) if (steps[i].red && prog[i] > 0) redN++;
+      if (redN) {
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = "700 15px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+        ctx.fillStyle = "#dc2626";
+        ctx.fillText("⚠ 标红 " + redN + " 步（模型在这一步犯了错）", 26, 58);
+      }
       // 右下角：步数（淡淡的，压住留白）
       ctx.textAlign = "right";
       ctx.textBaseline = "alphabetic";
@@ -363,7 +394,11 @@
       var slim = {
         id: tl.id, t0: tl.t0, endedAt: tl.endedAt, prompt: tl.prompt, live: false,
         steps: (tl.steps || []).slice(-90).map(function (s) {
-          return { kind: s.kind, label: s.label, text: String(s.text || "").slice(0, 220), t: s.t };
+          return { kind: s.kind, label: s.label, text: String(s.text || "").slice(0, 220), t: s.t,
+                   red: !!s.red, reason: s.reason || "" };
+        }),
+        artifacts: (tl.artifacts || []).slice(-12).map(function (a) {
+          return { type: a.type, title: a.title, path: a.path || "", thumb: a.thumb ? String(a.thumb).slice(0, 2000) : "" };
         })
       };
       localStorage.setItem(LS_LAST, JSON.stringify(slim));
@@ -430,7 +465,7 @@
   function ensureOverlay() {
     if (S.ov) return S.ov;
     var mask = document.createElement("div");
-    mask.className = "sbx-ov full";
+    mask.className = "sbx-ov card";
     mask.hidden = true;
     mask.innerHTML =
       '<div class="sbx-panel">' +
@@ -447,13 +482,14 @@
             '<option value="2">2×</option>' +
             '<option value="4">4×</option>' +
           '</select>' +
-          '<button class="sbx-btn" data-a="size" type="button" title="半屏 / 全屏">⬒ 半屏</button>' +
+          '<button class="sbx-btn" data-a="size" type="button" title="卡片 / 全屏">▭ 卡片</button>' +
           '<label class="sbx-btn sbx-chk" title="任务进行时边跑边录，结束后可直接导出"><input type="checkbox" data-a="rec"> ⏺ 自动录像</label>' +
           '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出录像</button>' +
           '<button class="sbx-btn sbx-x" data-a="close" type="button">✕ 退出</button>' +
         '</div>' +
         '<div class="sbx-body"><canvas class="sbx-cv"></canvas></div>' +
-        '<div class="sbx-foot">Esc 退出 · 空格 播放/暂停 · 点「⬒ 半屏 / ⛶ 全屏」可切换窗口大小</div>' +
+        '<div class="sbx-prev" hidden></div>' +
+        '<div class="sbx-foot">Esc 退出 · 空格 播放/暂停 · 点「▭ 卡片 / ⛶ 全屏」可切换窗口大小</div>' +
       '</div>';
     document.body.appendChild(mask);
 
@@ -463,6 +499,7 @@
       cv: cv,
       ctx: cv.getContext("2d"),
       sub: mask.querySelector(".sbx-sub"),
+      prev: mask.querySelector(".sbx-prev"),
       btnPlay: mask.querySelector('[data-a="play"]'),
       btnSize: mask.querySelector('[data-a="size"]'),
       btnReplay: mask.querySelector('[data-a="replay"]'),
@@ -475,8 +512,8 @@
       var t = e.target;
       var b = (t && t.closest) ? t.closest("[data-a]") : null;
       if (!b) {
-        // 点半屏浮层外面的灰底 = 退出
-        if (t === mask && mask.classList.contains("half")) closeOverlay();
+        // 点卡片浮层外面的灰底 = 退出
+        if (t === mask && mask.classList.contains("card")) closeOverlay();
         return;
       }
       var a = b.getAttribute("data-a");
@@ -492,7 +529,7 @@
         else st.playing = !st.playing;
         kick(); syncOv();
       } else if (a === "size") {
-        mask.classList.toggle("half");
+        mask.classList.toggle("card");
         mask.classList.toggle("full");
         syncOv(); kick();
       } else if (a === "export") {
@@ -535,7 +572,7 @@
     ov.btnPlay.disabled = live;
     ov.btnPlay.textContent = (st.replay && st.playing) ? "⏸ 暂停" : "▶ 播放";
     ov.selSpeed.disabled = live;
-    ov.btnSize.textContent = ov.mask.classList.contains("half") ? "⛶ 全屏" : "⬒ 半屏";
+    ov.btnSize.textContent = ov.mask.classList.contains("card") ? "⛶ 全屏" : "▭ 卡片";
     ov.chkRec.checked = recOn();
     var head = tl.prompt ? ("「" + String(tl.prompt).replace(/\s+/g, " ").slice(0, 30) + "」 · ") : "";
     ov.sub.textContent = head + (tl.steps ? tl.steps.length : 0) + " 步"
@@ -549,6 +586,8 @@
     S.ovTl = t;
     S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0 };
     S.ov.mask.hidden = false;
+    _prevKey = "";
+    renderPrev(t);
     syncOv();
     kick();
   }
@@ -766,7 +805,13 @@
     // 完全一样的事件 400ms 内不重复记
     if (last && last.kind === kind && last.label === label && last.text === text && (now - last.t) < 400) return;
 
-    steps.push({ kind: kind, label: label, text: text.slice(0, 500), t: now });
+    var stp = { kind: kind, label: label, text: text.slice(0, 500), t: now };
+    // 模型犯错那一步 → 标红 + 记原因（画布上会特意标出来，也会写进 RSI 账本）
+    if (kind === "error") {
+      stp.red = true;
+      stp.reason = String(ev.reason || text || "模型报错").slice(0, 240);
+    }
+    steps.push(stp);
     if (steps.length > 220) steps.splice(0, steps.length - 220);
     updateMiniCaption(tl);
     kick();
@@ -774,13 +819,82 @@
 
   function ui(u) {
     if (!u || !u.type) return;
-    if (u.type === "code") event({ kind: "write", label: "写出代码", text: u.title || u.lang || u.name || "" });
+    if (u.type === "code") {
+      event({ kind: "write", label: "写出代码", text: u.title || u.lang || u.name || "" });
+      addArt({ type: "code", title: u.title || u.lang || u.name || "代码", text: String(u.code || u.text || "").slice(0, 600) });
+    }
     else if (u.type === "typing") event({ kind: "write", label: "逐字写代码", text: u.rel || u.name || "" });
     else if (u.type === "workspace") event({ kind: "write", label: (u.act === "write" ? "写文件" : "改文件"), text: u.rel || u.name || "" });
     else if (u.type === "selfdev") event({ kind: "write", label: "改应用源码", text: u.rel || u.file || u.path || "" });
-    else if (u.type === "library") event({ kind: "result", label: "生成文库", text: u.rel || u.name || "" });
-    else if (u.type === "map") event({ kind: "result", label: "地图", text: u.title || u.name || "地图卡片" });
+    else if (u.type === "library") {
+      event({ kind: "result", label: "生成文库", text: u.rel || u.name || "" });
+      addArt({ type: "doc", title: u.rel || u.name || "文档", path: u.rel || u.name || "" });
+    }
+    else if (u.type === "map") {
+      event({ kind: "result", label: "地图", text: u.title || u.name || "地图卡片" });
+      addArt({ type: "map", title: u.title || "地图卡片", text: "（地图卡片已生成，可回到对话查看）" });
+    }
     else if (u.type === "sources") event({ kind: "result", label: "检索来源", text: (u.items && u.items.length) ? (u.items.length + " 条") : "" });
+    else if (u.b64) {
+      addArt({ type: "image", title: u.prompt ? String(u.prompt).slice(0, 40) : "图片", thumb: "data:" + (u.mime || "image/png") + ";base64," + u.b64 });
+    }
+  }
+
+  // ---- 成品预览：把工具产出的东西攒起来，浮层里实时显示最新一件 ----
+  function addArt(a) {
+    var tl = S.tl;
+    if (!tl || !a) return;
+    if (!tl.artifacts) tl.artifacts = [];
+    var key = (a.type || "") + "|" + (a.title || "") + "|" + (a.path || "") + "|" + (a.thumb || "");
+    for (var i = 0; i < tl.artifacts.length; i++) {
+      var b = tl.artifacts[i];
+      if (((b.type || "") + "|" + (b.title || "") + "|" + (b.path || "") + "|" + (b.thumb || "")) === key) return;
+    }
+    tl.artifacts.push(a);
+    if (tl.artifacts.length > 30) tl.artifacts.shift();
+    renderPrev(tl);
+  }
+
+  var _prevKey = "";
+  function renderPrev(tl) {
+    var ov = S.ov;
+    if (!ov || !ov.prev || ov.mask.hidden) return;
+    var arts = (tl && tl.artifacts) || [];
+    var a = arts[arts.length - 1];
+    if (!a) { ov.prev.hidden = true; _prevKey = ""; return; }
+    var key = (a.type || "") + "|" + (a.title || "") + "|" + (a.path || "") + "|" + (a.thumb || "");
+    if (key === _prevKey && !ov.prev.hidden) return;
+    _prevKey = key;
+    ov.prev.hidden = false;
+    ov.prev.innerHTML = "";
+    var hd = document.createElement("div");
+    hd.className = "sbx-prev-t";
+    hd.textContent = "🧩 成品预览 · " + (a.title || a.path || a.type || "");
+    ov.prev.appendChild(hd);
+    if (a.thumb) {
+      var img = document.createElement("img");
+      img.src = a.thumb;
+      img.alt = a.title || "成品";
+      ov.prev.appendChild(img);
+      return;
+    }
+    var body = document.createElement("div");
+    body.className = "sbx-prev-x";
+    if (a.text) { body.textContent = String(a.text).slice(0, 600); ov.prev.appendChild(body); return; }
+    if (a.path) {
+      body.textContent = "加载中…";
+      ov.prev.appendChild(body);
+      fetch("/api/doclib/file?rel=" + encodeURIComponent(a.path))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.ok) body.textContent = String(d.text || "").slice(0, 600) || "（空文件）";
+          else body.textContent = "（这个文件读不出正文预览）";
+        })
+        .catch(function () { body.textContent = "（预览加载失败）"; });
+      return;
+    }
+    body.textContent = "（暂无预览）";
+    ov.prev.appendChild(body);
   }
 
   function cards(list) {
@@ -789,7 +903,36 @@
       var c = list[i] || {};
       var t = c.title || c.name || c.text || c.type || "结果";
       event({ kind: "result", label: "产出", text: String(t).slice(0, 80) });
+      addArt({
+        type: c.type || "doc",
+        title: String(t),
+        thumb: c.thumb || "",
+        path: (c.payload && (c.payload.path || c.payload.rel)) || ""
+      });
     }
+  }
+
+  // 一轮结束 → 把全过程写进 RSI 账本（标红步骤及原因也在里面）
+  function postLedger(tl) {
+    try {
+      var payload = {
+        task_id: tl.id, prompt: tl.prompt, t0: tl.t0, endedAt: tl.endedAt,
+        steps: (tl.steps || []).map(function (s) {
+          return { kind: s.kind, label: s.label, text: s.text, t: s.t,
+                   red: !!s.red, reason: s.reason || "" };
+        }),
+        artifacts: (tl.artifacts || []).map(function (a) {
+          return { type: a.type, title: a.title, path: a.path || "" };
+        })
+      };
+      fetch("/api/sandbox/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.ok && d.red) toast("⚠ 有 " + d.red + " 步标红，已写入 RSI 账本与教训库");
+      }).catch(function () {});
+    } catch (e) {}
   }
 
   function end() {
@@ -798,6 +941,7 @@
     tl.live = false;
     tl.endedAt = Date.now();
     saveLast(tl);
+    postLedger(tl);
     if (S.rec && S.rec.state !== "inactive") { try { S.rec.stop(); } catch (e) {} }
     updateMiniState(tl);
     updateMiniCaption(tl);

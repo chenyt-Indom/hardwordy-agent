@@ -3741,6 +3741,23 @@ def api_actlog_append(payload: dict = Body(...)):
         return {"ok": False, "error": str(e)}
 
 
+@app.post("/api/sandbox/record")
+def api_sandbox_record(payload: dict = Body(...)):
+    """沙箱画布把一次任务的全过程写进 RSI 账本 + 教训库（2026-12-19 用户要求）。
+
+    payload: {task_id, prompt, t0, endedAt, steps:[{kind,label,text,t,red,reason}], artifacts}
+    """
+    from . import sandbox_ledger
+    return sandbox_ledger.record_task(payload)
+
+
+@app.get("/api/sandbox/tasks")
+def api_sandbox_tasks(limit: int = 20):
+    """最近若干次沙箱任务的详细记录（倒序）。"""
+    from . import sandbox_ledger
+    return {"ok": True, "items": sandbox_ledger.recent_tasks(limit)}
+
+
 @app.get("/api/delivery/checklist")
 def api_delivery_checklist(session_id: str = "", since: int = 0):
     """本轮交付清单（已交付 / 未交付 / 下一步），只读 actlog。

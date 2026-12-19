@@ -2300,6 +2300,9 @@ def runtime_metrics():
     logs = [x for x in logs
             if not (x.get("probe") or _is_probe({"id": x.get("plan_id")},
                                                 {"title": x.get("title")}))]
+    # ★ 2026-12-19：沙箱任务记录（kind=sandbox_task）也写在同一本账里，但它不是
+    #   「自动改动」——不剔掉会把「改代码成功率」的口径污染掉。
+    logs = [x for x in logs if str(x.get("kind") or "") != "sandbox_task"]
     out["probe_n"] = probe_n
     if not logs:
         return out
