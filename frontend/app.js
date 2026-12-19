@@ -8288,6 +8288,9 @@
     const answerWrap = _sess.answerWrap;
     const answerBubble = _sess.answerBubble;
     _sess.mount(messagesEl);
+    // ★ 沙箱画布（2026-12-19）：这一轮从第一笔开始就在聊天区挂一块小画布，
+    //   实时画「思考 / 调工具 / 写文件 / 作答」，点「进入沙箱」可放大（半屏/全屏）。
+    try { if (window.Sandbox) window.Sandbox.begin(promptText); } catch (e) { /* 画布失败不影响对话 */ }
     // 本地 qwen3-vl 不是推理模型，永远不会有思考 → 别让「思考中…」一直挂着误导人
     setTimeout(() => {
       if (thinking.length === 0 && String(_prov || "").indexOf("deepseek") !== 0) {
@@ -9345,8 +9348,10 @@
             }
             if (obj.message.thinking) {
               pushThinking(obj.message.thinking);  // 进入平滑播放器，逐字实时渲染
+              try { if (window.Sandbox) window.Sandbox.event({ kind: "think", text: obj.message.thinking }); } catch (e) {}
             }
             if (obj.message.content) {
+              try { if (window.Sandbox) window.Sandbox.event({ kind: "answer", text: obj.message.content }); } catch (e) {}
               answer += obj.message.content;
               // 逐字流式时也过一遍闸：后端会先把"可能是工具调用壳子"的尾巴扣住，
               // 万一有变体漏过来，这里显示时也不会闪出一坨裸 JSON（`answer` 存的仍是原文）。
@@ -9357,6 +9362,7 @@
           //   （地图坐标 / 图片路径 / 文档名），这里先攒着，收尾时内嵌到气泡里。
           //   ⚠️ 必须在收尾渲染之前收集 —— done 事件里也带一份（历史回放要靠它）。
           if (obj.cards && obj.cards.length) {
+            try { if (window.Sandbox) window.Sandbox.cards(obj.cards); } catch (e) {}
             try {
               liveCards = (window.LiveCard && typeof window.LiveCard.mergeLiveCards === "function")
                 ? window.LiveCard.mergeLiveCards(liveCards, obj.cards)
@@ -9372,9 +9378,13 @@
             }
           }
           if (obj.tool_start) addToolChip(obj.tool_start.name);
+          if (obj.tool_start) {
+            try { if (window.Sandbox) window.Sandbox.event({ kind: "tool", label: obj.tool_start.name || "工具", text: "" }); } catch (e) {}
+          }
           // 一轮里同时发起多个工具时给个提示 —— 让用户知道这是并行执行、在省时间
           if (obj.tool_parallel) {
             addToolChip(`⚡ 并行执行 ${obj.tool_parallel} 个工具`);
+            try { if (window.Sandbox) window.Sandbox.event({ kind: "tool", label: "并行 " + obj.tool_parallel + " 个工具", text: "" }); } catch (e) {}
           }
           if (obj.ui) {
             if (obj.ui.type === "sources") sourcesData = obj.ui;   // 稍后在回答下方渲染
@@ -9420,6 +9430,7 @@
                 messagesEl.scrollTop = messagesEl.scrollHeight;
               }
             } else addMedia(obj.ui);
+            try { if (window.Sandbox) window.Sandbox.ui(obj.ui); } catch (e) {}
           }
           if (obj.note) { notes.push(obj.note); showToast(obj.note, "warn"); }
           // ⏳ 后端在模型**还没加载**时先发一条状态（30B 冷启动实测约 20 秒）。
@@ -9621,6 +9632,7 @@
         } catch (e) { /* 回读失败不影响已显示内容 */ }
       })();
     } catch (err) {
+      try { if (window.Sandbox) window.Sandbox.event({ kind: "error", text: (err && err.message) || String(err) }); } catch (e) {}
       finishThinking();
       if (_hardStall) {
         // 不是用户点的终止，而是 3 分钟没有任何新内容（连接卡死）——
@@ -9683,6 +9695,8 @@
         answerBubble.classList.remove("empty-answer");
       }
     } finally {
+      // 沙箱画布：这一轮结束（不管正常/出错/终止），收笔 + 存档（之后可重播）
+      try { if (window.Sandbox) window.Sandbox.end(); } catch (e) {}
       streaming = false;
       _hardStall = false;
       abortCtl = null;

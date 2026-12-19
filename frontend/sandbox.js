@@ -1,0 +1,838 @@
+/* 沙箱画布（Sandbox Canvas）—— 实时看 AI 做事的一笔一画
+ * ---------------------------------------------------------------------------
+ * 2026-12-19 用户要求：
+ *   「沙箱画布，能够在预览里实时看一笔一画的全过程，可以选择进入与退出看」
+ *   补充：所有任务都要（写文档 / 画图 / 查资料…）；聊天区里嵌一块小画布，
+ *         点一下放大（半屏 / 全屏可自选）；「进入沙箱」进去，点「退出」或 Esc 回来；
+ *         实时看 + 事后重播都要；过程可导出录像，带开关。
+ *
+ * 做法：
+ *   · 一轮对话开始时在聊天区挂一块小画布（canvas），每来一个过程事件就落一笔：
+ *       思考 💭 / 调工具 🔧 / 拿到结果 📦 / 写文件 📝 / 作答 💬 / 状态 ⏳ / 出错 ⚠️
+ *   · 每一笔有落笔动画（线从上一个节点描过来 + 笔尖光点 + 节点弹出）
+ *   · 「进入沙箱 ⤢」→ 浮层（半屏 / 全屏可切换），Esc 或「✕ 退出」回来
+ *   · 结束后可「⏮ 重播」（0.5×~4×、暂停/继续）；实时进行时也能进去看
+ *   · 「⏺ 自动录像」开关：开着就边跑边录（MediaRecorder + canvas.captureStream），
+ *     「⬇ 导出录像」下载 webm；关着也能导出（按回放重新渲染一遍再录）
+ *
+ * 对外（app.js 里调）：
+ *   window.Sandbox.begin(promptText)            一轮开始
+ *   window.Sandbox.event({kind,label,text})     过程事件
+ *   window.Sandbox.ui(uiObj)                    后端 ui 事件 → 过程事件
+ *   window.Sandbox.cards(cardsArr)              工具结果卡片
+ *   window.Sandbox.end()                        一轮结束
+ *   window.Sandbox.open(timeline?)              打开浮层（看当前或上一次）
+ */
+(function () {
+  "use strict";
+
+  var LS_REC = "sbx_auto_rec";     // 自动录像开关（"1" / "0"）
+  var LS_LAST = "sbx_last_tl";     // 最近一次时间线（刷新后还能重播）
+  var STEP_MS = 520;               // 回放时每一步的间隔
+  var DUR_LIVE = 560;              // 实时落笔动画时长
+  var DUR_MINI = 420;
+
+  var KINDS = {
+    think:  { ico: "💭", name: "思考",     color: "#6366f1" },
+    tool:   { ico: "🔧", name: "调用工具", color: "#059669" },
+    result: { ico: "📦", name: "拿到结果", color: "#d97706" },
+    write:  { ico: "📝", name: "写入",     color: "#9333ea" },
+    answer: { ico: "💬", name: "作答",     color: "#2563eb" },
+    status: { ico: "⏳", name: "状态",     color: "#64748b" },
+    error:  { ico: "⚠️", name: "出错",     color: "#dc2626" }
+  };
+
+  var S = {
+    tl: null,            // 当前这一轮的时间线
+    mini: null,          // 聊天区小画布 {el, cv, ctx, st, cap}
+    ov: null,            // 浮层 {mask, panel, cv, ctx, ...}
+    ovTl: null,
+    ovState: null,       // {replay, clock, playing, speed, scroll}
+    raf: 0, lastFrame: 0,
+    rec: null, recChunks: [], recCtx: null, recTl: null, recSt: null,
+    lastBlob: null, lastBlobTl: null
+  };
+
+  function toast(msg) {
+    try { if (window.__toast) window.__toast(msg); else console.log("[sbx]", msg); } catch (e) {}
+  }
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function ease(p) { return 1 - Math.pow(1 - p, 3); }
+  function fmtTime(ms) {
+    var s = Math.max(0, Math.round((ms || 0) / 1000));
+    return s < 60 ? (s + "s") : (Math.floor(s / 60) + "m" + (s % 60) + "s");
+  }
+  function hexA(hex, a) {
+    var h = String(hex || "#64748b").replace("#", "");
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    if (isNaN(n)) return "rgba(100,116,139," + a + ")";
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+  }
+
+  // ---------------------------------------------------------------- 样式（一次性注入）
+  (function injectStyle() {
+    if (document.getElementById("sbxStyle")) return;
+    var st = document.createElement("style");
+    st.id = "sbxStyle";
+    st.textContent = [
+      /* 聊天区小画布 */
+      ".sbx-mini{margin:10px 0 4px;border:1px solid #e2e8f0;border-radius:12px;background:#fbf9f3;overflow:hidden;box-shadow:0 1px 3px rgba(15,23,42,.05)}",
+      ".sbx-mhd{display:flex;align-items:center;gap:6px;padding:5px 10px;font-size:12.5px;color:#334155;background:#f1f5f9;border-bottom:1px solid #e2e8f0}",
+      ".sbx-mhd b{font-weight:700}",
+      ".sbx-grow{flex:1 1 auto}",
+      ".sbx-dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;flex:none;box-shadow:0 0 0 3px rgba(34,197,94,.18);animation:sbxPulse 1.2s infinite}",
+      ".sbx-dot.off{background:#94a3b8;box-shadow:none;animation:none}",
+      "@keyframes sbxPulse{0%,100%{opacity:1}50%{opacity:.45}}",
+      ".sbx-mst{font-size:11.5px;color:#64748b}",
+      ".sbx-enter{margin-left:auto;border:1px solid #a5b4fc;color:#4338ca;background:#eef2ff;border-radius:8px;padding:2px 10px;font-size:12px;cursor:pointer;flex:none}",
+      ".sbx-enter:hover{background:#e0e7ff}",
+      ".sbx-mcv{display:block;width:100%;height:96px;cursor:pointer}",
+      ".sbx-mcap{padding:4px 10px 6px;font-size:12px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-top:1px dashed #e2e8f0}",
+      /* 浮层（全屏 / 半屏） */
+      ".sbx-ov{position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center}",
+      ".sbx-ov[hidden]{display:none}",
+      ".sbx-ov.half{align-items:flex-end}",
+      ".sbx-panel{width:min(1180px,94vw);height:min(780px,90vh);background:#fbf9f3;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden}",
+      ".sbx-ov.half .sbx-panel{width:100vw;height:58vh;border-radius:18px 18px 0 0}",
+      ".sbx-ov.full .sbx-panel{width:100vw;height:100vh;border-radius:0}",
+      ".sbx-hd{display:flex;align-items:center;gap:7px;padding:8px 14px;background:#fff;border-bottom:1px solid #e2e8f0;font-size:13px;flex-wrap:wrap;flex:none}",
+      ".sbx-ttl{font-size:14px;white-space:nowrap}",
+      ".sbx-sub{color:#64748b;font-size:12px;max-width:26vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".sbx-btn{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:8px;padding:3px 9px;font-size:12px;cursor:pointer;line-height:1.5;white-space:nowrap;flex:none}",
+      ".sbx-btn:hover{background:#f1f5f9}",
+      ".sbx-btn:disabled{opacity:.42;cursor:default}",
+      /* ⚠️ style.css 里有全局 select{width:100%} —— 不压掉的话这个下拉会独占一整行 */
+      ".sbx-sel{padding:2px 4px;width:auto;flex:none}",
+      ".sbx-chk{display:inline-flex;align-items:center;gap:3px;cursor:pointer}",
+      ".sbx-chk input{margin:0}",
+      ".sbx-x{color:#b91c1c;border-color:#fecaca;background:#fef2f2}",
+      ".sbx-x:hover{background:#fee2e2}",
+      ".sbx-body{flex:1 1 auto;position:relative;min-height:0}",
+      ".sbx-cv{display:block;width:100%;height:100%}",
+      ".sbx-foot{padding:4px 14px;font-size:11.5px;color:#94a3b8;background:#fff;border-top:1px solid #e2e8f0;flex:none}",
+      "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
+    ].join("\n");
+    (document.head || document.documentElement).appendChild(st);
+  })();
+
+  // ---------------------------------------------------------------- 画布基础
+  function sizeCanvas(cv, ctx) {
+    var d = Math.min(2, window.devicePixelRatio || 1);
+    var w = Math.max(1, Math.round(cv.clientWidth || 600));
+    var h = Math.max(1, Math.round(cv.clientHeight || 96));
+    if (cv.width !== Math.round(w * d) || cv.height !== Math.round(h * d)) {
+      cv.width = Math.round(w * d);
+      cv.height = Math.round(h * d);
+    }
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    return { w: w, h: h };
+  }
+
+  function bez(a, b, c, d, t) {
+    var u = 1 - t, u2 = u * u, t2 = t * t;
+    return {
+      x: u2 * u * a.x + 3 * u2 * t * b.x + 3 * u * t2 * c.x + t2 * t * d.x,
+      y: u2 * u * a.y + 3 * u2 * t * b.y + 3 * u * t2 * c.y + t2 * t * d.y
+    };
+  }
+
+  function fitText(ctx, text, maxW) {
+    text = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    if (!text) return "";
+    if (ctx.measureText(text).width <= maxW) return text;
+    var lo = 0, hi = text.length;
+    while (lo < hi) {
+      var mid = (lo + hi + 1) >> 1;
+      if (ctx.measureText(text.slice(0, mid) + "…").width <= maxW) lo = mid; else hi = mid - 1;
+    }
+    return text.slice(0, lo) + "…";
+  }
+
+  // 第 i 步的几何位置（mini：横向珠链；full：纵向蜿蜒）
+  function geo(mode, W, H, i, yBase, gap) {
+    if (mode === "mini") {
+      var gp = gap || 58;
+      return { x: 44 + i * gp, y: H * 0.5 - 6 + Math.sin(i * 0.85) * 8, r: 12, gap: gp };
+    }
+    return {
+      x: Math.round(W * 0.30 + Math.sin(i * 1.02) * Math.min(110, W * 0.08)),
+      y: (yBase || 84) + i * 96,
+      r: 22
+    };
+  }
+
+  function drawPen(ctx, x, y, color, scale) {
+    var r = 5 * scale;
+    var g = ctx.createRadialGradient(x, y, 0, x, y, r * 4);
+    g.addColorStop(0, hexA(color, 0.55));
+    g.addColorStop(1, hexA(color, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r * 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.arc(x, y, r * 0.9, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, r * 0.9, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  function drawNode(ctx, W, mode, g, step, k) {
+    var K = KINDS[step.kind] || KINDS.status;
+    var r = g.r * (0.55 + 0.45 * k);
+    // 光晕
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, r + (mode === "mini" ? 4 : 8), 0, Math.PI * 2);
+    ctx.fillStyle = hexA(K.color, 0.14 * k);
+    ctx.fill();
+    // 圆
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = K.color;
+    ctx.fill();
+    ctx.lineWidth = mode === "mini" ? 2 : 3;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    // 图标
+    ctx.font = (mode === "mini" ? 12 : 19) + "px 'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(K.ico, g.x, g.y + 1);
+
+    if (mode === "mini") {
+      // 间距够宽时，在节点下方写上步骤名（思考 / 调用工具 / 作答…）
+      if (g.gap && g.gap >= 74) {
+        ctx.font = "11px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "rgba(71,85,105,.85)";
+        var lb = fitText(ctx, step.label && step.label !== K.name ? (K.name + "·" + step.label) : K.name, g.gap - 6);
+        var lw = ctx.measureText(lb).width;
+        // 居中在节点下方，但别越出画布左右边界（第一个/最后一个节点容易贴边）
+        var lx = clamp(g.x - lw / 2, 6, Math.max(6, W - lw - 6));
+        ctx.textAlign = "left";
+        ctx.fillText(lb, lx, g.y + g.r + 15);
+      }
+    }
+
+    if (mode === "full") {
+      var tx = g.x + 42;
+      var maxW = Math.max(140, W - tx - 40);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.globalAlpha = k;
+      ctx.font = "700 16px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+      ctx.fillStyle = "#1f2937";
+      var head = K.name + (step.label && step.label !== K.name ? " · " + step.label : "");
+      ctx.fillText(fitText(ctx, head, maxW), tx, g.y - 2);
+      var body = String(step.text || "").replace(/\s+/g, " ").trim();
+      if (body) {
+        if (step.kind === "think" || step.kind === "answer") {
+          body = body.length > 90 ? "…" + body.slice(-90) : body;
+        }
+        ctx.font = "14px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+        ctx.fillStyle = "#6b7280";
+        ctx.fillText(fitText(ctx, body, maxW), tx, g.y + 21);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // 画一帧。st = {scroll, replay}
+  function paint(ctx, W, H, tl, clock, mode, st) {
+    var steps = (tl && tl.steps) || [];
+    var n = steps.length;
+    var DUR = mode === "mini" ? DUR_MINI : DUR_LIVE;
+    var prog = new Array(n);
+    var lastVis = -1;
+    var i;
+    for (i = 0; i < n; i++) {
+      var a = st.replay ? i * STEP_MS : (steps[i].t || 0);
+      var p = clamp((clock - a) / DUR, 0, 1);
+      prog[i] = p;
+      if (p > 0) lastVis = i;
+    }
+
+    // 内容少时整体垂直居中（full 模式）；mini 模式按画布宽度把节点铺开
+    var yBase = 84;
+    if (mode === "full") yBase = Math.max(84, Math.round((H - n * 96) / 2) - 24);
+    var gap = 58;
+    if (mode === "mini") gap = clamp(Math.round((W - 88) / Math.max(n - 1, 1)), 58, 210);
+
+    // 跟随最新一笔滚动（平滑）
+    var target = 0;
+    if (lastVis >= 0) {
+      if (mode === "mini") target = Math.max(0, 44 + lastVis * gap + 44 - W);
+      else target = Math.max(0, yBase + lastVis * 96 + 96 - H + 70);
+    }
+    st.scroll += (target - st.scroll) * 0.18;
+    if (Math.abs(target - st.scroll) < 0.6) st.scroll = target;
+
+    // 纸面
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#fbf9f3";
+    ctx.fillRect(0, 0, W, H);
+    if (mode === "full") {
+      ctx.fillStyle = "rgba(120,110,90,.11)";
+      for (var gx = 24; gx < W; gx += 28) {
+        for (var gy = 24; gy < H; gy += 28) {
+          ctx.beginPath(); ctx.arc(gx, gy, 1, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+
+    if (mode === "full") {
+      // 左上角标题（固定不随内容滚动）
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = "600 15px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      var ttl = "🎬 沙箱画布" + (tl && tl.prompt ? " · " + String(tl.prompt).replace(/\s+/g, " ").slice(0, 36) : "");
+      ctx.fillText(ttl, 26, 34);
+    }
+
+    if (!n) {
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = (mode === "mini" ? 13 : 18) + "px 'Microsoft YaHei',system-ui,sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("等待第一笔…", W / 2, H / 2);
+      return;
+    }
+
+    ctx.save();
+    if (mode === "mini") ctx.translate(-st.scroll, 0);
+    else ctx.translate(0, -st.scroll);
+
+    var pen = null;
+    for (i = 0; i < n; i++) {
+      var pr = prog[i];
+      if (pr <= 0) break;
+      var g = geo(mode, W, H, i, yBase, gap);
+      var K = KINDS[steps[i].kind] || KINDS.status;
+      if (i > 0) {
+        var g0 = geo(mode, W, H, i - 1, yBase, gap);
+        var p0 = { x: g0.x, y: g0.y }, p3 = { x: g.x, y: g.y };
+        var c1, c2;
+        if (mode === "mini") {
+          c1 = { x: p0.x + (p3.x - p0.x) * 0.5, y: p0.y };
+          c2 = { x: p0.x + (p3.x - p0.x) * 0.5, y: p3.y };
+        } else {
+          c1 = { x: p0.x, y: p0.y + (p3.y - p0.y) * 0.55 };
+          c2 = { x: p3.x, y: p3.y - (p3.y - p0.y) * 0.55 };
+        }
+        ctx.strokeStyle = K.color;
+        ctx.globalAlpha = 0.5;
+        ctx.lineWidth = mode === "mini" ? 3 : 4.5;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        var ep = ease(pr), N = 28;
+        for (var kk = 1; kk <= N; kk++) {
+          var pt = bez(p0, c1, c2, p3, ep * kk / N);
+          ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        if (pr < 1) {
+          var tip = bez(p0, c1, c2, p3, ep);
+          pen = { x: tip.x, y: tip.y, c: K.color };
+        }
+      }
+      drawNode(ctx, W, mode, g, steps[i], ease(pr));
+    }
+    if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
+    ctx.restore();
+
+    if (mode === "full") {
+      // 右下角：步数（淡淡的，压住留白）
+      ctx.textAlign = "right";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = "700 46px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+      ctx.fillStyle = "rgba(100,116,139,.16)";
+      ctx.fillText((lastVis + 1) + " / " + n, W - 26, H - 22);
+    }
+  }
+
+  // ---------------------------------------------------------------- 数据
+  function recOn() {
+    try { return localStorage.getItem(LS_REC) !== "0"; } catch (e) { return true; }
+  }
+
+  function saveLast(tl) {
+    try {
+      var slim = {
+        id: tl.id, t0: tl.t0, endedAt: tl.endedAt, prompt: tl.prompt, live: false,
+        steps: (tl.steps || []).slice(-90).map(function (s) {
+          return { kind: s.kind, label: s.label, text: String(s.text || "").slice(0, 220), t: s.t };
+        })
+      };
+      localStorage.setItem(LS_LAST, JSON.stringify(slim));
+    } catch (e) { /* 存不下就算了，不影响画布 */ }
+  }
+  function loadLast() {
+    try { return JSON.parse(localStorage.getItem(LS_LAST) || "null"); } catch (e) { return null; }
+  }
+
+  // ---------------------------------------------------------------- 聊天区小画布
+  function mountMini(tl) {
+    var box = document.getElementById("messages");
+    if (!box) return;
+    var el = document.createElement("div");
+    el.className = "sbx-mini";
+    el.innerHTML =
+      '<div class="sbx-mhd">' +
+        '<span class="sbx-dot"></span>' +
+        '<b>🎬 沙箱画布</b>' +
+        '<span class="sbx-mst">进行中…</span>' +
+        '<span class="sbx-grow"></span>' +
+        '<button class="sbx-enter" type="button">进入沙箱 ⤢</button>' +
+      '</div>' +
+      '<canvas class="sbx-mcv"></canvas>' +
+      '<div class="sbx-mcap">等待第一笔…</div>';
+    box.appendChild(el);
+    var cv = el.querySelector(".sbx-mcv");
+    var ctx = cv.getContext("2d");
+    S.mini = {
+      el: el, cv: cv, ctx: ctx, cap: el.querySelector(".sbx-mcap"),
+      st: { scroll: 0, replay: false }
+    };
+    var enter = el.querySelector(".sbx-enter");
+    enter.addEventListener("click", function () { openOverlay(tl); });
+    cv.addEventListener("click", function () { openOverlay(tl); });
+    try { box.scrollTop = box.scrollHeight; } catch (e) {}
+  }
+
+  function updateMiniState(tl) {
+    if (!S.mini) return;
+    var el = S.mini.el;
+    if (!el || !el.isConnected) return;
+    var mst = el.querySelector(".sbx-mst");
+    if (mst) mst.textContent = tl.live ? "进行中…" : "已完成 · 可重播";
+    var d = el.querySelector(".sbx-dot");
+    if (d) d.classList.toggle("off", !tl.live);
+    var b = el.querySelector(".sbx-enter");
+    if (b) b.textContent = tl.live ? "进入沙箱 ⤢" : "进入 / 重播 ⤢";
+  }
+
+  function updateMiniCaption(tl) {
+    if (!S.mini || !S.mini.cap) return;
+    var steps = tl.steps || [];
+    var last = steps[steps.length - 1];
+    if (!last) { S.mini.cap.textContent = "等待第一笔…"; return; }
+    var K = KINDS[last.kind] || KINDS.status;
+    var t = String(last.text || "").replace(/\s+/g, " ").slice(-64);
+    S.mini.cap.textContent = K.ico + " " + K.name
+      + (last.label && last.label !== K.name ? " · " + last.label : "")
+      + (t ? "：" + t : "");
+  }
+
+  // ---------------------------------------------------------------- 浮层（全屏 / 半屏）
+  function ensureOverlay() {
+    if (S.ov) return S.ov;
+    var mask = document.createElement("div");
+    mask.className = "sbx-ov full";
+    mask.hidden = true;
+    mask.innerHTML =
+      '<div class="sbx-panel">' +
+        '<div class="sbx-hd">' +
+          '<span class="sbx-dot"></span>' +
+          '<b class="sbx-ttl">🎬 沙箱画布</b>' +
+          '<span class="sbx-sub"></span>' +
+          '<span class="sbx-grow"></span>' +
+          '<button class="sbx-btn" data-a="replay" type="button" title="从头重播">⏮ 重播</button>' +
+          '<button class="sbx-btn" data-a="play" type="button" title="播放 / 暂停（空格）">⏸ 暂停</button>' +
+          '<select class="sbx-btn sbx-sel" data-a="speed" title="回放速度">' +
+            '<option value="0.5">0.5×</option>' +
+            '<option value="1" selected>1×</option>' +
+            '<option value="2">2×</option>' +
+            '<option value="4">4×</option>' +
+          '</select>' +
+          '<button class="sbx-btn" data-a="size" type="button" title="半屏 / 全屏">⬒ 半屏</button>' +
+          '<label class="sbx-btn sbx-chk" title="任务进行时边跑边录，结束后可直接导出"><input type="checkbox" data-a="rec"> ⏺ 自动录像</label>' +
+          '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出录像</button>' +
+          '<button class="sbx-btn sbx-x" data-a="close" type="button">✕ 退出</button>' +
+        '</div>' +
+        '<div class="sbx-body"><canvas class="sbx-cv"></canvas></div>' +
+        '<div class="sbx-foot">Esc 退出 · 空格 播放/暂停 · 点「⬒ 半屏 / ⛶ 全屏」可切换窗口大小</div>' +
+      '</div>';
+    document.body.appendChild(mask);
+
+    var cv = mask.querySelector(".sbx-cv");
+    S.ov = {
+      mask: mask,
+      cv: cv,
+      ctx: cv.getContext("2d"),
+      sub: mask.querySelector(".sbx-sub"),
+      btnPlay: mask.querySelector('[data-a="play"]'),
+      btnSize: mask.querySelector('[data-a="size"]'),
+      btnReplay: mask.querySelector('[data-a="replay"]'),
+      selSpeed: mask.querySelector('[data-a="speed"]'),
+      chkRec: mask.querySelector('[data-a="rec"]'),
+      dot: mask.querySelector(".sbx-dot")
+    };
+
+    mask.addEventListener("click", function (e) {
+      var t = e.target;
+      var b = (t && t.closest) ? t.closest("[data-a]") : null;
+      if (!b) {
+        // 点半屏浮层外面的灰底 = 退出
+        if (t === mask && mask.classList.contains("half")) closeOverlay();
+        return;
+      }
+      var a = b.getAttribute("data-a");
+      var st = S.ovState;
+      if (a === "close") { closeOverlay(); }
+      else if (a === "replay") {
+        if (!S.ovTl) return;
+        st.replay = true; st.clock = 0; st.playing = true; st.scroll = 0;
+        kick(); syncOv();
+      } else if (a === "play") {
+        if (!S.ovTl) return;
+        if (!st.replay) { st.replay = true; st.clock = 0; st.playing = true; }
+        else st.playing = !st.playing;
+        kick(); syncOv();
+      } else if (a === "size") {
+        mask.classList.toggle("half");
+        mask.classList.toggle("full");
+        syncOv(); kick();
+      } else if (a === "export") {
+        exportVideo();
+      }
+    });
+    S.ov.selSpeed.addEventListener("change", function () {
+      if (S.ovState) S.ovState.speed = parseFloat(this.value) || 1;
+    });
+    S.ov.chkRec.addEventListener("change", function () {
+      try { localStorage.setItem(LS_REC, this.checked ? "1" : "0"); } catch (e) {}
+      if (this.checked && S.tl && S.tl.live && !S.rec) startRecorder(S.tl);
+      toast(this.checked ? "自动录像已开：任务进行时边跑边录" : "自动录像已关：仍可点「⬇ 导出录像」按回放录制");
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (!S.ov || S.ov.mask.hidden) return;
+      if (e.key === "Escape") { e.preventDefault(); closeOverlay(); }
+      else if (e.key === " " || e.code === "Space") {
+        var tag = (e.target && e.target.tagName) || "";
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+        e.preventDefault();
+        if (S.ovState && S.ovTl) {
+          if (!S.ovState.replay) { S.ovState.replay = true; S.ovState.clock = 0; S.ovState.playing = true; }
+          else S.ovState.playing = !S.ovState.playing;
+          kick(); syncOv();
+        }
+      }
+    });
+    return S.ov;
+  }
+
+  function syncOv() {
+    var ov = S.ov;
+    if (!ov) return;
+    var tl = S.ovTl, st = S.ovState;
+    if (!tl || !st) return;
+    var live = !!tl.live;
+    ov.dot.classList.toggle("off", !live);
+    ov.btnPlay.disabled = live;
+    ov.btnPlay.textContent = (st.replay && st.playing) ? "⏸ 暂停" : "▶ 播放";
+    ov.selSpeed.disabled = live;
+    ov.btnSize.textContent = ov.mask.classList.contains("half") ? "⛶ 全屏" : "⬒ 半屏";
+    ov.chkRec.checked = recOn();
+    var head = tl.prompt ? ("「" + String(tl.prompt).replace(/\s+/g, " ").slice(0, 30) + "」 · ") : "";
+    ov.sub.textContent = head + (tl.steps ? tl.steps.length : 0) + " 步"
+      + (live ? " · 进行中" : " · 用时 " + fmtTime((tl.endedAt || Date.now()) - tl.t0));
+  }
+
+  function openOverlay(tl) {
+    ensureOverlay();
+    var t = tl || S.tl || loadLast();
+    if (!t) { toast("还没有沙箱过程 —— 先让 AI 干点活吧"); return; }
+    S.ovTl = t;
+    S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0 };
+    S.ov.mask.hidden = false;
+    syncOv();
+    kick();
+  }
+
+  function closeOverlay() {
+    if (!S.ov) return;
+    S.ov.mask.hidden = true;
+    S.ovTl = null;
+    S.ovState = null;
+  }
+
+  // ---------------------------------------------------------------- 录像
+  function pickMime() {
+    var list = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+    for (var i = 0; i < list.length; i++) {
+      try { if (window.MediaRecorder && MediaRecorder.isTypeSupported(list[i])) return list[i]; } catch (e) {}
+    }
+    return "";
+  }
+
+  function startRecorder(tl) {
+    if (!window.MediaRecorder || !tl) return;
+    try {
+      var c = document.createElement("canvas");
+      c.width = 960; c.height = 540;
+      var ctx = c.getContext("2d");
+      var stream = c.captureStream(15);
+      var mime = pickMime();
+      var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      S.recChunks = [];
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) S.recChunks.push(e.data); };
+      rec.onstop = function () {
+        try {
+          var b = new Blob(S.recChunks, { type: mime || "video/webm" });
+          // 空录像（刚开始就结束）不要当成品，导出时会回退到「按回放重新录」
+          if (b.size > 1000) { S.lastBlob = b; S.lastBlobTl = tl; }
+        } catch (e) {}
+        S.rec = null; S.recCtx = null; S.recTl = null; S.recSt = null;
+      };
+      rec.start(1000);
+      S.rec = rec; S.recCtx = ctx; S.recTl = tl; S.recSt = { scroll: 0, replay: false };
+      kick();
+    } catch (e) { S.rec = null; }
+  }
+
+  function downloadBlob(blob, name) {
+    try {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        try { a.remove(); URL.revokeObjectURL(url); } catch (e) {}
+      }, 4000);
+    } catch (e) { toast("下载失败：" + (e && e.message || e)); }
+  }
+
+  function stamp() {
+    var d = new Date();
+    var p = function (x) { return (x < 10 ? "0" : "") + x; };
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+
+  // 没有现成录像（自动录像关着 / 中途才开）→ 按回放重新渲染一遍再录
+  function recordReplay(tl) {
+    return new Promise(function (resolve) {
+      try {
+        if (!window.MediaRecorder) { resolve(null); return; }
+        var c = document.createElement("canvas");
+        c.width = 960; c.height = 540;
+        var ctx = c.getContext("2d");
+        var stream = c.captureStream(30);
+        var mime = pickMime();
+        var rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        var chunks = [];
+        rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+        rec.onstop = function () {
+          try { resolve(new Blob(chunks, { type: mime || "video/webm" })); }
+          catch (e) { resolve(null); }
+        };
+        rec.start();
+        var st = { scroll: 0, replay: true };
+        var t0 = (window.performance || Date).now();
+        var total = tl.steps.length * STEP_MS + 800;
+        var loop = function () {
+          var clk = (window.performance || Date).now() - t0;
+          paint(ctx, 960, 540, tl, Math.min(clk, total), "full", st);
+          if (clk < total) requestAnimationFrame(loop);
+          else { try { rec.stop(); } catch (e) { resolve(null); } }
+        };
+        requestAnimationFrame(loop);
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  function exportVideo() {
+    var tl = S.ovTl || S.tl;
+    if (!tl || !tl.steps || !tl.steps.length) { toast("还没有内容可以导出"); return; }
+    if (S.lastBlob && S.lastBlob.size > 1000 && S.lastBlobTl === tl) {
+      downloadBlob(S.lastBlob, "沙箱过程_" + stamp() + ".webm");
+      toast("已导出过程录像");
+      return;
+    }
+    toast("正在按回放生成录像…（约 " + Math.max(2, Math.round(tl.steps.length * STEP_MS / 1000)) + " 秒）");
+    recordReplay(tl).then(function (blob) {
+      if (!blob) { toast("这台环境不支持录像导出"); return; }
+      S.lastBlob = blob; S.lastBlobTl = tl;
+      downloadBlob(blob, "沙箱过程_" + stamp() + ".webm");
+      toast("已导出过程录像");
+    });
+  }
+
+  // ---------------------------------------------------------------- 主循环
+  function kick() {
+    if (S.raf) return;
+    S.lastFrame = 0;
+    S.raf = requestAnimationFrame(tick);
+  }
+
+  // 时间线的「当前时钟」。
+  // ⚠️ 结束后要多给一个落笔时长：最后一步的 t 常常等于 endedAt，
+  //    不补这一下它的进度是 0 —— 画布上就少最后一笔（实测：出错那一步直接看不见）。
+  function clockOf(tl) {
+    if (!tl) return 0;
+    if (tl.live) return Date.now() - tl.t0;
+    return ((tl.endedAt || Date.now()) - tl.t0) + DUR_LIVE + 200;
+  }
+
+  function tick(ts) {
+    S.raf = 0;
+    var dt = S.lastFrame ? Math.min(120, ts - S.lastFrame) : 16;
+    S.lastFrame = ts;
+    var need = false;
+
+    // ① 聊天区小画布（实时）
+    if (S.tl && S.mini && S.mini.cv && S.mini.cv.isConnected) {
+      var m = sizeCanvas(S.mini.cv, S.mini.ctx);
+      var mclk = clockOf(S.tl);
+      paint(S.mini.ctx, m.w, m.h, S.tl, mclk, "mini", S.mini.st);
+      if (S.tl.live) need = true;
+    }
+
+    // ② 浮层（全屏 / 半屏）
+    if (S.ov && !S.ov.mask.hidden && S.ovTl && S.ovState) {
+      var st = S.ovState;
+      if (st.replay) {
+        if (st.playing) {
+          st.clock += dt * st.speed;
+          var total = S.ovTl.steps.length * STEP_MS + 700;
+          if (st.clock >= total) { st.clock = total; st.playing = false; syncOv(); }
+          need = true;
+        }
+      } else {
+        st.clock = clockOf(S.ovTl);
+        if (S.ovTl.live) need = true;
+      }
+      var o = sizeCanvas(S.ov.cv, S.ov.ctx);
+      paint(S.ov.ctx, o.w, o.h, S.ovTl, st.clock, "full", st);
+    }
+
+    // ③ 录像画布（自动录像开着的时候）
+    if (S.rec && S.recCtx && S.recTl) {
+      var rclk = clockOf(S.recTl);
+      paint(S.recCtx, 960, 540, S.recTl, rclk, "full", S.recSt);
+      need = true;
+    }
+
+    if (need) S.raf = requestAnimationFrame(tick);
+    else S.lastFrame = 0;
+  }
+
+  // ---------------------------------------------------------------- 对外接口
+  function begin(prompt) {
+    // 上一轮还挂着 live 的，先收尾
+    if (S.tl && S.tl.live) {
+      S.tl.live = false;
+      S.tl.endedAt = S.tl.endedAt || Date.now();
+    }
+    var tl = {
+      id: "s" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36),
+      t0: Date.now(),
+      prompt: String(prompt == null ? "" : prompt).replace(/\s+/g, " ").slice(0, 100),
+      steps: [],
+      live: true,
+      endedAt: 0
+    };
+    S.tl = tl;
+    mountMini(tl);
+    updateMiniState(tl);
+    updateMiniCaption(tl);
+    if (recOn()) startRecorder(tl);
+    kick();
+    return tl.id;
+  }
+
+  function event(ev) {
+    var tl = S.tl;
+    if (!tl || !tl.live || !ev) return;
+    var kind = KINDS[ev.kind] ? ev.kind : "status";
+    var text = String(ev.text == null ? "" : ev.text);
+    var label = String(ev.label || "");
+    var now = Date.now() - tl.t0;
+    var steps = tl.steps;
+    var last = steps[steps.length - 1];
+
+    // 思考 / 作答 是连续流：接到同一步里（间隔 < 9 秒），不刷屏
+    if ((kind === "think" || kind === "answer") && last && last.kind === kind && (now - last.t) < 9000) {
+      last.text = (String(last.text || "") + text).slice(-600);
+      updateMiniCaption(tl);
+      kick();
+      return;
+    }
+    // 完全一样的事件 400ms 内不重复记
+    if (last && last.kind === kind && last.label === label && last.text === text && (now - last.t) < 400) return;
+
+    steps.push({ kind: kind, label: label, text: text.slice(0, 500), t: now });
+    if (steps.length > 220) steps.splice(0, steps.length - 220);
+    updateMiniCaption(tl);
+    kick();
+  }
+
+  function ui(u) {
+    if (!u || !u.type) return;
+    if (u.type === "code") event({ kind: "write", label: "写出代码", text: u.title || u.lang || u.name || "" });
+    else if (u.type === "typing") event({ kind: "write", label: "逐字写代码", text: u.rel || u.name || "" });
+    else if (u.type === "workspace") event({ kind: "write", label: (u.act === "write" ? "写文件" : "改文件"), text: u.rel || u.name || "" });
+    else if (u.type === "selfdev") event({ kind: "write", label: "改应用源码", text: u.rel || u.file || u.path || "" });
+    else if (u.type === "library") event({ kind: "result", label: "生成文库", text: u.rel || u.name || "" });
+    else if (u.type === "map") event({ kind: "result", label: "地图", text: u.title || u.name || "地图卡片" });
+    else if (u.type === "sources") event({ kind: "result", label: "检索来源", text: (u.items && u.items.length) ? (u.items.length + " 条") : "" });
+  }
+
+  function cards(list) {
+    if (!list || !list.length) return;
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i] || {};
+      var t = c.title || c.name || c.text || c.type || "结果";
+      event({ kind: "result", label: "产出", text: String(t).slice(0, 80) });
+    }
+  }
+
+  function end() {
+    var tl = S.tl;
+    if (!tl || !tl.live) return;
+    tl.live = false;
+    tl.endedAt = Date.now();
+    saveLast(tl);
+    if (S.rec && S.rec.state !== "inactive") { try { S.rec.stop(); } catch (e) {} }
+    updateMiniState(tl);
+    updateMiniCaption(tl);
+    if (S.ov && !S.ov.mask.hidden) syncOv();
+    kick();
+  }
+
+  function open(tl) { openOverlay(tl); }
+
+  // ---------------------------------------------------------------- 入口绑定
+  function bindEntry() {
+    var b = document.getElementById("btnSandbox");
+    if (b && !b._sbxBound) {
+      b._sbxBound = true;
+      b.addEventListener("click", function () { openOverlay(S.tl || loadLast()); });
+    }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindEntry);
+  } else {
+    bindEntry();
+  }
+  setTimeout(bindEntry, 800);
+  setTimeout(bindEntry, 2500);
+
+  window.Sandbox = {
+    begin: begin,
+    event: event,
+    ui: ui,
+    cards: cards,
+    end: end,
+    open: open,
+    openOverlay: openOverlay,
+    closeOverlay: closeOverlay,
+    isOpen: function () { return !!(S.ov && !S.ov.mask.hidden); },
+    _state: S
+  };
+})();

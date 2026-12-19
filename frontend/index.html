@@ -76,6 +76,11 @@
               title="打开画布：点一张卡片就能说一句改它">
         <span class="tq-ico">🎨</span><span class="tq-txt">画布</span>
       </button>
+      <!-- 沙箱画布（2026-12-19）：看 AI 做事的一笔一画，可进入/退出、可重播 -->
+      <button type="button" class="tq-btn" id="btnSandbox"
+              title="沙箱画布：看 AI 做事的一笔一画（可进入/退出、可重播）">
+        <span class="tq-ico">🎬</span><span class="tq-txt">沙箱</span>
+      </button>
     </div>
 
     <!-- 2026-11-13：模型状态卡改成可折叠 —— 标题行（圆点 + 模型名）常驻，
@@ -1922,10 +1927,11 @@
       //   （mcp.js 自己在 DOM 里找 #mcpBtn，那时按钮已经在页面上了，安全。）
        // ★ 2026-11-29：github.js = GitHub 面板（登录 / 仓库 / 版本上传 / 推送 / 插件）。
        //   入口在 MCP 面板头部，自己建浮层，不动页面骨架。
-       ["/static/livecard.js", "/static/mcp.js", "/static/github.js", "/static/app.js",
-        "/static/artifacts.js", "/static/featpanel.js", "/static/jobplan.js",
-        "/static/iterjournal.js", "/static/taskcard.js",
-        "/static/bootcheck.js"].forEach(function (src) {
+       ["/static/livecard.js", "/static/sandbox.js", "/static/mcp.js", "/static/github.js",
+         "/static/app.js",
+         "/static/artifacts.js", "/static/featpanel.js", "/static/jobplan.js",
+         "/static/iterjournal.js", "/static/taskcard.js",
+         "/static/bootcheck.js"].forEach(function (src) {
         document.write('<script src="' + src + '?v=' + v + '"><\/script>');
       });
     })();
