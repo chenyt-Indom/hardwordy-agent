@@ -2440,6 +2440,9 @@
     for (i = 0; i < items.length; i++) sig += items[i].id + ",";
     var roster = host._roomRoster || [];
     for (i = 0; i < roster.length; i++) sig += "|" + (roster[i].name || "") + (roster[i].color || "");
+    // ★ 2026-12-22：在岗名单也要算进签名 —— 新任务清零后成员条要立刻只剩主智能体
+    var actSig = host._roomActive || ["主智能体"];
+    for (i = 0; i < actSig.length; i++) sig += "~" + (actSig[i] || "");
     if (host._roomSig === sig) return;
     host._roomSig = sig;
     var atBottom = (e.msgs.scrollHeight - e.msgs.scrollTop - e.msgs.clientHeight) < 40;

@@ -413,6 +413,22 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-22（用户要求）：员工只「偷听」这一批开工之后用户说的话
     run_t0 = time.time()
 
+    # ★ 2026-12-22（用户要求）：**新任务一开，上一轮员工强制清零** ——
+    #   记下本轮的「任务世代号」；新任务开始时 collab_room.session_reset() 会把号 +1，
+    #   旧线程一旦发现号变了：不再调模型、不再写协作室、不再把自己加回在岗名单。
+    try:
+        from . import collab_room as _cr_gen
+        run_gen = int(_cr_gen.room_gen())
+    except Exception:                                       # noqa: BLE001
+        run_gen = 0
+
+    def _alive():
+        try:
+            from . import collab_room as _cr_g2
+            return int(_cr_g2.room_gen()) == run_gen
+        except Exception:                                   # noqa: BLE001
+            return True
+
     # ---- 名字唯一化（deps / send_to 都按名字引用）----
     cnt = {}
     for sp in specs:
@@ -432,10 +448,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _m = _cr_ro.upsert_member(
                 sp["name"], role=sp.get("role") or "",
                 task=clip_text(sp["task"], 160),
-                deliverable=sp.get("deliverable") or "")
+                deliverable=sp.get("deliverable") or "", gen=run_gen)
             sp["color"] = str(_m.get("color") or "")
             # ★ 2026-12-22（用户要求）：主智能体「按需招人」—— 派到谁就把谁加进本轮在岗名单
-            _cr_ro.add_active(sp["name"])
+            #   （带世代号：上一轮的旧线程加不回来）
+            _cr_ro.add_active(sp["name"], gen=run_gen)
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 名册登记失败", exc_info=True)
 
@@ -482,7 +499,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     lock = threading.Lock()
     tool_schemas = sub_tool_schemas(specs)
     history = history_msgs(ctx.get("history"))
-    stop_cb = ctx.get("should_stop")
+    stop_cb0 = ctx.get("should_stop")
+
+    def stop_cb():
+        """停止条件 = 用户喊停 或 本轮已被新任务取代（世代号变了）。"""
+        try:
+            if callable(stop_cb0) and stop_cb0():
+                return True
+        except Exception:                                   # noqa: BLE001
+            pass
+        return not _alive()
 
     # ★ 2026-12-20（用户要求，调度规则②）：**先把这一波的全部子任务写进进度板（排队中）**。
     with lock:
@@ -514,6 +540,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-21（用户要求）：协作室（类似微信群）—— 派活 / 接到任务 / 交差 / 传话 /
     #   质检 / 收尾 全部写成群消息（data/sandbox/room.jsonl），前端「💬 协作室」页签实时显示。
     def _room(sender, role, text, kind="msg", to="", color=""):
+        if not _alive():            # 本轮已被新任务取代 → 一个字都不许再往协作室写
+            return
         try:
             from . import collab_room as _cr
             _cr.post(sender, role, text, kind=kind, to=to, color=color)
@@ -571,6 +599,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   （采纳 / 修正 / 授权），会议内容**流式**写进协作室（kind=meeting / meeting_say / meeting_end），
     #   前端把同一场会折叠成一张卡片，点开就能看详细发言。
     def _auto_meeting():
+        if not _alive():            # 旧任务线程不再开新会
+            return
         try:
             from . import collab_room as _cr
             _topic = clip_text(shared_text or specs[0]["task"], 50)
@@ -1014,6 +1044,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     pool = ThreadPoolExecutor(max_workers=max(1, min(len(specs), 12)))
     try:
         while pending or futures:
+            if not _alive():
+                notes.append("本轮已被新任务取代，剩余子任务已中止")
+                break
             ready = [sp for sp in pending if all(d in results for d in sp["deps"])]
             if not ready and not futures:
                 # 循环依赖（A 等 B、B 等 A）→ 按原顺序当作无依赖放行，并在汇总里注明
@@ -1269,6 +1302,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     n_ok = len(results_list) - n_err
     n_retry = sum(1 for r in results_list if r.get("retried"))
     n_rev = sum(1 for r in results_list if r.get("revised"))
+
+    # ★ 2026-12-22：本轮已被新任务取代 → 不写账本、不写协作室收尾，直接收工
+    if not _alive():
+        return ("【并行子智能体结果】本轮已被新任务取代，已中止（成功 %d / 失败 %d）。"
+                % (n_ok, n_err))
 
     # ---- 记进 RSI 账本（和沙箱任务同一套落盘）----
     try:

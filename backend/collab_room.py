@@ -172,23 +172,24 @@ def on_user_task(text: str) -> dict | None:
             post("老板", "老板", t, kind="user")
         tr = triage(t)
         # ★ 2026-12-22（用户要求）：**一开始只有主智能体** —— 新任务开始时在岗名单清零
-        #   （只留主智能体），员工由主智能体按需一个个招进来；名册/记忆跨轮保留。
+        #   （只留主智能体），并让上一轮还在跑的员工线程立刻作废（世代号 +1）。
         if looks_new_task(t):
             session_reset()
             post("主智能体", "协调",
-                 "新一轮开始：在岗名单清零，只留我（主智能体）；员工名册与记忆保留，按需再招人。",
+                 "新一轮开始：在岗名单清零，只留我（主智能体）；上一轮还在跑的员工立即停手。"
+                 "员工名册与记忆保留，但要不要招人、招几个、叫什么、各自分工 —— 都由我按这次任务重新定。",
                  kind="session")
-        # ★ 2026-12-22（用户要求）：**先思考有没有关，再决定谁收到** ——
-        #   主智能体先判断这条指令跟名册里哪些员工有关；无关的一个都不叫（不介入、不回收到）。
-        picked = pick_members(t, tr)
-        for _pm in picked:
-            add_active(_pm)
-        if picked:
-            think = ("思考：这条和 %s 有关 → 叫他们进来；其余员工无关，不打扰。%s"
-                     % ("、".join(picked), tr["reason"]))
-        elif tr.get("need"):
-            think = ("思考：需要分工（%s），但名册里没有对口的员工 —— 我先自己拆解，"
-                     "拆完再按需招人。" % tr["reason"])
+        # ★ 2026-12-22（用户要求）：**不再把名册里的老员工自动拉上岗** ——
+        #   派不派、派谁、人数、详细分工，全部由主模型按本次任务决定（spawn_subagents 时才登记）；
+        #   名册只当参考（「以前有过类似员工」），绝不自动 add_active。
+        picked = []
+        hints = pick_members(t, tr)
+        if tr.get("need"):
+            think = ("思考：这次需要分工（%s）。在岗目前只有我；要不要派人、派几个、叫什么名字、"
+                     "各自负责什么，由我按这次任务重新定%s。"
+                     % (tr["reason"],
+                        ("（名册里有过旧员工可参考：%s —— 不自动上岗，分工要按本次重写）"
+                         % "、".join(hints)) if hints else ""))
         else:
             think = "思考：不需要派员工（%s）—— 我自己处理，不打扰任何人。" % tr["reason"]
         post("主智能体", "协调", think, kind="think",
@@ -277,8 +278,14 @@ def _pick_color(items: list):
 
 
 def upsert_member(name: str, role: str = "", task: str = "",
-                  deliverable: str = "", done: bool = False) -> dict:
-    """登记一个员工（同名 → 复用同一个人：颜色 / 角色 / 累计任务数跨轮保留）。"""
+                  deliverable: str = "", done: bool = False,
+                  gen: int | None = None) -> dict:
+    """登记一个员工。
+
+    ★ 2026-12-22（用户要求）：重新调用老员工也要**按本次任务重新分工** ——
+      角色 / 分工 / 交付物一律以本次 spawn 给的为准（覆盖旧配置，不再沿用上次的）；
+      只保留「同一个人」的身份信息：颜色、累计任务数。
+    """
     nm = _clip(name, 40)
     if not nm:
         return {}
@@ -290,12 +297,11 @@ def upsert_member(name: str, role: str = "", task: str = "",
                 c, bg = _pick_color(items)
                 m = {"name": nm, "color": c, "bg": bg, "tasks": 0}
                 items.append(m)
-            if role:
-                m["role"] = _clip(role, 30)
-            if task:
-                m["task"] = _clip(task, 200)
-            if deliverable:
-                m["deliverable"] = _clip(deliverable, 200)
+            m["role"] = _clip(role, 30) or "成员"
+            m["task"] = _clip(task, 200)
+            m["deliverable"] = _clip(deliverable, 200)
+            if gen is not None:
+                m["gen"] = int(gen)
             if done:
                 m["done"] = True
                 m["tasks"] = int(m.get("tasks") or 0) + 1
@@ -476,6 +482,25 @@ _ACTIVE_DEFAULT = ["主智能体"]
 _ACK_LIKE = re.compile(r"^(继续|接着|好|好的|可以|行|嗯|谢谢|收到|ok|okay)[!！。.~～\s]*$", re.I)
 
 
+_GEN_LOCK = threading.Lock()
+
+
+def gen_path() -> str:
+    """任务世代号：每次新任务开始 +1 —— 上一轮的员工线程看到号变了就立刻停手、不再说话。"""
+    return os.path.join(_data_dir(), "sandbox", "room_gen.txt")
+
+
+def room_gen() -> int:
+    try:
+        p = gen_path()
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                return int(str(f.read()).strip() or 0)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 读世代号失败", exc_info=True)
+    return 0
+
+
 def active_path() -> str:
     return os.path.join(_data_dir(), "sandbox", "room_active.json")
 
@@ -507,17 +532,37 @@ def _save_active(items: list) -> None:
 
 
 def session_reset() -> list:
-    """新任务开始：在岗名单清零 —— 只留主智能体（名册 / 记忆保留，按需再招人）。"""
+    """新任务开始：在岗名单清零 —— 只留主智能体（名册 / 记忆保留，按需再招人）。
+
+    ★ 同时把「任务世代号」+1：上一轮还在后台跑的员工线程（开会 / 交差 / 派活）
+      看到号变了就立刻停手，绝不再往协作室写消息、也不再把自己加回在岗名单。
+    """
     with _ACTIVE_LOCK:
         items = list(_ACTIVE_DEFAULT)
         _save_active(items)
+    with _GEN_LOCK:
+        try:
+            # ⚠️ 必须先读再开文件：open(p,"w") 会立刻把文件截空，写在 with 里读就永远是 0
+            _n = room_gen() + 1
+            p = gen_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(str(_n))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 写世代号失败", exc_info=True)
     return items
 
 
-def add_active(name: str) -> list:
-    """主智能体招人：把员工加入本轮在岗名单。"""
+def add_active(name: str, gen: int | None = None) -> list:
+    """主智能体招人：把员工加入本轮在岗名单。
+
+    gen 不为空时校验：如果这个调用来自上一轮（世代号已变），直接忽略 ——
+    避免旧任务线程把已经清零的名单又填回老员工。
+    """
     nm = _clip(name, 40)
     with _ACTIVE_LOCK:
+        if gen is not None and int(gen) != room_gen():
+            return active_members()
         items = active_members()
         if nm and nm not in items:
             items.append(nm)
