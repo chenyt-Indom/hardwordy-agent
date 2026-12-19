@@ -147,22 +147,26 @@ def board_text(board: dict, lock) -> str:
 
 
 def pick_model(m) -> str:
-    """子智能体用哪个云端模型：参数指定 > 配置 subagent_model > 默认。"""
+    """子智能体用哪个云端模型：用户在前端设定的 subagent_model 优先 > 参数指定 > 默认。
+
+    ★ 2026-12-20 用户要求：「子智能体用什么模型可以在任务开始前由用户在前端
+      提前自定义好」→ 用户设了就以用户为准，主智能体传的 model 不覆盖它。
+    """
     try:
         from . import deepseek_client as _ds
         ids = {x.get("id") for x in _ds.MODELS}
     except Exception:                                       # noqa: BLE001
         ids = set()
-    v = str(m or "").strip()
-    if v and (not ids or v in ids):
-        return v
     try:
         from . import config as _cfg
         c = str((_cfg.load_config() or {}).get("subagent_model") or "").strip()
-        if c and (not ids or c in ids):
+        if c and c not in ("auto", "follow") and (not ids or c in ids):
             return c
     except Exception:                                       # noqa: BLE001
         logger.debug("silent-except", exc_info=True)
+    v = str(m or "").strip()
+    if v and v not in ("auto", "follow") and (not ids or v in ids):
+        return v
     return _DEFAULT_MODEL
 
 

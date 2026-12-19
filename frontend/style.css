@@ -8121,3 +8121,29 @@ html[data-theme="light"] .iter-site:hover {
   color: #9fb0c9;
   word-break: break-all;
 }
+
+/* ---- 【🧠 模型】面板（2026-12-20 用户要求）----
+   原来的模型下拉藏起来（其它代码还读它），顶栏放一个【🧠 模型】按钮，
+   点开分别选「主智能体 / 子智能体」。 */
+.model-select-hidden { display: none !important; }
+.mdl-mask {
+  position: fixed; inset: 0; z-index: 99998;
+  background: rgba(0, 0, 0, .45);
+  display: flex; align-items: center; justify-content: center;
+}
+.mdl-box {
+  background: #1e1e22; color: #e8e8ea; border-radius: 14px;
+  padding: 18px 20px; width: min(520px, 92vw); max-height: 82vh; overflow: auto;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .5);
+}
+.mdl-hd { display: flex; justify-content: space-between; align-items: center; font-size: 15px; font-weight: 700; margin-bottom: 10px; }
+.mdl-x { background: none; border: none; color: #9aa; font-size: 16px; cursor: pointer; }
+.mdl-sub { font-size: 12.5px; color: #9aa; margin: 12px 0 6px; }
+.mdl-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.mdl-opt {
+  background: #2a2a30; color: #ddd; border: 1px solid #3a3a42;
+  border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer;
+}
+.mdl-opt:hover { border-color: #7a6cff; }
+.mdl-opt.on { background: #5b4bd6; border-color: #7a6cff; color: #fff; }
+.mdl-tip { font-size: 12px; color: #8a8a95; margin-top: 14px; line-height: 1.6; }

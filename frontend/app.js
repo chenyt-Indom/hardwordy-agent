@@ -10306,6 +10306,115 @@
     });
   })();
 
+  // ================== 【🧠 模型】面板（2026-12-20 用户要求）==================
+  // 用户原话：「把当前设置模型的按钮改成【模型】这个按钮，点开之后可以看见
+  // 主智能体以及子智能体的两个选项，然后用户可以自定义选择当前的 api 或智能体」。
+  // 做法：#modelSelect 原地下拉隐藏（其它代码照旧读它、监听它的 change），
+  // 顶栏放一个【🧠 模型】按钮 → 点开面板：上半「主智能体」、下半「子智能体」。
+  (() => {
+    const btn = document.querySelector("#modelBtn");
+    const sel = document.querySelector("#modelSelect");
+    if (!btn || !sel) return;
+
+    // 子智能体可选模型（与后端 deepseek_client.MODELS 对齐）
+    const SUB_OPTS = [
+      { v: "", label: "⚡ 自动（DS V4.1）" },
+      { v: "deepseek-flash", label: "⚡ DS V4.1" },
+      { v: "deepseek-flash-think", label: "🧠 DS V4.1 思考" },
+      { v: "deepseek-v4-pro", label: "🔮 DS V4 Pro" },
+    ];
+    let subCur = "";
+    let panel = null;
+
+    function mainLabel() {
+      try { return (sel.options[sel.selectedIndex] || {}).text || sel.value; }
+      catch (e) { return sel.value; }
+    }
+    function refreshBtn() {
+      const sub = (SUB_OPTS.find((o) => (o.v || "") === (subCur || "")) || SUB_OPTS[0]).label;
+      btn.title = "模型：主智能体 " + mainLabel() + " ｜ 子智能体 " + sub +
+        "\n点开分别选择（云端 API / 本地）";
+    }
+    function close() { if (panel) { panel.remove(); panel = null; } }
+
+    function open() {
+      if (panel) { close(); return; }
+      panel = document.createElement("div");
+      panel.className = "mdl-mask";
+      panel.innerHTML =
+        '<div class="mdl-box">' +
+          '<div class="mdl-hd"><span>🧠 模型</span>' +
+          '<button type="button" class="mdl-x" title="关闭">✕</button></div>' +
+          '<div class="mdl-sub">主智能体（你自己这一轮用哪个）</div>' +
+          '<div class="mdl-opts" id="mdlMain"></div>' +
+          '<div class="mdl-sub">子智能体（派出去干活的人用哪个 · 任务开始前先定好）</div>' +
+          '<div class="mdl-opts" id="mdlSub"></div>' +
+          '<div class="mdl-tip">主智能体选完立刻生效；子智能体选完存到本机配置，' +
+          '下次派活就按它来（用户设定优先于主智能体传参）。</div>' +
+        '</div>';
+      document.body.appendChild(panel);
+
+      const mainBox = panel.querySelector("#mdlMain");
+      for (const o of sel.options) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "mdl-opt" + (o.value === sel.value ? " on" : "");
+        b.textContent = o.text;
+        b.onclick = () => {
+          if (sel.value !== o.value) {
+            sel.value = o.value;
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          mainBox.querySelectorAll(".mdl-opt").forEach((x) => x.classList.remove("on"));
+          b.classList.add("on");
+          refreshBtn();
+        };
+        mainBox.appendChild(b);
+      }
+
+      const subBox = panel.querySelector("#mdlSub");
+      const renderSub = () => {
+        subBox.innerHTML = "";
+        for (const o of SUB_OPTS) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "mdl-opt" + ((o.v || "") === (subCur || "") ? " on" : "");
+          b.textContent = o.label;
+          b.onclick = async () => {
+            subCur = o.v;
+            renderSub();
+            refreshBtn();
+            try {
+              const r = await fetch("/api/config", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ subagent_model: subCur }),
+              });
+              const d = await r.json();
+              if (d && d.ok) showToast("子智能体模型 → " + o.label.replace(/^\S+\s*/, ""), "ok");
+            } catch (e) { showToast("子智能体模型保存失败", "warn"); }
+          };
+          subBox.appendChild(b);
+        }
+      };
+      renderSub();
+
+      panel.addEventListener("click", (e) => { if (e.target === panel) close(); });
+      panel.querySelector(".mdl-x").onclick = close;
+    }
+
+    btn.addEventListener("click", (e) => { e.stopPropagation(); open(); });
+
+    fetch("/api/config").then((r) => r.json()).then((d) => {
+      const c = (d && d.config) || {};
+      const v = String(c.subagent_model || "");
+      subCur = SUB_OPTS.some((o) => o.v === v) ? v : "";
+      refreshBtn();
+    }).catch(() => refreshBtn());
+
+    sel.addEventListener("change", refreshBtn);
+    refreshBtn();
+  })();
+
   // ================== 代码模型下拉（2026-11-08）==================
   // 用户要求：「代码生成与自我迭代用有用户自主切换的模型，一般用 DeepSeek V4.1」。
   // 和聊天模型（#modelSelect）分开：聊天用哪个 ≠ 写代码用哪个。

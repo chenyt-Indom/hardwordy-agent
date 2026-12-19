@@ -674,7 +674,9 @@
       <label class="pill" data-cfg="web_enabled" title="开着：搜索/网页/地图都联网查；关掉：全部走本地，地图只能用内置的常用地名表（没有底图、不显示地图缓存）"><i class="sw"></i>联网</label>
       <label class="pill" data-cfg="allow_lan" title="开着：同一 WiFi 的手机/平板也能打开界面（改完重启程序才生效）；关掉：只有本机能访问。本程序没有登录口令，公共 WiFi 下务必关掉。"><i class="sw"></i>局域网</label>
       <span class="bar-sep" aria-hidden="true"></span>
-      <select id="modelSelect" class="pill pill-select" title="选择本轮对话用哪个模型">
+      <!-- 【模型】按钮（2026-12-20 用户要求）：原来的模型下拉收起来（其它代码仍读它），
+           顶栏放一个【🧠 模型】按钮，点开能分别选「主智能体」和「子智能体」用哪个模型。 -->
+      <select id="modelSelect" class="pill pill-select model-select-hidden" title="选择本轮对话用哪个模型">
         <option value="auto">🖥 本地·自动</option>
         <option value="qwen3-vl:30b">🖥 本地 30B</option>
         <option value="qwen3-vl:8b">🖥 本地 8B</option>
@@ -682,6 +684,8 @@
         <option value="deepseek-flash-think">🧠 DS V4.1 思考</option>
         <option value="deepseek-v4-pro">🔮 DS V4 Pro</option>
       </select>
+      <button type="button" class="pill pill-btn" id="modelBtn"
+              title="模型：分别选择主智能体和子智能体用哪个模型（云端 API / 本地）">🧠 模型</button>
       <button type="button" class="pill pill-btn askmode-btn" id="askModeBtn"
               title="模型在动手前会问你多少问题：快速了解 = 只问最关键的几条；深度询问 = 分多轮把关键信息问透。点这里切换（下一次提问生效）。"
               aria-label="询问方式：快速">快速问</button>
