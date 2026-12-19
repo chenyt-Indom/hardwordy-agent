@@ -644,6 +644,64 @@
     }
   }
 
+  // ★ 2026-12-27（用户要求）：本轮结束的「已完成」小圆球 —— 接在时间线最后一个节点之后
+  //   靛蓝渐变球 + 细白勾（手绘路径，不用 emoji）+ 右侧「已完成 · 用时 xx」；mini 只画小球
+  function drawEndBall(ctx, W, mode, g, tl) {
+    var mini = mode === "mini";
+    var r = g.r * 0.9;
+    // 外圈柔光
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, r + (mini ? 5 : 9), 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(99,102,241,.13)";
+    ctx.fill();
+    // 球体
+    var grd = ctx.createLinearGradient(g.x, g.y - r, g.x, g.y + r);
+    grd.addColorStop(0, "#8b93fb");
+    grd.addColorStop(1, "#4f46e5");
+    ctx.beginPath();
+    ctx.arc(g.x, g.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = grd;
+    ctx.fill();
+    ctx.lineWidth = mini ? 2 : 3;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    // 细白勾（手绘路径）
+    var cw = r * 0.46;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = Math.max(2, r * 0.15);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(g.x - cw, g.y + r * 0.04);
+    ctx.lineTo(g.x - cw * 0.22, g.y + cw * 0.66);
+    ctx.lineTo(g.x + cw, g.y - cw * 0.62);
+    ctx.stroke();
+
+    if (mini) {
+      if (g.gap && g.gap >= 74) {
+        ctx.font = "600 11px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.fillStyle = "#4338ca";
+        var lw2 = ctx.measureText("已完成").width;
+        ctx.fillText("已完成", clamp(g.x - lw2 / 2, 6, Math.max(6, W - lw2 - 6)), g.y + g.r + 15);
+      }
+      return;
+    }
+
+    var tx = g.x + 42;
+    var maxW = Math.max(140, W - tx - 40);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = "700 16px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+    ctx.fillStyle = "#4338ca";
+    ctx.fillText("已完成", tx, g.y - 2);
+    var use = (tl && tl.t0) ? fmtTime((tl.endedAt || Date.now()) - tl.t0) : "";
+    ctx.font = "14px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+    ctx.fillStyle = "#6b7280";
+    ctx.fillText(fitText(ctx, "本轮任务已结束" + (use ? " · 用时 " + use : ""), maxW), tx, g.y + 21);
+  }
+
   function rrect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
@@ -1084,7 +1142,10 @@
     //   滚回底部或双击画布 → 恢复跟随。
     var target = 0;
     if (lastVis >= 0) {
-      if (mode === "mini") target = Math.max(0, 44 + lastVis * gap + 44 - W);
+      // ★ 2026-12-27：本轮结束后末尾多一个「已完成」收尾球，mini 也要滚到能看见它
+      var _lv = lastVis;
+      if (mode === "mini" && tl && tl.live === false && lastVis === n - 1) _lv = n;
+      if (mode === "mini") target = Math.max(0, 44 + _lv * gap + 44 - W);
       else target = Math.max(0, (ys ? ys[lastVis] + 96 + stepEx[lastVis] : yBase + lastVis * 96 + 96) - H + 70);
     }
     var maxSc = 0;
@@ -1170,6 +1231,45 @@
       drawNode(ctx, W, mode, g, steps[i], ease(pr),
                (hasSubs && !S.branchFold) ? Math.max(110, _sbBranchLeft(W) - g.x - 42) : 0);
       if (mode === "full") st.shits.push({ i: i, x: g.x, y: g.y, r: g.r + 6 });
+    }
+    // ★ 2026-12-27（用户要求）：整轮结束 → 在时间线末尾接一个「已完成」小圆球（收尾节点）
+    //   （上一版那个绿色大圆勾用户嫌难看已删；这版换成和步骤节点同一套视觉的靛蓝收尾球）
+    if (tl && tl.live === false && n > 0 && prog[n - 1] >= 1) {
+      var gLast = geo(mode, W, H, n - 1, yBase, gap, xf, ys);
+      var gEnd;
+      if (mode === "mini") {
+        gEnd = geo("mini", W, H, n, yBase, gap, xf, null);
+      } else {
+        gEnd = {
+          x: geo("full", W, H, n, yBase, gap, xf, null).x,
+          y: (ys && ys[n - 1] != null) ? ys[n - 1] + 96 + stepEx[n - 1] : yBase + n * 96,
+          r: 22
+        };
+      }
+      // 连线（和步骤之间的连线同一套画法）
+      var e1, e2;
+      if (mode === "mini") {
+        e1 = { x: gLast.x + (gEnd.x - gLast.x) * 0.5, y: gLast.y };
+        e2 = { x: gLast.x + (gEnd.x - gLast.x) * 0.5, y: gEnd.y };
+      } else {
+        e1 = { x: gLast.x, y: gLast.y + (gEnd.y - gLast.y) * 0.55 };
+        e2 = { x: gEnd.x, y: gEnd.y - (gEnd.y - gLast.y) * 0.55 };
+      }
+      ctx.strokeStyle = "#6366f1";
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = mode === "mini" ? 3 : 4.5;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(gLast.x, gLast.y);
+      var eN = 24, eK;
+      for (eK = 1; eK <= eN; eK++) {
+        var eP = bez({ x: gLast.x, y: gLast.y }, e1, e2, { x: gEnd.x, y: gEnd.y }, eK / eN);
+        ctx.lineTo(eP.x, eP.y);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      drawEndBall(ctx, W, mode, gEnd, tl);
     }
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
     ctx.restore();
