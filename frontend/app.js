@@ -8351,7 +8351,10 @@
     _sess.mount(messagesEl);
     // ★ 沙箱画布（2026-12-19）：这一轮从第一笔开始就在聊天区挂一块小画布，
     //   实时画「思考 / 调工具 / 写文件 / 作答」，点「进入沙箱」可放大（半屏/全屏）。
-    try { if (window.Sandbox) window.Sandbox.begin(promptText); } catch (e) { /* 画布失败不影响对话 */ }
+    try {
+      if (window.Sandbox) window.Sandbox.begin(promptText, { keepSubs: !!window.__sbxKeepSubs });
+    } catch (e) { /* 画布失败不影响对话 */ }
+    window.__sbxKeepSubs = false;
     // 本地 qwen3-vl 不是推理模型，永远不会有思考 → 别让「思考中…」一直挂着误导人
     setTimeout(() => {
       if (thinking.length === 0 && String(_prov || "").indexOf("deepseek") !== 0) {
@@ -9710,7 +9713,12 @@
       //   更不能进教训库（用户问「中断时为什么要标红？」）。只记一条普通状态。
       try {
         if (window.Sandbox) {
-          if (aborted || pausedNow || _hardStall) {
+          if (aborted && _interjectText) {
+            // ★ 2026-12-30 修（用户报：@ 员工发送后步骤显示「已中断」）：
+            //   中途调整不是中断 —— 上一轮不作废、在岗员工继续干，只是按新要求接着做。
+            window.Sandbox.event({ kind: "status",
+              text: "老板中途调整要求 → 本轮不作废，接着按新要求继续（在岗员工继续干）" });
+          } else if (aborted || pausedNow || _hardStall) {
             window.Sandbox.event({ kind: "status",
               text: aborted ? "用户主动中断了本轮（不是模型出错，不标红）"
                   : (pausedNow ? "用户暂停了本轮（不是模型出错，不标红）"
@@ -9804,6 +9812,8 @@
       if (_interjectText) {
         const _itTxt = _interjectText;
         _interjectText = "";
+        // ★ 2026-12-30：中途调整的下一轮 —— 画布把上一轮还在跑的员工带过去（列表不清空）
+        window.__sbxKeepSubs = true;
         setTimeout(function () { try { window.__sendChatText(_itTxt); } catch (e) {} }, 60);
       } else if (window.PendingQ && typeof window.PendingQ.onRoundEnd === "function") {
         try { window.PendingQ.onRoundEnd(); } catch (e) {}

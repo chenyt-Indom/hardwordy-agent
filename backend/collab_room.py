@@ -428,6 +428,20 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         with _MENTION_LOCK:
             # 没 @ 人也覆盖掉上一条 —— 免得 900 秒内无参调用还能读到上一轮的 @ 名单
             _LAST_MENTION.update({"text": t, "names": _ms0, "t": time.time()})
+        # ★ 2026-12-30 修（用户报：@ 员工发送后步骤显示「已中断」、智能体列表变空）：
+        #   老板 @ 了员工 **而且上一轮员工还在跑** = 给在岗员工补一句要求 → 按「中途调整」处理：
+        #   不走 prune_active（那会 _bump_gen 让还在跑的员工线程停手 → 步骤变「已中断」），
+        #   也不洗在岗名单（被 @ 的员工必须留在岗）。
+        #   ⚠️ 但若上一轮已经跑完（没有员工在跑），@ 了人只是新任务的抬头 →
+        #      仍走正常判定：无关的照常撤下（prune_active 会因「名字命中 +10」把被 @ 的人留下）。
+        if not mid and _ms0:
+            try:
+                from . import subagent as _sa_run
+                _running = _sa_run.active_runs() > 0
+            except Exception:                               # noqa: BLE001
+                _running = False
+            if _running:
+                mid = True
         # ★ 2026-12-22（用户要求）：**一开始只有主智能体** —— 新任务开始时在岗名单清零
         #   （只留主智能体），并让上一轮还在跑的员工线程立刻作废（世代号 +1）。
         if mid:
@@ -467,12 +481,21 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         picked = []
         hints = pick_members(t, tr)
         if mid:
-            think = ("思考：这是老板的中途调整（%s）—— 在岗的员工继续干、不重新招人，"
-                     "上一轮的记忆和已完成的情况都保留；我按新要求调整任务。" % tr["reason"])
+            if _ms0:
+                think = ("思考：老板这条 @ 了 %s（中途调整）—— 这活交给被 @ 的员工干"
+                         "（spawn_subagents，name 用原名），我不自己代答；在岗员工继续干、"
+                         "上一轮的记忆和已完成的情况都保留。" % "、".join(_ms0))
+            else:
+                think = ("思考：这是老板的中途调整（%s）—— 在岗的员工继续干、不重新招人，"
+                         "上一轮的记忆和已完成的情况都保留；我按新要求调整任务。" % tr["reason"])
         elif _cv.get("continued"):
             think = ("思考：这是上一轮的延续（%s）—— 在岗员工继续干、不清空；"
                      "要不要加人 / 调分工，由我按这条要求定（%s）。"
                      % (_cv.get("reason"), tr["reason"]))
+            if _ms0:
+                think += ("老板这条 @ 了 %s —— 这活交给被 @ 的员工干"
+                          "（spawn_subagents，name 用原名），我不自己代答。"
+                          % "、".join(_ms0))
         elif _ms0:
             think = ("思考：老板这条 @ 了 %s —— 这活必须交给被 @ 的员工干"
                      "（spawn_subagents，name 用原名），我不自己代答；派完等它交差再汇总。"
@@ -624,8 +647,10 @@ def mention_names(text: str) -> list:
     t = str(text or "")
     out = []
     if re.search(r"@\s*(全员|所有人|全体|all)", t, re.I):
-        for x in roster():
-            nm = x.get("name") or ""
+        # ★ 2026-12-30 修：@全员 = **本轮在岗的人**，不是整份名册（名册里还有早就下线的旧员工）
+        _all_ = [n for n in active_members() if n and n != "主智能体"] or \
+                [x.get("name") for x in roster() if x.get("name")]
+        for nm in _all_:
             if nm and nm not in out:
                 out.append(nm)
         return out

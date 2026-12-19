@@ -1086,6 +1086,9 @@
   function hasRunSub(tl) {
     var ss = (tl && tl.subs) || [], i;
     for (i = 0; i < ss.length; i++) {
+      // ★ 2026-12-30：_carried（上一轮带过来、本轮还没发过事件的）不算「还在跑」——
+      //   不然线程已死时会一直卡在「进行中」，把「已完成」收尾球挡住
+      if (ss[i] && ss[i]._carried) continue;
       if (ss[i] && ss[i].state !== "done" && ss[i].state !== "error") return true;
     }
     return false;
@@ -2000,10 +2003,14 @@
   }
 
   // ---------------------------------------------------------------- 对外接口
-  function begin(prompt) {
+  function begin(prompt, opts) {
     S.pickKey = "";   // 新一轮开始：成品选择回到「自动跟最新」
     // ★ 2026-12-30：上一轮留下的「等子智能体收尾」定时器作废（别把新一轮画布改成已完成）
     if (S._subWait) { clearTimeout(S._subWait); S._subWait = 0; }
+    // ★ 2026-12-30 修（用户报：@ 员工发送后「智能体」列表整个变空，可员工还在跑）：
+    //   中途调整（老板 @ 了员工 / 打断当前轮补一句要求）时，上一轮还在跑的员工必须带进新一轮，
+    //   否则新 tl 的 subs 是空的 → 列表显示「还没有子智能体」，后台员工明明还在干活。
+    var _prevSubs = (S.tl && S.tl.subs) ? S.tl.subs : [];
     // 上一轮还挂着 live 的，先收尾
     if (S.tl && S.tl.live) {
       S.tl.live = false;
@@ -2017,6 +2024,19 @@
       live: true,
       endedAt: 0
     };
+    if (opts && opts.keepSubs && _prevSubs.length) {
+      var _ks = [], _ki;
+      for (_ki = 0; _ki < _prevSubs.length; _ki++) {
+        var _ps = _prevSubs[_ki];
+        if (_ps && _ps.state !== "done" && _ps.state !== "error") {
+          // ★ 2026-12-30：标 _carried —— 带过来的旧员工在**收到新事件之前**不算「还在跑」，
+          //   否则线程已死时会一直卡在「进行中」、把「已完成」收尾球挡住。
+          _ps._carried = 1;
+          _ks.push(_ps);
+        }
+      }
+      if (_ks.length) tl.subs = _ks;
+    }
     S.tl = tl;
     mountMini(tl);
     updateMiniState(tl);
@@ -2179,6 +2199,8 @@
       s = { id: u.id || ("sub" + tl.subs.length), name: u.name || "子智能体", state: "run",
             text: "", answer: "", error: "", ms: 0, steps: [], t0: Date.now() };
       tl.subs.push(s);
+      // ★ 2026-12-30：带进新一轮的旧员工收到了新事件 → 它确实还在跑，取消 _carried 标记
+      if (s._carried) delete s._carried;
     }
     if (u.name) s.name = String(u.name);
     if (u.role) s.role = String(u.role);
