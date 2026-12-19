@@ -10533,6 +10533,21 @@ async def chat(req: ChatRequest,
                         if e.get("b64") and e.get("origin") in ("gen", "edit"):
                             _remember_image([e["b64"]])
                 ui_events.extend(ev)
+                # ★ 2026-12-26（用户要求）：主智能体**刚有产出就及时质检** ——
+                #   调完 make_docx / make_pptx / make_xlsx / generate_image / web_image_search
+                #   这类产出工具，立刻在后台让「质检员」看一眼产物效果（完整性 / 美观 /
+                #   排版 / 颜色 / 布局 / 流畅度 / 图片有没有水印广告），不阻塞主智能体。
+                try:
+                    if (name in ("make_docx", "make_pptx", "make_xlsx", "edit_office",
+                                 "generate_image", "edit_image", "compose_images",
+                                 "composite_image", "cutout_image", "web_image_search")
+                            and not str(result).startswith(("[工具执行失败]", "[已终止]"))):
+                        threading.Thread(
+                            target=subagent.quick_qc,
+                            args=(name, result, ctx.get("emit_ui"), ctx.get("ds_key") or "",
+                                  last_user or ""), daemon=True).start()
+                except Exception:                       # noqa: BLE001
+                    logger.debug("主智能体质检员触发失败", exc_info=True)
                 # ★★ 2026-11-24 接线：前端 mountResultCards 一直在等 {"cards":[...]}，
                 #    但后端从来没人调用 livecard_meta.cards_for_tool —— 结果卡永远是空的，
                 #    用户重启后"看不出和原来有什么区别"就是这么来的。

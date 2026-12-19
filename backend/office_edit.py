@@ -118,7 +118,43 @@ def inspect_pptx(path, limit=4000):
         if sum(len(x) for x in out) > limit:
             out.append("  …（内容较多，已截断）")
             break
+    try:
+        _hint = _pptx_layout_hint(prs)
+        if _hint:
+            out.append(_hint)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
     return "\n".join(out)
+
+
+def _pptx_layout_hint(prs):
+    """★ 2026-12-27：PPT 排版体检 —— 每页文字量 + 形状占版面的覆盖率（留白过多 = 不紧凑）。"""
+    try:
+        sw = float(prs.slide_width or 0)
+        sh = float(prs.slide_height or 0)
+        area = sw * sh
+        parts, sparse = [], 0
+        for i, slide in enumerate(prs.slides, 1):
+            shps = _pptx_shapes(slide)
+            chars = sum(len(_shape_text(s).strip()) for s in shps)
+            cov = 0.0
+            for s in shps:
+                try:
+                    cov += max(0.0, float(s.width or 0)) * max(0.0, float(s.height or 0))
+                except Exception:                           # noqa: BLE001
+                    logger.debug("silent-except", exc_info=True)
+            pct = (min(1.0, cov / area) * 100.0) if area else 0.0
+            if chars < 30 and pct < 45:
+                sparse += 1
+            parts.append("第%d页 %d字/占%.0f%%" % (i, chars, pct))
+        s = "【排版体检】" + "｜".join(parts[:30])
+        if sparse:
+            s += ("\n  ⚠ 有 %d 页「字少 + 版面空」（<30 字且覆盖不足 45%%）→ 质检要判「留白过多 / 不紧凑」"
+                  % sparse)
+        return s
+    except Exception:                                       # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
+        return ""
 
 
 def _slide_list(prs):
@@ -606,6 +642,27 @@ def _docx_style_hint(p):
     return "%s%s" % (("标题" if b and sz and sz >= 14 else "正文"), hint)
 
 
+def _docx_layout_hint(doc, paras):
+    """★ 2026-12-27：排版体检（给质检员看的客观数据）—— 空段落占比 / 段落字数分布 / 表格密度。
+    厦门那份「留白一堆、不紧凑」就是没看这些数，现在直接摆出来让质检判。"""
+    tot = len(paras) or 1
+    empties = sum(1 for p in paras if not (p.text or "").strip())
+    lens = [len((p.text or "").strip()) for p in paras if (p.text or "").strip()]
+    avg = (sum(lens) / len(lens)) if lens else 0
+    short = sum(1 for x in lens if x <= 6)
+    tb = list(doc.tables or [])
+    trows = [len(t.rows) for t in tb]
+    s = ("【排版体检】段落 %d 个（空段落 %d 个，占 %.0f%%）｜正文平均 %.0f 字/段｜"
+         "过短段落(≤6字) %d 个｜表格 %d 个（平均 %.1f 行）"
+         % (tot, empties, empties * 100.0 / tot, avg, short, len(tb),
+            (sum(trows) / len(trows)) if trows else 0))
+    if empties * 100.0 / tot > 20:
+        s += "\n  ⚠ 空段落偏多（>20%）= 版面被撑开、留白过多 → 质检要判「不紧凑」"
+    if short >= 3:
+        s += ("\n  ⚠ 过短段落 %d 个 —— 疑似孤行 / 空壳，质检要看是不是该合并或补内容" % short)
+    return s
+
+
 def inspect_docx(path, limit=4000):
     from docx import Document
     doc = Document(path)
@@ -624,6 +681,10 @@ def inspect_docx(path, limit=4000):
             if len(tb.rows) else ""
         out.append(" 表 %d：%d行×%d列  表头：%s"
                    % (ti + 1, len(tb.rows), len(tb.columns), head))
+    try:
+        out.append(_docx_layout_hint(doc, paras))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
     return "\n".join(out)
 
 

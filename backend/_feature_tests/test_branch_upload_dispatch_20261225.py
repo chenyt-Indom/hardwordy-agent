@@ -33,7 +33,11 @@ def test_branch_layout_grid():
     assert "ctx.fillText(\"+\" + (stps.length - nd), xEnd, chainY + 3);" in s
     # 详情卡 / 主线文字的右缘也跟着新的卡片区左缘走（不压住卡片）
     assert "hasSubs ? Math.max(70, _sbBranchLeft(W) - tx - 10)" in s
-    assert "hasSubs ? Math.max(110, _sbBranchLeft(W) - g.x - 42) : 0" in s
+    # ★ 2026-12-26：分工表收起（S.branchFold）时主线文字恢复整行宽度
+    assert "(hasSubs && !S.branchFold) ? Math.max(110, _sbBranchLeft(W) - g.x - 42) : 0" in s
+    # ★ 2026-12-26（用户要求）：分工表可折叠 / 可拖动 / 不透明面板底（不压背景文字）
+    assert "S.branchFold" in s and "S.branchOff" in s
+    assert "st.branchHead" in s and "st.branchFoldHit" in s
 
 
 def test_room_upload_buttons():

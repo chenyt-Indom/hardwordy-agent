@@ -194,6 +194,93 @@ _REVIEW_SYS = (
 #   一个监督员盯一组（同组的几份交付物一起审，sys prompt 前缀区分，便于日志/统计分辨）。
 _PS_REVIEW_SYS = ("你是「质量监督员」（按工作量分组，只盯你负责的那一组子智能体）。\n" + _REVIEW_SYS)
 
+# ★ 2026-12-26（用户要求）：新增「质检员」—— 监督员看「模型状态 / 有没有跑偏」，
+#   质检员看「产物的效果好不好」：功能完整性、美观、排版、颜色、布局、流畅度；
+#   图片还要看是否清晰美观、**有没有水印 / 广告 / 二维码 / 平台 logo**。
+_QC_SYS = (
+    "你是「质检员」，不参与干活，只负责检查**产物的质量**（流程是否跑偏由监督员管，你别管）。\n"
+    "你是交付前的**最后一道闸门**：质量排第一，宁可打回重做，也绝不放过任何一处毛病。\n"
+    "【铁律】\n"
+    "1) 逐项过下面的清单，不许凭印象放行；只要发现一处问题 → pass=false 并写进 issues。\n"
+    "2) 打分 0~10：只有 score≥8 且 issues 为空才算通过；有 1 条 issues 就必须 pass=false。\n"
+    "3) 每条问题必须写清**具体位置**（第几页 / 第几段 / 哪张表 / 哪张图）和**具体怎么改**；"
+    "禁止「整体不错」「基本可以」这类空话。\n"
+    "4) 手上有工具就**先查再判**：文档/PPT 用 edit_office(action=inspect) 看结构和排版体检数据，"
+    "图片用 look_at_image 看，别只看文字摘要就放行。\n"
+    "【必查清单（逐项过）】\n"
+    "① 功能完整性：要求的每一项都做到了吗？缺项、空壳、占位文字（『待补充』『XXX』）、"
+    "只有标签没有内容 → 直接不合格；\n"
+    "② 版面紧凑度（重点！）：内容是不是塞得满、信息密度高？"
+    "**一页内容不足 2/3、大片留白、行距/段距过大、空段落过多、表格稀疏、一页只写两三行、"
+    "末尾只剩一两个字** → 一律判不合格，并给出压紧的改法（删空行 / 合并页面 / 缩行距段距 / "
+    "调整列宽 / 补足内容）；\n"
+    "③ 排版合理性：标题层级、分点、表格列宽、对齐、分页是否合理；有没有错位、挤压、"
+    "文字被截断、超出版心、孤行、图表压字；\n"
+    "④ 配色与美观：配色协调、对比度够、不刺眼；字号统一；\n"
+    "⑤ 流畅度：语句通顺、逻辑连贯、无重复、无口语化、无错别字；\n"
+    "⑥ 内容质量：数据、事实、结论具体可信（空话套话 = 不合格）；\n"
+    "⑦ 图片：清晰美观、构图与分辨率够；**有水印 / 广告 / 二维码 / 平台 logo → 一律不合格**，"
+    "并在 fix 里写『换一张无水印的图，关键词改成 …』。\n"
+    "只输出一个 JSON，不要 markdown 代码块，不要解释文字：\n"
+    '{"pass": true, "score": 8, "issues": [{"where": "哪一页/哪一段/哪张图", '
+    '"dimension": "完整性|紧凑度|排版|颜色|布局|流畅度|内容|图片", "problem": "具体问题", '
+    '"fix": "具体怎么改"}]}\n'
+    "通过 → pass=true、score≥8、issues=[]；只要发现一处问题 → pass=false。"
+)
+
+
+# ★ 2026-12-27（用户要求）：质检员「看产物」用的只读工具 —— 能真看到结构 / 图片，
+#   而不是只读一段文字摘要就放行（厦门那份排版不紧凑、留白一堆却没被拦下，就是没真看）。
+_QC_TOOL_NAMES = ("edit_office", "look_at_image", "read_file", "list_directory",
+                  "workspace_list", "workspace_read")
+
+
+def qc_tool_schemas() -> list:
+    """质检员可用的只读检查工具（不许改、不许生成）。"""
+    try:
+        from . import tools as _tools
+        out = []
+        for s in (_tools.make_schemas(False, False, False) or []):
+            n = (s.get("function") or {}).get("name") or ""
+            if n in _QC_TOOL_NAMES:
+                out.append(s)
+        return out
+    except Exception:                                       # noqa: BLE001
+        logger.debug("qc_tool_schemas 失败", exc_info=True)
+        return []
+
+
+def qc_tool_exec(name, arguments, context=None) -> str:
+    """质检员调工具的执行器（只放行 _QC_TOOL_NAMES 里的只读工具）。"""
+    if name not in _QC_TOOL_NAMES:
+        return "质检员只能用这些只读工具：%s" % "、".join(_QC_TOOL_NAMES)
+    try:
+        from . import tools as _tools
+        return _tools.dispatch(name, arguments if isinstance(arguments, dict) else {},
+                               [], context if isinstance(context, dict) else {})
+    except Exception as e:                                  # noqa: BLE001
+        return "[质检工具失败] %s：%s" % (name, e)
+
+
+def qc_strict(out):
+    """★ 2026-12-27：质检判定统一收紧 —— 有 issues 或 score<8 一律不通过。"""
+    if not isinstance(out, dict):
+        return out
+    if out.get("issues"):
+        out["pass"] = False
+    try:
+        sc = out.get("score")
+        if sc is not None and int(sc) < 8:
+            out["pass"] = False
+            if not out.get("issues"):
+                out["issues"] = [{
+                    "who": out.get("who") or "", "where": "整体", "dimension": "整体",
+                    "problem": "质检得分 %s 分，低于 8 分门槛" % sc,
+                    "fix": "按质检意见整体打磨后再交"}]
+    except Exception:                                       # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
+    return out
+
 
 def clip_text(v, n: int) -> str:
     return " ".join(str(v if v is not None else "").split())[:n]
@@ -308,7 +395,12 @@ def pick_model(m) -> str:
 
 
 def sub_tool_schemas(specs: list) -> list:
-    """子智能体可用的工具 schema：和主智能体同一套（按当前开关），去掉不许用的。"""
+    """子智能体可用的工具 schema：和主智能体同一套（按当前开关），去掉不许用的。
+
+    ★ 2026-12-27（用户要求）：子智能体也要能调 **MCP 插件工具** ——
+      mcp_text 用「名字 + 角色 + 完整任务」去和 MCP 工具描述做语义路由（原来只截 120 字，
+      常常命中不了）；没命中时 make_schemas 也会带上 mcp_list_tools，子智能体可以自己查清单。
+    """
     try:
         from . import config as _cfg, tools as _tools
         c = _cfg.load_config() or {}
@@ -316,7 +408,9 @@ def sub_tool_schemas(specs: list) -> list:
             bool(c.get("web_enabled")), bool(c.get("rag_enabled")),
             bool(c.get("code_exec_enabled")),
             ask_mode=str(c.get("ask_mode") or "quick"),
-            mcp_text=" ".join(s["task"][:120] for s in specs[:4]))
+            mcp_text=" ".join(
+                "%s %s %s" % (s.get("name", ""), s.get("role", ""), s["task"][:400])
+                for s in specs[:8]))
     except Exception:                                       # noqa: BLE001
         logger.warning("子智能体工具清单构建失败", exc_info=True)
         sch = []
@@ -332,12 +426,21 @@ def sub_tool_schemas(specs: list) -> list:
 
 
 def schemas_for(schemas: list, allow) -> list:
-    """按主智能体给的 tools 白名单过滤（allow=None 表示全量）。"""
+    """按主智能体给的 tools 白名单过滤（allow=None 表示全量）。
+
+    ★ 2026-12-27（用户要求）：**MCP 工具不受白名单限制** —— 主智能体写 tools 白名单时
+      不可能逐个列出 mcp_ 开头的工具名（它们是插件动态提供的）。原来一写白名单就把
+      MCP 工具全砍了 → 子智能体根本看不到、也调不了。现在 mcp_ 开头的一律保留。
+    """
     if allow is None:
         return schemas
     a = set(allow)
-    return [s for s in schemas
-            if ((s.get("function") or {}).get("name") in a)]
+    out = []
+    for s in schemas:
+        n = (s.get("function") or {}).get("name") or ""
+        if n in a or n.startswith("mcp_"):
+            out.append(s)
+    return out
 
 
 # =====================================================================
@@ -416,6 +519,88 @@ def run(arguments, context, ui_events=None) -> str:
         return _run_impl(arguments, context, ui_events)
     finally:
         _RUNS["active"] = max(0, int(_RUNS.get("active") or 0) - 1)
+
+
+def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
+    """★ 2026-12-26（用户要求）：主智能体**刚有产出就及时质检** —— 调完 make_docx /
+    make_pptx / make_xlsx / generate_image / web_image_search 这类产出工具后，
+    在后台线程里让「质检员」看一眼产物效果（完整性 / 美观 / 排版 / 颜色 / 布局 /
+    流畅度 / 图片有没有水印广告），不阻塞主智能体。返回质检结果 dict（或 None）。"""
+    key = str(api_key or "").strip()
+    txt = str(result_text or "").strip()
+    if not key or len(txt) < 30:
+        return None
+    qid = "qc-main-%s" % tool_name
+
+    def _ev(ev):
+        try:
+            if callable(emit):
+                emit(ev)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("quick_qc emit 失败", exc_info=True)
+
+    _ev({"type": "subagent", "id": qid, "name": "质检员", "role": "质检员",
+         "state": "run", "text": "正在质检主智能体的产物（%s）…" % tool_name})
+    try:
+        from . import deepseek_client as _ds
+        ut = ("【产物来源】主智能体刚调用 %s 产出的东西%s\n【产物内容】\n%s"
+              % (tool_name,
+                 ("\n【用户任务】" + clip_text(hint, 300)) if hint else "",
+                 clip_text(txt, 2600)))
+        acc = []
+        # ★ 2026-12-27：质检员带只读工具（edit_office inspect / look_at_image / read_file…）
+        #   —— 真看到文档结构与排版体检数据再判，不是只读一段文字摘要
+        _qctx = {"ds_key": key, "emit_ui": None}
+        for kind, val in _ds.chat_stream_with_tools(
+                [{"role": "user", "content": ut}], _DEFAULT_MODEL, key,
+                qc_tool_schemas(), lambda _n, _a: qc_tool_exec(_n, _a, _qctx),
+                max_rounds=5, temperature=0.1,
+                max_tokens=1200, thinking=False, system_prompt=_QC_SYS):
+            if kind == "content" and val:
+                acc.append(str(val))
+        data = _parse_json_obj("".join(acc).strip())
+        out = {"pass": True, "score": None, "issues": []}
+        if isinstance(data, dict):
+            out["pass"] = bool(data.get("pass", True))
+            try:
+                out["score"] = int(data.get("score"))
+            except Exception:                               # noqa: BLE001
+                out["score"] = None
+            _is = data.get("issues")
+            if isinstance(_is, list):
+                for it in _is[:8]:
+                    if isinstance(it, dict):
+                        out["issues"].append({
+                            "who": "主智能体",
+                            "where": clip_text(it.get("where") or it.get("page") or "", 80),
+                            "dimension": clip_text(it.get("dimension") or "", 20),
+                            "problem": clip_text(it.get("problem") or it.get("issue") or "", 200),
+                            "fix": clip_text(it.get("fix") or it.get("suggest") or "", 200),
+                        })
+            qc_strict(out)
+        ans = (("质检通过（%s 分）" % out["score"]) if out["pass"]
+               else ("质检不通过：%d 处问题" % len(out["issues"])))
+        _ev({"type": "subagent", "id": qid, "name": "质检员", "role": "质检员",
+             "state": "done" if out["pass"] else "error", "text": ans[:200], "answer": ans,
+             "review": {"round": 0, "pass": bool(out["pass"]), "score": out["score"],
+                        "note": "", "confidence": None, "cannot_verify": [],
+                        "rigor": "质检员：只查产物质量（完整性/排版/颜色/布局/流畅度/图片）",
+                        "issues": list(out["issues"])}})
+        try:
+            from . import collab_room as _cr
+            _iss = "；".join("[%s] %s → %s"
+                            % (x.get("where") or x.get("dimension") or "产物",
+                               x.get("problem") or "-", x.get("fix") or "-")
+                            for x in out["issues"][:4])
+            _cr.post("质检员", "质检员",
+                     "质检：%s｜主智能体的产物（%s）%s"
+                     % (ans, tool_name, ("｜" + _iss) if _iss else ""), kind="review")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("quick_qc 协作室消息失败", exc_info=True)
+        return out
+    except Exception:                                       # noqa: BLE001
+        logger.debug("quick_qc 失败", exc_info=True)
+        return None
 
 
 def _run_impl(arguments, context, ui_events=None) -> str:
@@ -1094,6 +1279,54 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         """★ 2026-12-25（用户要求）：这个子智能体归哪个监督员管 —— 按工作量分组，不再每人一个。"""
         return _RV_NAME.get(sp["key"], "质量监督员")
 
+    # ★ 2026-12-26（用户要求）：**质检员**（另一种员工）—— 只查「产物的效果」：
+    #   功能完整性 / 美观 / 排版 / 颜色 / 布局 / 流畅度 / 图片有没有水印广告。
+    #   监督员看模型状态（有没有跑偏），质检员看生成质量；**可以有多个**（按工作量 1~3 名）。
+    def _qc_groups():
+        _n = len(specs)
+        if not _n:
+            return []
+
+        def _wl(sp):
+            return max(0.5, (len(sp.get("task") or "")
+                             + len(sp.get("deliverable") or "")) / 120.0)
+
+        _wls = [_wl(sp) for sp in specs]
+        _total = sum(_wls)
+        _g = 1 if _n <= 2 else int(_total / 6.0 + 0.999)
+        _g = max(1, min(3, _g, _n))
+        _order = sorted(range(_n), key=lambda i2: -_wls[i2])
+        _buckets = [[] for _ in range(_g)]
+        _loads = [0.0] * _g
+        for i2 in _order:
+            k = min(range(_g), key=lambda q: _loads[q])
+            _buckets[k].append(i2)
+            _loads[k] += _wls[i2]
+        out = []
+        for k in range(_g):
+            if not _buckets[k]:
+                continue
+            nm = "质检员" if _g == 1 else "质检员·%d组" % (k + 1)
+            out.append({"name": nm, "specs": [specs[i2] for i2 in sorted(_buckets[k])]})
+        return out
+
+    _QCG = _qc_groups()
+    _QC_NAME = {}
+    for _g1 in _QCG:
+        for _sp1 in _g1["specs"]:
+            _QC_NAME[_sp1["key"]] = _g1["name"]
+
+    def _qc_of(sp):
+        """★ 2026-12-26（用户要求）：这个子智能体的产物归哪个质检员查。"""
+        return _QC_NAME.get(sp["key"], "质检员")
+
+    _QC_LOG = []
+    _QC_THREADS = []
+    _QC_TOOLS = {"make_docx", "make_pptx", "make_xlsx", "edit_office",
+                 "generate_image", "edit_image", "compose_images",
+                 "composite_image", "cutout_image", "web_image_search"}
+    _QC_SEEN = {}
+
     # ★ 2026-12-21：主智能体先亮出「作战方案」（谁并行 / 谁等谁 / 谁把结论交给谁 / 谁验收）
     try:
         _plan = []
@@ -1115,7 +1348,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                   % (max(1, len(_RVG)),
                      "；".join("%s 盯 %s" % (g0["name"], "、".join(x["name"] for x in g0["specs"]))
                                for g0 in _RVG) or "-")
-                  + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
+                   + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
+        # ★ 2026-12-26（用户要求）：方案里也写明派了几名质检员、各查谁的产物
+        _rvtxt += ("｜质检员：开（按工作量派 %d 名：%s）"
+                   % (max(1, len(_QCG)),
+                      "；".join("%s 查 %s" % (g1["name"], "、".join(x["name"] for x in g1["specs"]))
+                               for g1 in _QCG) or "-"))
         _par = [sp["name"] for sp in specs if not sp["deps"]]
         _coord("方案：共 %d 个子任务，先并行 %d 个（%s）；%s"
                % (len(specs), len(_par), "、".join(_par[:6]) or "-", _rvtxt),
@@ -1128,7 +1366,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
               % (len(specs),
                  "、".join("%s（%s）" % (sp["name"], sp.get("role") or "成员")
                           for sp in specs[:8]),
-                  "｜质量监督员：开（按工作量派 %d 名）" % max(1, len(_RVG)) if (review_on and specs) else ""),
+                  ("｜质量监督员：开（按工作量派 %d 名）｜质检员：开（按工作量派 %d 名）"
+                   % (max(1, len(_RVG)), max(1, len(_QCG)))) if (review_on and specs) else ""),
               kind="plan")
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 派活消息失败", exc_info=True)
@@ -1214,6 +1453,204 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                    "text": "叫停「%s」：%s → %s" % (spec["name"], issue or "-", fix or "-")})
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 中途质检失败", exc_info=True)
+
+    def _qc_check(spec, stage, content):
+        """★ 2026-12-26（用户要求）：**质检员**查「产物的效果」—— 功能完整性 / 美观 / 排版 /
+        颜色 / 布局 / 流畅度 / 图片有没有水印广告（流程跑偏归监督员管，这里不管）。
+        刚有产出就异步跑，不阻塞员工；结果进协作室 + 画布（role=质检员 的卡片）。"""
+        qn = _qc_of(spec)
+        qid = "qc-%s-%s" % (spec["id"], str(stage)[:12])
+        try:
+            _room(qn, "质检员",
+                  "🔍 质检中：正在看「%s」的产物（%s）…"
+                  % (spec["name"], clip_text(stage, 40)), kind="review")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 质检开始消息失败", exc_info=True)
+        try:
+            _emit({"type": "subagent", "id": qid, "name": qn, "role": "质检员",
+                   "state": "run",
+                   "text": "正在质检「%s」的产物（%s）…" % (spec["name"], stage)})
+            from . import deepseek_client as _ds
+            ut = ("【子任务】%s\n【角色】%s\n【交付物要求】%s\n【产物（来自 %s）】\n%s"
+                  % (clip_text(spec["task"], 400), spec.get("role") or "-",
+                     spec.get("deliverable") or "-", clip_text(stage, 40),
+                     clip_text(content, 2600) or "（空）"))
+            acc = []
+            # ★ 2026-12-27：质检员带只读工具（看文档结构 / 排版体检 / 看图）再判
+            _qctx = dict(ctx) if isinstance(ctx, dict) else {}
+            _qctx["emit_ui"] = None
+            for kind, val in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": ut}], _DEFAULT_MODEL, api_key,
+                    qc_tool_schemas(), lambda _n, _a: qc_tool_exec(_n, _a, _qctx),
+                    max_rounds=5, temperature=0.1,
+                    max_tokens=1200, thinking=False, system_prompt=_QC_SYS,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if kind == "content" and val:
+                    acc.append(str(val))
+            data = _parse_json_obj("".join(acc).strip())
+            out = {"pass": True, "score": None, "issues": [], "stage": stage}
+            if isinstance(data, dict):
+                out["pass"] = bool(data.get("pass", True))
+                try:
+                    out["score"] = int(data.get("score"))
+                except Exception:                           # noqa: BLE001
+                    out["score"] = None
+                _is = data.get("issues")
+                if isinstance(_is, list):
+                    for it in _is[:8]:
+                        if isinstance(it, dict):
+                            out["issues"].append({
+                                "who": spec["name"],
+                                "where": clip_text(it.get("where") or it.get("page") or "", 80),
+                                "dimension": clip_text(it.get("dimension") or "", 20),
+                                "problem": clip_text(it.get("problem") or it.get("issue") or "", 200),
+                                "fix": clip_text(it.get("fix") or it.get("suggest") or "", 200),
+                            })
+            qc_strict(out)
+            ans = (("质检通过（%s 分）" % out["score"]) if out["pass"]
+                   else ("质检不通过：%d 处问题" % len(out["issues"])))
+            _emit({"type": "subagent", "id": qid, "name": qn, "role": "质检员",
+                   "state": "done" if out["pass"] else "error",
+                   "text": ans[:200], "answer": ans,
+                   "review": {"round": 0, "pass": bool(out["pass"]), "score": out["score"],
+                              "note": "", "confidence": None, "cannot_verify": [],
+                              "rigor": "质检员：只查产物质量（完整性/排版/颜色/布局/流畅度/图片）",
+                              "issues": list(out["issues"])}})
+            try:
+                _iss = "；".join("[%s] %s → %s"
+                                % (x.get("where") or x.get("dimension") or "产物",
+                                   x.get("problem") or "-", x.get("fix") or "-")
+                                for x in out["issues"][:4])
+                _room(qn, "质检员",
+                      ("质检：%s｜「%s」的产物（%s）" % (ans, spec["name"], clip_text(stage, 30)))
+                      + ("｜" + _iss if _iss else ""), kind="review")
+            except Exception:                               # noqa: BLE001
+                logger.debug("collab_room 质检消息失败", exc_info=True)
+            with lock:
+                _QC_LOG.append({"who": spec["name"], "stage": stage, "pass": out["pass"],
+                                "score": out["score"], "issues": out["issues"]})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 质检员失败", exc_info=True)
+
+    def _qc_spawn(spec, stage, content):
+        """异步起一个质检员（不阻塞员工）。"""
+        try:
+            if not content or len(str(content).strip()) < 30:
+                return
+            _t = threading.Thread(target=_qc_check, args=(spec, stage, content), daemon=True)
+            _QC_THREADS.append(_t)
+            _t.start()
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 质检员线程启动失败", exc_info=True)
+
+    def _qc_final(rnd):
+        """★ 2026-12-27（用户要求，质量排第一）：交付前**最后一道闸门** —— 质检员同步终检，
+        带只读工具（edit_office inspect / look_at_image / read_file）真看产物，极严。
+        通过 → 返回 pass=True；不通过 → 返回带 issues 的结果，交给下面的打回重做逻辑。
+        质检本身没跑成（调用失败 / 输出解析不了）→ 返回 None（不拦，但不冒充通过）。"""
+        qn = "质检员（终检）"
+        _emit({"type": "subagent", "id": "qc-final-%d" % rnd, "name": qn, "role": "质检员",
+               "state": "run", "text": "终检：正在逐项核查全部交付物（第 %d 轮）…" % rnd})
+        try:
+            _room(qn, "质检员", "🔍 终检（第 %d 轮）：逐项核查全部交付物 …" % rnd, kind="review")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("终检协作室开始消息失败", exc_info=True)
+        lines = ["【这一轮的交付物（全部要查，逐项过清单）】"]
+        for sp in specs:
+            r = results.get(sp["key"]) or {}
+            if r.get("state") != "done":
+                continue
+            lines.append("\n■ %s（角色：%s｜交付物要求：%s）\n结论：%s"
+                         % (sp["name"], sp.get("role") or "-",
+                            sp.get("deliverable") or "-",
+                            (r.get("answer") or "（无）")[:2000]))
+        if shared_text:
+            lines.append("\n【共同约束】" + shared_text)
+        if review_criteria:
+            lines.append("\n【验收标准】" + review_criteria)
+        lines.append("\n提示：产物里有文档/PPT 的，先调 edit_office(action=inspect) 看结构和"
+                     "「排版体检」数据再判；有图的调 look_at_image 看。")
+        # ★ 2026-12-27：把交付物里的文档/PPT 结构 + 排版体检**直接摆给质检员**
+        #   （就算它不调工具，也能看到空段落占比 / 每页字数这些硬数据，别想糊弄过去）
+        try:
+            import urllib.parse as _up
+            from . import doclib as _dl
+            from . import office_edit as _oe
+            _seen_rel = set()
+            for sp in specs:
+                r = results.get(sp["key"]) or {}
+                for m in re.finditer(r"rel=([^&\s\"'）)]+)", str(r.get("answer") or "")):
+                    rel = _up.unquote(m.group(1))
+                    if rel in _seen_rel or not rel.lower().endswith((".docx", ".pptx")):
+                        continue
+                    _seen_rel.add(rel)
+                    try:
+                        path = _dl.file_path(rel)
+                        if os.path.exists(path):
+                            lines.append("\n【%s 的结构检查（edit_office inspect）】\n%s"
+                                         % (rel, _oe.inspect(path)[:2600]))
+                    except Exception:                       # noqa: BLE001
+                        logger.debug("终检预读文档失败", exc_info=True)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("终检预读文档失败", exc_info=True)
+        acc = []
+        try:
+            from . import deepseek_client as _ds
+            _qctx = dict(ctx) if isinstance(ctx, dict) else {}
+            _qctx["emit_ui"] = None
+            for kind, val in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": "\n".join(lines)}], _DEFAULT_MODEL, api_key,
+                    qc_tool_schemas(), lambda _n, _a: qc_tool_exec(_n, _a, _qctx),
+                    max_rounds=6, temperature=0.1, max_tokens=1400, thinking=False,
+                    system_prompt=_QC_SYS,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if kind == "content" and val:
+                    acc.append(str(val))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("终检调用失败", exc_info=True)
+            return None
+        data = _parse_json_obj("".join(acc).strip())
+        if not isinstance(data, dict):
+            return None
+        out = {"pass": bool(data.get("pass", True)), "score": None, "issues": [],
+               "_qc": True, "stage": "终检", "round": rnd}
+        try:
+            out["score"] = int(data.get("score"))
+        except Exception:                                   # noqa: BLE001
+            out["score"] = None
+        _is = data.get("issues")
+        if isinstance(_is, list):
+            for it in _is[:12]:
+                if isinstance(it, dict):
+                    out["issues"].append({
+                        "who": clip_text(it.get("who") or it.get("name") or "", 40),
+                        "where": clip_text(it.get("where") or it.get("page") or "", 80),
+                        "dimension": clip_text(it.get("dimension") or "", 20),
+                        "problem": clip_text(it.get("problem") or it.get("issue") or "", 240),
+                        "fix": clip_text(it.get("fix") or it.get("suggest") or "", 240)})
+        qc_strict(out)
+        ans = (("终检通过（%s 分）" % out["score"]) if out["pass"]
+               else ("终检不通过：%d 处问题" % len(out["issues"])))
+        _emit({"type": "subagent", "id": "qc-final-%d" % rnd, "name": qn, "role": "质检员",
+               "state": "done" if out["pass"] else "error", "text": ans[:200], "answer": ans,
+               "review": {"round": rnd, "pass": bool(out["pass"]), "score": out["score"],
+                          "note": "", "confidence": None, "cannot_verify": [],
+                          "rigor": "质检员终检：完整性/紧凑度/排版/颜色/布局/流畅度/内容/图片",
+                          "issues": [{"who": x.get("who") or "", "problem": x.get("problem"),
+                                      "fix": x.get("fix")} for x in out["issues"]]}})
+        try:
+            _iss = "；".join("[%s] %s → %s"
+                             % (x.get("where") or x.get("dimension") or "产物",
+                                x.get("problem") or "-", x.get("fix") or "-")
+                             for x in out["issues"][:5])
+            _room(qn, "质检员", "终检：%s%s" % (ans, ("｜" + _iss) if _iss else ""),
+                  kind="review")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("终检协作室消息失败", exc_info=True)
+        with lock:
+            _QC_LOG.append({"who": "全部", "stage": "终检", "pass": out["pass"],
+                            "score": out["score"], "issues": out["issues"]})
+        return out
 
     def _attempt(spec, extra="", attempt_no=1):
         """跑一次（不重试）。返回 result dict。"""
@@ -1342,7 +1779,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                                 _ta.get("tried") or "")
             if tname in _BLOCKED:
                 return "子智能体不能调用 %s（需要和用户交互 / 不允许嵌套调度）。" % tname
-            if spec["allow"] is not None and tname not in spec["allow"]:
+            # ★ 2026-12-27（用户要求）：mcp_ 开头的 MCP 插件工具不受白名单限制
+            #   （白名单里写不出动态的 MCP 工具名，一卡就把 MCP 能力全封死了）
+            if (spec["allow"] is not None and tname not in spec["allow"]
+                    and not tname.startswith("mcp_")):
                 return ("工具 %s 不在这个子任务允许的工具清单里（主智能体只授权了：%s）。"
                         % (tname, "、".join(spec["allow"][:20])))
             _ev("tool", tname)
@@ -1376,6 +1816,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     mid_n["n"] += 1
                     threading.Thread(target=_mid_check, args=(spec, _step),
                                      daemon=True).start()
+                # ★ 2026-12-26（用户要求）：刚有产出就及时质检 —— 一调产出类工具（文档/表格/
+                #   PPT/图片…），质检员马上看一眼效果（完整性 / 美观 / 排版 / 水印广告），
+                #   每个子智能体最多自动质检 3 次，不阻塞员工。
+                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 3:
+                    _QC_SEEN[spec["key"]] = _QC_SEEN.get(spec["key"], 0) + 1
+                    _qc_spawn(spec, tname, str(res or ""))
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 分步交差失败", exc_info=True)
             # ★ 2026-12-20（调度规则②）：每次调完工具，把**最新的进度板**附在结果后面
@@ -1421,6 +1867,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
               "· 真缺关键信息（不问就会做错）→ 可以调用 ask_user 问老板：会弹「询问卡片」，"
               "主界面和协作室都能看到，答完你接着做。一次只问最关键的 1~3 个；"
               "能自己合理决定的就别问，别把该干的活推回给老板。"]
+        pl.append("· 你也能调 **MCP 插件工具**（工具名以 mcp_ 开头，和主智能体同一套插件）："
+                  "任务相关就直接调；不确定有哪些 → 先调 mcp_list_tools 看清单，"
+                  "再调具体的 mcp_ 工具。")
+        pl.append("· **质量排第一**（效率第二）：宁可多花时间打磨，也不要交次品 —— 交付前自己按"
+                  "质检清单过一遍（完整性 / 版面紧凑·不许大片留白 / 排版合理 / 配色 / 流畅度 / "
+                  "图片无水印广告）；质检员终检不过会打回重做。")
         if spec.get("deliverable"):
             pl.append("· 交付物要求：%s —— 必须满足它再交差。" % spec["deliverable"])
         if spec["deps"]:
@@ -1516,6 +1968,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _flush_think(True)
             answer = "".join(acc).strip() or "（子智能体没有给出文字结论）"
             _ev("done", answer[:200], answer=answer)
+            # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）
+            _qc_spawn(spec, "交付物", answer)
         except Exception as e:                              # noqa: BLE001
             err = "%s: %s" % (type(e).__name__, str(e)[:300])
             logger.warning("[subagent] %s 失败：%s", name, err)
@@ -1849,7 +2303,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             rvres = _review_once(rnd)
             review_log.append(rvres)
             if rvres.get("pass"):
-                break
+                # ★ 2026-12-27（用户要求，质量排第一）：监督员通过 ≠ 可以交付 ——
+                #   还要过「质检员终检」这一关（同步、带工具看产物、极严）。
+                #   终检不通过 → 当成不通过，走下面的打回重做。
+                _qcf = _qc_final(rnd)
+                if _qcf is None or _qcf.get("pass"):
+                    break
+                rvres = _qcf
             if rnd > review_rounds:
                 break
             # 打回：issues 里的 who 对到子任务 → 重做它 + 它的下游（下游是基于旧结论做的，也得跟着改）
@@ -1857,23 +2317,31 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             hit_issue = {}
             for it in rvres.get("issues") or []:
                 k = _match_key(it.get("who") or "", specs)
+                if not k and rvres.get("_qc"):
+                    # 终检没点名是谁 → 算在全部已完成的子智能体头上（质量第一，不许漏）
+                    for sp in specs:
+                        if sp["key"] in results and sp["key"] not in hit:
+                            hit.append(sp["key"])
+                            hit_issue[sp["key"]] = it
+                    continue
                 if k and k in results and k not in hit:
                     hit.append(k)
                     hit_issue[k] = it
             if not hit:
                 break
+            _by = "质检员终检" if rvres.get("_qc") else "质量监督员"
             # ★ 2026-12-21：主智能体实时协调 —— 质检打回后决定谁重做
             try:
-                _coord("质量监督员不通过（%d 处问题）→ 打回重做：%s"
-                       % (len(rvres.get("issues") or []),
+                _coord("%s不通过（%d 处问题）→ 打回重做：%s"
+                       % (_by, len(rvres.get("issues") or []),
                           "、".join(spec_by_key[k]["name"] for k in hit if k in spec_by_key)),
                        state="run")
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 打回协调事件发送失败", exc_info=True)
             try:
                 _room("主智能体", "协调",
-                      "打回重做：质量监督员不通过（%d 处问题）→ %s"
-                      % (len(rvres.get("issues") or []),
+                      "打回重做：%s不通过（%d 处问题）→ %s"
+                      % (_by, len(rvres.get("issues") or []),
                          "、".join(spec_by_key[k]["name"] for k in hit if k in spec_by_key)),
                       kind="plan")
             except Exception:                               # noqa: BLE001
@@ -1895,9 +2363,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     if not all((d not in hit) or (d not in left) for d in sp["deps"]):
                         continue
                     it = hit_issue.get(k) or {}
-                    extra = ("【质量监督员打回，请按意见修改后重新交付】\n问题：%s\n修改要求：%s\n"
+                    extra = ("【%s打回，请按意见修改后重新交付】\n问题：%s\n修改要求：%s\n"
                              "你上一版结论：%s"
-                             % (it.get("problem") or "上游改了，请按最新上游结论同步更新",
+                             % (_by,
+                                it.get("problem") or "上游改了，请按最新上游结论同步更新",
                                 it.get("fix") or "-",
                                 clip_text(results[k].get("answer") or "", 1200)))
                     new_res = _worker(sp, extra=extra)
@@ -1912,6 +2381,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     left.remove(k)
             if left:
                 break
+
+    # ★ 2026-12-26（用户要求）：质检员是异步跑的 —— 汇总前等它们收尾（最多 20 秒/个），
+    #   这样质检结论能进汇总，画布里也能看到「质检员」的卡片
+    for _tq in list(_QC_THREADS):
+        try:
+            _tq.join(timeout=20)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 等待质检员超时", exc_info=True)
 
     results_list = []
     for sp in specs:
@@ -1993,12 +2470,27 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                             it.get("fix") or "-"))
         if len(review_log) > 1:
             parts.append("  共审核 %d 轮，打回 %d 轮" % (len(review_log), len(review_log) - 1))
+    # ★ 2026-12-26（用户要求）：质检员的结论也写进汇总（通过几次 / 不通过几处 / 怎么改）
+    if _QC_LOG:
+        _qf = [x for x in _QC_LOG if not x.get("pass")]
+        parts.append("\n【质检员质检】共 %d 次（通过 %d / 不通过 %d）"
+                     % (len(_QC_LOG), len(_QC_LOG) - len(_qf), len(_qf)))
+        for x in _qf[:6]:
+            for it in (x.get("issues") or [])[:3]:
+                parts.append("  · [%s · %s] %s → 建议：%s"
+                             % (x.get("who") or "?",
+                                it.get("where") or it.get("dimension") or "-",
+                                it.get("problem") or "-", it.get("fix") or "-"))
     # ★ 2026-12-21：主智能体收尾协调（把这一轮的结果汇成一句话推给前端时间线）
     try:
         _coord("收尾：成功 %d / 失败 %d，用时 %.1fs%s"
                % (n_ok, n_err, dur_ms / 1000.0,
                   ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
-                                        else "未通过")) if review_log else ""),
+                                        else "未通过")) if review_log else ""
+                  + (("；质检员：%s" % ("通过" if all(x.get("pass") for x in _QC_LOG)
+                                       else "不通过 %d 处"
+                                            % sum(len(x.get("issues") or []) for x in _QC_LOG)))
+                     if _QC_LOG else "")),
                state="done" if not n_err else "error")
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 收尾协调事件发送失败", exc_info=True)

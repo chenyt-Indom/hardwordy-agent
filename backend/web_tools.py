@@ -1168,6 +1168,26 @@ def _img_overlap(query: str, items: list) -> bool:
     return False
 
 
+# ★ 2026-12-26（用户要求）：找到的图片要美观、**没有水印 / 广告** ——
+#   素材图库站的图（千图 / 包图 / 昵图 / 摄图 / 千库 / 觅元素 / 站酷 / 国外付费图库…）
+#   基本都压着水印或 logo，直接排掉；标题里写明「水印 / 素材下载 / 商用」的也不要。
+_WM_HOSTS = ("58pic.com", "ibaotu.com", "nipic.com", "699pic.com", "588ku.com",
+             "51yuansu.com", "90sheji.com", "zcool.com.cn", "veer.com", "quanjing.com",
+             "shutterstock", "dreamstime", "123rf", "depositphotos", "istockphoto",
+             "gettyimages", "bigstockphoto", "stock.adobe")
+_WM_TITLE_WORDS = ("水印", "素材网", "素材下载", "免费下载", "商用", "正版", "模板")
+
+
+def _img_watermarkish(it: dict) -> bool:
+    """★ 2026-12-26（用户要求）：这张图是不是大概率带水印 / 广告。"""
+    blob = " ".join(str(it.get(k) or "")
+                    for k in ("url", "thumb", "source", "referer", "title")).lower()
+    if any(h in blob for h in _WM_HOSTS):
+        return True
+    t = str(it.get("title") or "")
+    return any(w in t for w in _WM_TITLE_WORDS)
+
+
 def image_search(query: str, n: int = 4) -> list:
     """联网搜图：返回 [{title, url, thumb, source, referer, width, height}]。
 
@@ -1181,6 +1201,7 @@ def image_search(query: str, n: int = 4) -> list:
     2. 源：360 → 百度 → Bing，**第一个给出可用结果的源就用它**，不再往下试；
     3. 每个候选批次都过一遍 `_img_overlap` —— 整批与查询零重合的直接丢弃，
        换下一个源；全部源都失败就返回空列表。
+    4. ★ 2026-12-26：再过一遍 `_img_watermarkish` —— 素材图库站 / 带水印广告的图排掉。
 
     ⚠️ 第 3 条是这套东西的**安全底线**：宁可返回空（模型会如实说"没搜到"），
     也绝不能把别的主题的图当成用户的答案交出去 —— 实测过"搜捕蝇草返回
@@ -1211,6 +1232,10 @@ def image_search(query: str, n: int = 4) -> list:
                 seen.add(u)
                 r["engine"] = src_name
                 batch.append(r)
+            if not batch:
+                continue
+            # ★ 2026-12-26（用户要求）：排掉带水印 / 广告的素材图库图
+            batch = [r for r in batch if not _img_watermarkish(r)]
             if not batch:
                 continue
             if not _img_overlap(cq, batch):

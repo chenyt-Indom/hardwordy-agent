@@ -58,6 +58,9 @@
     selSub: null,        // 列表里展开的那个子智能体 id（画布上高亮它的分支）
     pickKey: "",         // 用户在「横向切换条」里手动选中的那件成品（空 = 自动跟最新）
     subsOpen: true,      // ★ 2026-12-21：子智能体协同区是否展开（点标题可折叠）
+    // ★ 2026-12-26（用户要求）：画布上的「分工表（分支树）」可折叠 / 可拖动（不挤压变形）
+    branchFold: false,   // true = 收起成一个小条（点它展开）
+    branchOff: { x: 0, y: 0 },   // 拖动偏移（只平移，卡片尺寸不变）
     // ★ 2026-12-21（用户要求）：右侧「半屏」—— 像终端一样随时可折叠 / 展开；
     //   两个页签共用这块地方：🧩 产物（成品实时预览）｜👥 智能体（每一步 + 思考过程）
     dock: { open: true, tab: "art", sel: null },
@@ -241,7 +244,12 @@
         ".sbx-dtab.on{background:#eef2ff;color:#3730a3;border-color:#c7d2fe}",
         ".sbx-dtab-close{margin-left:auto;border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:8px;padding:2px 8px;font-size:11.5px;cursor:pointer;margin-bottom:4px;flex:none}",
         ".sbx-dtab-close:hover{background:#f1f5f9}",
-        ".sbx-dockbody{flex:1 1 auto;min-height:0;overflow:auto;padding:8px 12px}",
+         ".sbx-dockbody{flex:1 1 auto;min-height:0;overflow:auto;padding:8px 12px}",
+         /* ★ 2026-12-27（用户反馈：渲染窗口只占一半）—— 文档预览时 dockbody 改成竖向 flex，
+            让 iframe 撑满剩下全部高度（之前 .sbx-word 固定 height:300px，下面空一大片） */
+         ".sbx-dockbody.artdoc{display:flex;flex-direction:column;overflow:hidden}",
+         ".sbx-dockbody.artdoc>*{flex:none}",
+         ".sbx-dockbody.artdoc>.sbx-word{flex:1 1 auto;height:auto;min-height:0}",
         ".sbx-empty{padding:18px 10px;color:#94a3b8;font-size:12.5px;line-height:1.8;text-align:center}",
         /* 智能体名单（侧栏里）：一行一张卡 */
         ".sbx-dsub{display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;margin-bottom:6px;cursor:pointer;transition:border-color .18s,background .18s,box-shadow .18s}",
@@ -276,7 +284,11 @@
         ".sbx-dstep-thk{margin:6px 8px 8px;padding:6px 8px;border-radius:8px;background:#f5f3ff;border:1px solid #ddd6fe;color:#4c1d95;font-size:11.5px;line-height:1.7;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}",
         ".sbx-dstep.think{border-color:#ddd6fe;background:#faf9ff}",
         ".sbx-dstep.err{border-color:#fecaca;background:#fff8f8}",
-        ".sbx-dstep.tool{border-color:#c7d2fe}",
+         ".sbx-dstep.tool{border-color:#c7d2fe}",
+         /* ★ 2026-12-27（用户要求）：步骤「已完成」的醒目独特徽章 —— 亮绿圆 + 白色粗勾 + 外圈光晕 */
+         ".sbx-donebadge{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:linear-gradient(135deg,#16a34a,#22c55e);color:#fff;font-size:11px;font-weight:900;line-height:1;flex:none;box-shadow:0 0 0 2px rgba(34,197,94,.25),0 1px 3px rgba(22,163,74,.35)}",
+         ".sbx-dstep.done{border-color:#86efac;background:#f6fef9}",
+         ".sbx-sdstep.done{color:#15803d}",
          ".sbx-ov.card .sbx-dockbody{padding:6px 8px}",
          /* ★ 2026-12-21：协作室（群聊）—— 成员条 + 气泡消息 + 底部输入 */
          ".sbx-room{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box}",
@@ -561,6 +573,37 @@
     ctx.beginPath(); ctx.arc(x, y, r * 0.9, 0, Math.PI * 2); ctx.stroke();
   }
 
+  // ★ 2026-12-27（用户要求）：步骤「已完成」的醒目独特徽章 ——
+  //   亮绿实心圆 + 白色粗勾 + 白描边 + 外圈光晕，盖在节点右上角，一眼就能看出这步已经做完。
+  function drawDoneBadge(ctx, x, y, mode) {
+    var R = mode === "mini" ? 6 : 10;
+    ctx.save();
+    // 外圈光晕
+    ctx.beginPath();
+    ctx.arc(x, y, R + (mode === "mini" ? 2.5 : 4), 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(34,197,94,.28)";
+    ctx.fill();
+    // 绿圆 + 白描边
+    ctx.beginPath();
+    ctx.arc(x, y, R, 0, Math.PI * 2);
+    ctx.fillStyle = "#16a34a";
+    ctx.fill();
+    ctx.lineWidth = mode === "mini" ? 1.5 : 2.2;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    // 白色粗勾
+    ctx.beginPath();
+    ctx.moveTo(x - R * 0.46, y + R * 0.02);
+    ctx.lineTo(x - R * 0.12, y + R * 0.38);
+    ctx.lineTo(x + R * 0.52, y - R * 0.34);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = mode === "mini" ? 1.9 : 2.8;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawNode(ctx, W, mode, g, step, k, maxW) {
     var K = KINDS[step.kind] || KINDS.status;
     var r = g.r * (0.55 + 0.45 * k);
@@ -593,6 +636,12 @@
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ffffff";
     ctx.fillText(K.ico, g.x, g.y + 1);
+
+    // ★ 2026-12-27（用户要求）：这一步已经画完（k≥1）→ 右上角盖「已完成」徽章；
+    //   标红（出错）的步骤不盖，保持红色虚线警示圈。
+    if (k >= 0.999 && !step.red) {
+      drawDoneBadge(ctx, g.x + r * 0.80, g.y - r * 0.80, mode);
+    }
 
     if (mode === "mini") {
       // 间距够宽时，在节点下方写上步骤名（思考 / 调用工具 / 作答…）
@@ -655,11 +704,42 @@
 
   function drawBranches(ctx, W, H, tl, clock, st, xf, yBase) {
     var subs = tl.subs || [];
+    st.bhits = [];
+    st.branchToggle = null;
+    st.branchHead = null;
+    st.branchFoldHit = null;
     if (!subs.length) return;
     var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
     var i, j;
     var tiny = H < 260;
-    var top = tiny ? 8 : 84;
+    // ★ 2026-12-26（用户要求）：分工表（分支树）可折叠 / 可拖动 / 不压住背景文字 ——
+    //   · 点右上角「▾ 收起」→ 只剩一个「▸ 展开」小条（点它回来）
+    //   · 按住标题条可拖动整块面板（只平移，卡片尺寸不变 → 不挤压变形）
+    //   · 面板底是不透明的，把背后的时间线文字盖住 → 不再重叠
+    var _pX = Math.max(6, Math.round(_sbBranchLeft(W)) - 46);
+    var _pW = Math.max(180, W - _pX - 6);
+    if (S.branchFold) {
+      var _cw = Math.min(270, W - 16), _ch = 26;
+      var _cx = W - _cw - 10, _cy = tiny ? 6 : 80;
+      ctx.save();
+      ctx.shadowColor = "rgba(15,23,42,.12)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+      ctx.fillStyle = "#ffffff"; rrect(ctx, _cx, _cy, _cw, _ch, 13); ctx.fill();
+      ctx.restore();
+      ctx.lineWidth = 1.2; ctx.strokeStyle = "#c7d2fe"; rrect(ctx, _cx, _cy, _cw, _ch, 13); ctx.stroke();
+      ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.font = "600 12px " + FONT; ctx.fillStyle = "#4f46e5";
+      ctx.fillText(fitText(ctx, "⑂ 并行调度 · " + subs.length + " 个子智能体", _cw - 72),
+                   _cx + 12, _cy + _ch / 2 + 1);
+      ctx.textAlign = "right"; ctx.fillStyle = "#6366f1";
+      ctx.fillText("▸ 展开", _cx + _cw - 10, _cy + _ch / 2 + 1);
+      ctx.textBaseline = "alphabetic";
+      st.branchToggle = { x: _cx, y: _cy, w: _cw, h: _ch };
+      return;
+    }
+    var _off = S.branchOff || { x: 0, y: 0 };
+    var _hdH = tiny ? 18 : 26;
+    var _py0 = tiny ? 4 : 78;
+    var top = _py0 + _hdH + (tiny ? 2 : 6);
     var leftX = _sbBranchLeft(W);
     var rightX = W - 18;
     var areaW = Math.max(160, rightX - leftX);
@@ -728,6 +808,38 @@
       }
       yy += rh + GAPY;
     }
+    // ★ 2026-12-26（用户要求）：不透明面板底 + 标题条（可拖动 / 可收起）——
+    //   面板把背后的时间线文字盖住（不再重叠）；之后所有绘制都 translate(_off) → 拖动只平移不变形
+    var _py1 = Math.min(H - 4, yy - GAPY + (hasMore ? 18 : 8));
+    ctx.save();
+    ctx.translate(_off.x, _off.y);
+    ctx.shadowColor = "rgba(15,23,42,.10)"; ctx.shadowBlur = 14; ctx.shadowOffsetY = 3;
+    ctx.fillStyle = "#fdfdff";
+    rrect(ctx, _pX, _py0, _pW, _py1 - _py0, 16); ctx.fill();
+    ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+    ctx.lineWidth = 1.2; ctx.strokeStyle = "#dbe3f4";
+    rrect(ctx, _pX, _py0, _pW, _py1 - _py0, 16); ctx.stroke();
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.font = "600 12px " + FONT;
+    ctx.fillStyle = "#4f46e5";
+    var _ht = "⑂ 并行调度 · " + subs.length + " 个子智能体";
+    ctx.fillText(fitText(ctx, _ht, _pW - 132), _pX + 14, _py0 + _hdH / 2 + 1);
+    ctx.textAlign = "right";
+    if (!tiny) {
+      ctx.font = "10.5px " + FONT;
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText("⤴交 = 结论交给谁　⤵等 = 等谁　·　点序号圆展开 · 按住标题可拖动",
+                   _pX + _pW - 76, _py0 + _hdH / 2 + 1);
+    }
+    ctx.font = "600 11.5px " + FONT;
+    ctx.fillStyle = "#6366f1";
+    ctx.fillText("▾ 收起", _pX + _pW - 12, _py0 + _hdH / 2 + 1);
+    ctx.textBaseline = "alphabetic";
+    st.branchHead = { x: _pX + _off.x, y: _py0 + _off.y, w: _pW, h: _hdH };
+    st.branchFoldHit = { x: _pX + _pW - 66 + _off.x, y: _py0 + _off.y, w: 60, h: _hdH };
+    st.branchBox = { minX: 6 - _pX, maxX: Math.max(0, W - 6 - (_pX + _pW)),
+                     minY: 0, maxY: Math.max(0, (H - 4) - _py1) };
     st.bhits = [];                        // 序号圆的可点区域（点圆 = 展开 / 收起这条分支）
 
     // 分叉点 = spawn_subagents 那一步
@@ -770,21 +882,6 @@
       ctx.beginPath(); ctx.arc(spineX, sy, 3.5, 0, Math.PI * 2); ctx.fill();
     }
 
-    // 右上角：树的标题 + 图例（画布太矮时省掉，免得压住卡片）
-    if (!tiny) {
-      ctx.textAlign = "right";
-      ctx.textBaseline = "alphabetic";
-      ctx.font = "600 12px " + FONT;
-      ctx.fillStyle = "#64748b";
-      ctx.fillText("⑂ 并行调度 · " + subs.length + " 个子智能体 · 点序号圆展开/收起", W - 20, 34);
-      ctx.font = "10.5px " + FONT;
-      ctx.fillStyle = "#16a34a";
-      ctx.fillText("⤴ 交 = 结论交给谁", W - 20, 51);
-      var _w1 = ctx.measureText("⤴ 交 = 结论交给谁").width;
-      ctx.fillStyle = "#6366f1";
-      ctx.fillText("⤵ 等 = 等谁", W - 20 - _w1 - 14, 51);
-    }
-
     for (i = 0; i < visN; i++) {
       var s = subs[i], P = pos[i];
       var x = P.x, y = P.y, w = P.w, h = P.h;
@@ -818,7 +915,7 @@
       ctx.restore();
 
       // 序号圆（点它展开 / 收起）
-      st.bhits.push({ id: s.id, x: bx, y: cy, r: 15 });
+      st.bhits.push({ id: s.id, x: bx + _off.x, y: cy + _off.y, r: 15 });
       ctx.beginPath();
       ctx.arc(bx, cy, 11, 0, Math.PI * 2);
       ctx.fillStyle = s.state === "error" ? "#fee2e2" : (s.state === "done" ? "#dcfce7" : "#eef2ff");
@@ -939,6 +1036,7 @@
       ctx.fillText("+" + (subs.length - visN) + " 个子智能体（在「智能体」列表里查看全部）",
         leftX, Math.min(H - 5, yy - GAPY + 14));
     }
+    ctx.restore();            // ★ 2026-12-26：还原面板的 translate（拖动偏移）
   }
 
   // ★ 2026-12-20：小画布（mini）里子智能体的状态条：⑂ N 个子智能体 + 每个一个状态点
@@ -1107,7 +1205,8 @@
           pen = { x: tip.x, y: tip.y, c: K.color };
         }
       }
-      drawNode(ctx, W, mode, g, steps[i], ease(pr), hasSubs ? Math.max(110, _sbBranchLeft(W) - g.x - 42) : 0);
+      drawNode(ctx, W, mode, g, steps[i], ease(pr),
+               (hasSubs && !S.branchFold) ? Math.max(110, _sbBranchLeft(W) - g.x - 42) : 0);
       if (mode === "full") st.shits.push({ i: i, x: g.x, y: g.y, r: g.r + 6 });
     }
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
@@ -1151,14 +1250,16 @@
     if (mode === "full" && ys) {
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, H >= 260 ? 74 : 0, W, H);
+      // ★ 2026-12-26：分工表展开时，步骤详情卡只画在左侧（不压到分工表面板上）
+      var _bOpen = hasSubs && !S.branchFold;
+      ctx.rect(0, H >= 260 ? 74 : 0, _bOpen ? Math.max(120, _sbBranchLeft(W) - 46) : W, H);
       ctx.clip();
       ctx.translate(0, -st.scroll);
       for (i = 0; i < n; i++) {
         if (prog[i] <= 0) break;
         if ((steps[i]._anim || 0) > 0.004) {
           var gp3 = geo("full", W, H, i, yBase, gap, xf, ys);
-          drawStepPanel(ctx, W, H, gp3, steps[i], i, stepMaxW(W, i, xf, hasSubs), st);
+          drawStepPanel(ctx, W, H, gp3, steps[i], i, stepMaxW(W, i, xf, _bOpen), st);
         }
       }
       ctx.restore();
@@ -1459,6 +1560,33 @@
       kick();
     });
     window.addEventListener("mouseup", function () { _sbDrag = null; });
+    // ★ 2026-12-26（用户要求）：按住分工表标题条 → 拖动整块面板（只平移，卡片不变形；
+    //   拖不出画布，面板不透明所以不会和背景文字叠在一起）
+    var _brDrag = null;
+    cv.addEventListener("mousedown", function (e) {
+      var st = S.ovState;
+      if (!st || !st.branchHead) return;
+      var rc = cv.getBoundingClientRect();
+      var x = e.clientX - rc.left, y = e.clientY - rc.top;
+      var hd = st.branchHead;
+      if (x < hd.x || x > hd.x + hd.w || y < hd.y || y > hd.y + hd.h) return;
+      var fh = st.branchFoldHit;
+      if (fh && x >= fh.x && x <= fh.x + fh.w) return;   // 点在「收起」上 → 交给 click
+      e.preventDefault();
+      var o = S.branchOff || { x: 0, y: 0 };
+      _brDrag = { x: x, y: y, ox: o.x, oy: o.y, box: st.branchBox };
+    });
+    window.addEventListener("mousemove", function (e) {
+      if (!_brDrag) return;
+      var rc = cv.getBoundingClientRect();
+      var b = _brDrag.box || { minX: -400, maxX: 0, minY: 0, maxY: 400 };
+      S.branchOff = {
+        x: clamp(_brDrag.ox + (e.clientX - rc.left) - _brDrag.x, b.minX, b.maxX),
+        y: clamp(_brDrag.oy + (e.clientY - rc.top) - _brDrag.y, b.minY, b.maxY)
+      };
+      kick();
+    });
+    window.addEventListener("mouseup", function () { _brDrag = null; });
     cv.addEventListener("dblclick", function () {
       var st = S.ovState;
       if (!st) return;
@@ -1494,9 +1622,35 @@
       return null;
     }
     cv.addEventListener("mousemove", function (e) {
-      cv.style.cursor = (_hitStep(e) || _hitBranch(e)) ? "pointer" : "";
+      if (_hitStep(e) || _hitBranch(e)) { cv.style.cursor = "pointer"; return; }
+      var stc = S.ovState;
+      if (stc && (stc.branchToggle || stc.branchFoldHit)) {
+        var rc = cv.getBoundingClientRect();
+        var mx = e.clientX - rc.left, my = e.clientY - rc.top;
+        var bt2 = stc.branchToggle || stc.branchFoldHit;
+        if (mx >= bt2.x && mx <= bt2.x + bt2.w && my >= bt2.y && my <= bt2.y + bt2.h) {
+          cv.style.cursor = "pointer"; return;
+        }
+        var hd2 = stc.branchHead;
+        if (hd2 && mx >= hd2.x && mx <= hd2.x + hd2.w && my >= hd2.y && my <= hd2.y + hd2.h) {
+          cv.style.cursor = "move"; return;
+        }
+      }
+      cv.style.cursor = "";
     });
     cv.addEventListener("click", function (e) {
+      // ★ 2026-12-26（用户要求）：点「▾ 收起」/「▸ 展开」= 折叠 / 展开整张分工表
+      var st0 = S.ovState;
+      if (st0) {
+        var rc0 = cv.getBoundingClientRect();
+        var cx0 = e.clientX - rc0.left, cy0 = e.clientY - rc0.top;
+        var bt = st0.branchToggle || st0.branchFoldHit;
+        if (bt && cx0 >= bt.x && cx0 <= bt.x + bt.w && cy0 >= bt.y && cy0 <= bt.y + bt.h) {
+          S.branchFold = !S.branchFold;
+          kick();
+          return;
+        }
+      }
       var hs = _hitStep(e);
       if (hs) {
         var tlS = S.ovTl;
@@ -2032,8 +2186,12 @@
     if (stps.length) {
       for (j = 0; j < stps.length; j++) {
         var q = stps[j];
-        h += '<div class="sbx-sdstep' + (q.state === "error" ? " err" : "") + '"><b>' + (j + 1) + '.</b>' +
-             sbxEsc(q.text) + '</div>';
+        // ★ 2026-12-27（用户要求）：已完成的步骤 → 前面盖醒目独特的绿色「已完成」徽章
+        var _sdDone = q.state !== "error" && (q.state === "done" || q.state === "ui" ||
+                       s.state === "done" || j < stps.length - 1);
+        h += '<div class="sbx-sdstep' + (q.state === "error" ? " err" : (_sdDone ? " done" : "")) + '">' +
+             (_sdDone ? '<span class="sbx-donebadge" title="已完成">✓</span> ' : '') +
+             '<b>' + (j + 1) + '.</b>' + sbxEsc(q.text) + '</div>';
       }
     } else {
       h += '<div class="sbx-sdstep">还没有步骤…</div>';
@@ -2412,8 +2570,8 @@
     if (ta) { ta.textContent = "🧩 产物" + (arts.length ? " (" + arts.length + ")" : ""); ta.classList.toggle("on", S.dock.tab === "art"); }
     if (ts) { ts.textContent = "👥 智能体" + (subs.length ? " (" + subs.length + ")" : ""); ts.classList.toggle("on", S.dock.tab === "subs"); }
     if (tr) { tr.classList.toggle("on", S.dock.tab === "room"); }
-    if (S.dock.tab === "room") { stopDocTimer(); body.style.overflow = "hidden"; renderRoomDock(tl, body); }
-    else if (S.dock.tab === "subs") { stopDocTimer(); body.style.overflow = ""; renderSubsDock(tl, body); }
+    if (S.dock.tab === "room") { stopDocTimer(); body.style.overflow = "hidden"; body.classList.remove("artdoc"); renderRoomDock(tl, body); }
+    else if (S.dock.tab === "subs") { stopDocTimer(); body.style.overflow = ""; body.classList.remove("artdoc"); renderSubsDock(tl, body); }
     else { body.style.overflow = ""; renderArtDock(tl, body); }
   }
 
@@ -2830,6 +2988,7 @@
     var a = arts.length ? selectedArt(arts) : null;
     if (!a) {
       stopDocTimer();
+      host.classList.remove("artdoc");
       host.setAttribute("data-k", "empty");
       host.innerHTML = '<div class="sbx-empty">🧩 还没有产物<br>生成 Word / PPT / 表格 / 图片后，这里会实时显示成品。</div>';
       return;
@@ -2837,12 +2996,15 @@
     var sig = "";
     for (var si = 0; si < arts.length; si++) sig += artKey(arts[si]) + "~";
     var key = sig + "#" + artKey(a);
+    var kind0 = docKind(a.path);
+    // ★ 2026-12-27：文档预览 → dockbody 走 flex 列，iframe 撑满整块（只占一半的 bug）
+    if (kind0) host.classList.add("artdoc"); else host.classList.remove("artdoc");
     if (host.getAttribute("data-k") === key) return;
     host.setAttribute("data-k", key);
     _prevKey = key;
     stopDocTimer();
     host.innerHTML = "";
-    var kind = docKind(a.path);
+    var kind = kind0;
     // 顶部：WorkBuddy 式「产物 (N)」标题 + 当前件名 + 打开文件夹
     var hd = document.createElement("div");
     hd.className = "sbx-prev-hd";
@@ -3010,8 +3172,14 @@
       var q = stps[j];
       var qc = q.state === "error" ? "err" : (q.state === "think" ? "think" : (q.state === "tool" ? "tool" : ""));
       var open = q._open != null ? q._open : (j >= stps.length - 1);   // 最新一步默认展开
-      var ico = q.state === "think" ? "💭" : (q.state === "tool" ? "🔧" : (q.state === "error" ? "⚠" :
-                (q.state === "done" ? "✓" : (q.state === "ui" ? "📎" : "·"))));
+      // ★ 2026-12-27（用户要求）：这一步算不算「已完成」—— 出错不算；员工已交差 / 后面已经有
+      //   新步骤 / 附件步骤 / 这一步本身就是 done → 都算做完 → 盖醒目独特的绿色徽章
+      var stepDone = q.state !== "error" && (q.state === "done" || q.state === "ui" ||
+                     s.state === "done" || j < stps.length - 1);
+      if (stepDone) qc += (qc ? " " : "") + "done";
+      var ico = stepDone ? '<span class="sbx-donebadge" title="已完成">✓</span>'
+              : (q.state === "think" ? "💭" : (q.state === "tool" ? "🔧" : (q.state === "error" ? "⚠" :
+                (q.state === "ui" ? "📎" : "·"))));
       var tm = (q.t && s.t0) ? (((q.t - s.t0) / 1000).toFixed(1) + "s") : "";
       var line = cleanSubText(String(q.text || "").replace(/\s+/g, " "));
       h += '<div class="sbx-dstep ' + qc + (open ? " open" : "") + '" data-si="' + j + '">' +
