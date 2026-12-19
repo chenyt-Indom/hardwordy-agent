@@ -53,6 +53,7 @@
     ov: null,            // 浮层 {mask, panel, cv, ctx, ...}
     ovTl: null,
     selSub: null,        // 列表里展开的那个子智能体 id（画布上高亮它的分支）
+    pickKey: "",         // 用户在「横向切换条」里手动选中的那件成品（空 = 自动跟最新）
     ovState: null,       // {replay, clock, playing, speed, scroll}
     raf: 0, lastFrame: 0,
     rec: null, recChunks: [], recCtx: null, recTl: null, recSt: null,
@@ -121,7 +122,16 @@
        ".sbx-ov.full .sbx-prev img{max-height:100%;object-fit:contain}",
        ".sbx-prev{flex:none;max-height:52%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
        ".sbx-prev[hidden]{display:none}",
-       ".sbx-prev-t{font-weight:700;margin-bottom:4px;color:#0f172a}",
+        /* ★ 2026-12-21：WorkBuddy 式产物栏 —— 标题「产物 (N)」+ 上方一行横向可滚动切换条 */
+        ".sbx-prev-hd{display:flex;align-items:center;gap:6px;margin-bottom:5px;flex:none}",
+        ".sbx-prev-t{font-weight:700;color:#0f172a;font-size:13px;white-space:nowrap}",
+        ".sbx-prev-cur{flex:1 1 auto;min-width:0;font-size:11.5px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        ".sbx-artstrip{display:flex;gap:6px;overflow-x:auto;overflow-y:hidden;white-space:nowrap;padding:1px 0 6px;margin-bottom:4px;flex:none;scrollbar-width:thin}",
+        ".sbx-achip{flex:none;display:inline-flex;align-items:center;gap:4px;max-width:200px;padding:3px 9px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;color:#334155;font-size:12px;line-height:1.5;cursor:pointer}",
+        ".sbx-achip:hover{border-color:#a5b4fc;background:#f5f7ff}",
+        ".sbx-achip.on{border-color:#6366f1;background:#eef2ff;color:#3730a3;font-weight:700}",
+        ".sbx-achip i{font-style:normal;flex:none}",
+        ".sbx-achip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
        /* ★ 2026-12-20：成品「撤回上一版 / 改一改」—— 不满意能退回上一版再让 AI 改 */
        ".sbx-prev-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 6px}",
        ".sbx-prev-tip{font-size:11px;color:#94a3b8}",
@@ -1046,6 +1056,7 @@
     if (!t) { toast("还没有沙箱过程 —— 先让 AI 干点活吧"); return; }
     S.ovTl = t;
     S.selSub = null;
+    S.pickKey = "";
     // 每次打开浮层，子智能体列表都从「收起」开始
     if (t.subs) for (var si2 = 0; si2 < t.subs.length; si2++) t.subs[si2]._open = false;
     S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0, follow: true };
@@ -1229,6 +1240,7 @@
 
   // ---------------------------------------------------------------- 对外接口
   function begin(prompt) {
+    S.pickKey = "";   // 新一轮开始：成品选择回到「自动跟最新」
     // 上一轮还挂着 live 的，先收尾
     if (S.tl && S.tl.live) {
       S.tl.live = false;
@@ -1619,6 +1631,61 @@
     return bar;
   }
 
+  // ★ 2026-12-21：多成品切换 —— 成品上方一行「横向可滚动」的文件条，点谁看谁（WorkBuddy 式产物栏）
+  function artKey(a) {
+    return (a.type || "") + "|" + (a.title || "") + "|" + (a.path || "") + "|" + String(a.thumb || "").slice(0, 80);
+  }
+  function artIco(a) {
+    var p = String((a && a.path) || "");
+    if (/\.docx$/i.test(p)) return "📄";
+    if (/\.pptx$/i.test(p)) return "📊";
+    if (/\.xlsx$/i.test(p)) return "📈";
+    if (a && a.type === "image") return "🖼";
+    if (a && a.type === "code") return "💻";
+    if (a && a.type === "map") return "🗺";
+    return "📎";
+  }
+  function artName(a) {
+    return String((a && (a.title || a.path)) || "成品").replace(/^.*[\\/]/, "");
+  }
+  function selectedArt(arts) {
+    if (S.pickKey) {
+      for (var i = 0; i < arts.length; i++) if (artKey(arts[i]) === S.pickKey) return arts[i];
+    }
+    return pickArt(arts);
+  }
+  function artStrip(ov, arts, cur) {
+    var strip = document.createElement("div");
+    strip.className = "sbx-artstrip";
+    strip.title = "成品有 " + arts.length + " 个：左右滑动，点一个就切换查看";
+    for (var i = 0; i < arts.length; i++) {
+      var x = arts[i];
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "sbx-achip" + (x === cur ? " on" : "");
+      b.setAttribute("data-ak", artKey(x));
+      b.title = artName(x) + "（第 " + (i + 1) + " / " + arts.length + " 件）";
+      b.innerHTML = "<i>" + artIco(x) + "</i><span>" + sbxEsc(artName(x)) + "</span>";
+      strip.appendChild(b);
+    }
+    strip.addEventListener("click", function (e) {
+      var b = e.target && e.target.closest ? e.target.closest(".sbx-achip") : null;
+      if (!b) return;
+      S.pickKey = b.getAttribute("data-ak") || "";
+      _prevKey = "";
+      renderPrev(S.ovTl || S.tl);
+    });
+    ov.prev.appendChild(strip);
+    // 选中的那一件滚进可见范围（只滚这条横条，不动整页）
+    var on = strip.querySelector(".sbx-achip.on");
+    if (on) {
+      var left = on.offsetLeft - strip.offsetLeft;
+      if (left < strip.scrollLeft) strip.scrollLeft = left;
+      else if (left + on.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left + on.offsetWidth - strip.clientWidth;
+    }
+    return strip;
+  }
+
   function renderPrev(tl) {
     var ov = S.ov;
     if (!ov || !ov.prev || ov.mask.hidden) return;
@@ -1629,13 +1696,15 @@
       return;
     }
     var arts = (tl && tl.artifacts) || [];
-    var a = pickArt(arts);
+    var a = arts.length ? selectedArt(arts) : null;
     if (!a) {
       ov.prev.hidden = true; _prevKey = ""; stopDocTimer();
       if (ov.panel) ov.panel.classList.remove("has-prev");
       return;
     }
-    var key = (a.type || "") + "|" + (a.title || "") + "|" + (a.path || "") + "|" + (a.thumb || "");
+    var sig = "";
+    for (var si = 0; si < arts.length; si++) sig += artKey(arts[si]) + "~";
+    var key = sig + "#" + artKey(a);
     if (key === _prevKey && !ov.prev.hidden) return;
     _prevKey = key;
     stopDocTimer();
@@ -1643,11 +1712,29 @@
     if (ov.panel) ov.panel.classList.add("has-prev");
     ov.prev.innerHTML = "";
     var kind = docKind(a.path);
+    // 顶部：WorkBuddy 式「产物 (N)」标题 + 当前件名 + 打开文件夹
     var hd = document.createElement("div");
-    hd.className = "sbx-prev-t";
-    hd.textContent = "🧩 成品预览" + (kind ? " · " + kind : (a.type === "code" ? " · 代码" : ""))
-      + " · " + (a.title || a.path || a.type || "");
+    hd.className = "sbx-prev-hd";
+    var ht = document.createElement("span");
+    ht.className = "sbx-prev-t";
+    ht.textContent = "🧩 产物 (" + arts.length + ")";
+    hd.appendChild(ht);
+    var hc = document.createElement("span");
+    hc.className = "sbx-prev-cur";
+    hc.textContent = (kind ? kind + " · " : (a.type === "code" ? "代码 · " : "")) + artName(a);
+    hd.appendChild(hc);
+    var hb = document.createElement("button");
+    hb.type = "button";
+    hb.className = "sbx-btn";
+    hb.textContent = "📂 打开文件夹";
+    hb.title = "在资源管理器里打开成品所在的文件夹";
+    hb.addEventListener("click", function () {
+      fetch("/api/doclib/open_folder", { method: "POST" }).catch(function () {});
+    });
+    hd.appendChild(hb);
     ov.prev.appendChild(hd);
+    // 成品多于 1 件 → 上方一行横向可滚动切换条
+    if (arts.length > 1) artStrip(ov, arts, a);
     if (kind) {
       prevBar(ov, a, tl);
       showDocPrev(ov, a, tl);
