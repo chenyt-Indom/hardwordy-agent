@@ -323,7 +323,30 @@
          /* ★ 2026-12-21：点成员头像 @ 员工（可多选）+ @高亮 + 质检严谨度（多字体/多颜色） */
          ".sbx-rm-atbtn{border:1px solid #e2e8f0;cursor:pointer;font-family:inherit}",
          ".sbx-rm-atbtn:hover{background:#e0e7ff;border-color:#a5b4fc}",
-         ".sbx-rm-at{color:#4338ca;font-weight:700;background:#eef2ff;border-radius:4px;padding:0 3px}",
+          ".sbx-rm-at{color:#4338ca;font-weight:700;background:#eef2ff;border-radius:4px;padding:0 3px}",
+          /* ★ 2026-12-23（用户要求）：每个智能体的「思考 / 动作」折叠成一块，点头像展开、再点收起 */
+          ".sbx-proc{margin:0 0 8px;display:flex;flex-direction:column}",
+          ".sbx-proc-hd{display:flex;align-items:center;gap:5px;font-size:11px;color:#64748b;min-height:24px}",
+          ".sbx-proc-hd b{color:#1e293b;font-size:11.5px}",
+          ".sbx-proc-ava{border:0;padding:0;cursor:pointer;font-family:inherit;transition:transform .15s,box-shadow .15s}",
+          ".sbx-proc-ava:hover{transform:scale(1.12);box-shadow:0 0 0 3px rgba(99,102,241,.22)}",
+          ".sbx-proc-sum{cursor:pointer;font-size:10.5px;color:#4f46e5;background:#eef2ff;border-radius:999px;padding:1px 8px}",
+          ".sbx-proc-sum:hover{background:#e0e7ff}",
+          ".sbx-proc-hint{font-size:10px;color:#94a3b8}",
+          ".sbx-proc-body{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows .22s ease,opacity .18s ease}",
+          ".sbx-proc.open .sbx-proc-body{grid-template-rows:1fr;opacity:1}",
+          ".sbx-proc-in{overflow:hidden;min-height:0}",
+          ".sbx-proc-inner{padding:5px 0 2px 28px;border-left:2px solid #e0e7ff;margin-left:11px}",
+          ".sbx-proc-inner .sbx-rm-msg{margin-bottom:5px}",
+          ".sbx-proc-inner .sbx-rm-body{max-width:100%}",
+          /* ★ 2026-12-23：老板消息上的 ✎ 改指令（卡片发出去就删，改已发指令走这里） */
+          ".sbx-rm-ed{border:0;background:transparent;cursor:pointer;font-size:11px;color:#64748b;padding:0 3px;border-radius:4px}",
+          ".sbx-rm-ed:hover{background:#e0e7ff;color:#4338ca}",
+          ".sbx-rm-edtag{font-size:9.5px;color:#94a3b8;border:1px solid #e2e8f0;border-radius:4px;padding:0 4px}",
+          ".sbx-rm-eta{width:100%;min-width:220px;box-sizing:border-box;border:1px solid #a5b4fc;border-radius:6px;padding:5px 7px;font:inherit;font-size:12px;min-height:54px;resize:vertical}",
+          ".sbx-rm-edbar{display:flex;gap:6px;justify-content:flex-end;margin-top:4px}",
+          ".sbx-rm-ok,.sbx-rm-cancel{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:1px 8px;font-size:11px;cursor:pointer}",
+          ".sbx-rm-ok{background:#4f46e5;color:#fff;border-color:#4f46e5}",
          ".sbx-rg-c{display:inline-block;margin-top:5px;font-size:11px;font-weight:700;border-radius:5px;padding:1px 6px;font-family:'Consolas','Courier New',monospace}",
          ".sbx-rg-c.hi{color:#166534;background:#dcfce7}",
          ".sbx-rg-c.mid{color:#92400e;background:#fef3c7}",
@@ -2394,6 +2417,36 @@
       host._meetOpen = host._meetOpen || {};
       host._meetOpen[mid] = !!d.open;
     }, true);
+    // ★ 2026-12-23（用户要求）：点智能体头像 = 展开它的思考/动作过程；再点一次 = 收起
+    // ★ 2026-12-23（用户要求）：卡片发出去就自动消失 → 「改已发指令」挪到协作室老板那条消息上（✎）
+    e.msgs.addEventListener("click", function (ev) {
+      var _e0 = ev.target && ev.target.closest ? ev.target.closest("[data-editmsg],[data-editok],[data-editcancel]") : null;
+      if (_e0) {
+        if (_e0.hasAttribute("data-editmsg")) { _roomEditStart(host, _e0.getAttribute("data-editmsg")); return; }
+        if (_e0.hasAttribute("data-editcancel")) { host._roomSig = ""; _roomRender(host, host._roomItems || []); return; }
+        var _box = _e0.closest ? _e0.closest(".sbx-rm-bub") : null;
+        var _ta = _box ? _box.querySelector(".sbx-rm-eta") : null;
+        var _v = _ta ? String(_ta.value || "").trim() : "";
+        if (!_v) return;
+        fetch("/api/sandbox/room/update", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: _e0.getAttribute("data-editok"), text: _v })
+        }).then(function () { host._roomSig = ""; _roomPull(host, true); toast("已改，并转达给正在干的智能体"); })
+          .catch(function () { toast("修改失败"); });
+        return;
+      }
+      var t = ev.target && ev.target.closest ? ev.target.closest("[data-proc]") : null;
+      if (!t) return;
+      var pk = t.getAttribute("data-proc") || "";
+      var box = t.closest ? t.closest(".sbx-proc") : null;
+      if (!pk || !box) return;
+      host._procOpen = host._procOpen || {};
+      var open = !box.classList.contains("open");
+      host._procOpen[pk] = open;
+      box.classList.toggle("open", open);
+      var hint = box.querySelector(".sbx-proc-hint");
+      if (hint) hint.textContent = open ? "点头像收起" : "点头像展开";
+    });
     var send = function () {
       var t = String(e.inp.value || "").trim();
       if (!t) return;
@@ -2449,8 +2502,25 @@
     var s = sbxEsc(String(text || ""));
     return s.replace(/@([^\s@，,。.！!？?：:；;]+)/g, '<span class="sbx-rm-at">@$1</span>');
   }
+  // ★ 2026-12-23（用户要求）：老板那条消息就地变输入框 → 改完立刻转达给智能体
+  function _roomEditStart(host, id) {
+    var e = _roomEls(host);
+    var list = host._roomItems || [], m = null, i;
+    for (i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) { m = list[i]; break; }
+    var node = e.msgs.querySelector('[data-rmid="' + String(id).replace(/"/g, "") + '"]');
+    var bub = node ? node.querySelector(".sbx-rm-bub") : null;
+    if (!m || !bub) return;
+    bub.innerHTML = '<textarea class="sbx-rm-eta">' + sbxEsc(m.text || "") + '</textarea>' +
+      '<div class="sbx-rm-edbar">' +
+        '<button type="button" class="sbx-rm-ok" data-editok="' + sbxEsc(m.id) + '">保存并转达</button>' +
+        '<button type="button" class="sbx-rm-cancel" data-editcancel="1">取消</button>' +
+      '</div>';
+    var ta = bub.querySelector(".sbx-rm-eta");
+    if (ta) { ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e2) {} }
+  }
   function _roomRender(host, items) {
     var e = _roomEls(host);
+    host._roomItems = items;          // ★ 2026-12-23：编辑已发指令时要从这里取原文
     var sig = "", i;
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
     for (i = 0; i < items.length; i++) sig += items[i].id + "." + String(items[i].text || "").length + ",";
@@ -2501,6 +2571,10 @@
     // ★ 2026-12-22：每个成员最后一条消息（流式思考还在变长时给它加闪烁光标）
     var lastByS = {};
     for (i = 0; i < items.length; i++) lastByS[items[i].sender || ""] = items[i].id;
+    // ★ 2026-12-23（用户要求）：这些「过程类」消息（思考 / 动作 / 监控 / 指令…）不再一条条堆着，
+    //   同一智能体连续的过程消息折叠成一块；点它的头像展开、再点收起（内容一条不少）。
+    var PROC_KINDS = { think: 1, work: 1, step: 1, monitor: 1, whisper: 1, triage: 1, ack: 1, order: 1, session: 1 };
+    var procOpen = host._procOpen || (host._procOpen = {});
     for (i = 0; i < seq.length; i++) {
       if (seq[i].gid) {
         var g = groups[seq[i].gid], gs = (g.head && g.head.sender) || "主智能体";
@@ -2528,15 +2602,59 @@
              '</details>';
         continue;
       }
+      // ★ 2026-12-23（用户要求）：同一智能体连续的过程消息 → 折叠成一块，默认收起
+      var mi0 = seq[i].msg;
+      if (mi0 && PROC_KINDS[mi0.kind]) {
+        var pList = [mi0], pS = mi0.sender || "";
+        while (i + 1 < seq.length && seq[i + 1].msg && PROC_KINDS[seq[i + 1].msg.kind] &&
+               (seq[i + 1].msg.sender || "") === pS) { i++; pList.push(seq[i].msg); }
+        var pc0 = colors[pS] || (pS === "主智能体" ? "#7c3aed" : "#6366f1");
+        var pKey = pS + "#" + pList[0].id;
+        var pOpen = !!procOpen[pKey];
+        var pCnt = {}, pSum = [], pBody = "", pj;
+        for (pj = 0; pj < pList.length; pj++) pCnt[pList[pj].kind] = (pCnt[pList[pj].kind] || 0) + 1;
+        if (pCnt.think) pSum.push("💭 思考 " + pCnt.think + " 段");
+        if (pCnt.work || pCnt.step) pSum.push("🔧 动作 " + ((pCnt.work || 0) + (pCnt.step || 0)) + " 步");
+        if (pCnt.order) pSum.push("📨 指令 " + pCnt.order);
+        if (pCnt.monitor) pSum.push("🛡 监控 " + pCnt.monitor);
+        if (pCnt.whisper) pSum.push("👂 偷听 " + pCnt.whisper);
+        if (pCnt.triage) pSum.push("🧭 分诊 " + pCnt.triage);
+        if (pCnt.ack) pSum.push("👍 收到 " + pCnt.ack);
+        if (pCnt.session) pSum.push("🔄 会话 " + pCnt.session);
+        for (pj = 0; pj < pList.length; pj++) {
+          var pm = pList[pj];
+          var pst = !!(pm.meta && pm.meta.stream) && lastByS[pm.sender || ""] === pm.id;
+          pBody += '<div class="sbx-rm-msg' + (pst ? ' stream' : '') + ' k-' + sbxEsc(pm.kind || 'msg') + '">' +
+                     '<div class="sbx-rm-body">' +
+                       '<div class="sbx-rm-hd"><b>' + sbxEsc(pm.sender || "") + '</b>' +
+                         '<span class="sbx-rm-ts">' + sbxEsc(pm.ts || "") + '</span></div>' +
+                       '<div class="sbx-rm-bub">' + (kico[pm.kind] || "") + _roomAt(pm.text || "") + '</div>' +
+                     '</div>' +
+                   '</div>';
+        }
+        h += '<div class="sbx-proc' + (pOpen ? ' open' : '') + '" data-pk="' + sbxEsc(pKey) + '">' +
+               '<div class="sbx-proc-hd">' +
+                 '<button type="button" class="sbx-rm-ava sbx-proc-ava" data-proc="' + sbxEsc(pKey) + '" style="background:' + sbxEsc(pc0) + '" title="点一下展开 / 收起 ' + sbxEsc(pS) + ' 的过程">' +
+                   sbxEsc(String(pS || "员").slice(0, 1)) + '</button>' +
+                 '<b>' + sbxEsc(pS) + '</b>' +
+                 '<span class="sbx-proc-sum" data-proc="' + sbxEsc(pKey) + '">' + sbxEsc(pSum.join(" · ") || "过程") + '</span>' +
+                 '<span class="sbx-proc-hint">' + (pOpen ? "点头像收起" : "点头像展开") + '</span>' +
+               '</div>' +
+               '<div class="sbx-proc-body"><div class="sbx-proc-in"><div class="sbx-proc-inner">' + pBody + '</div></div></div>' +
+             '</div>';
+        continue;
+      }
       var m = seq[i].msg, mine = (m.sender === "老板");
       var mc = m.color || colors[m.sender] || "";
       var mstream = !!(m.meta && m.meta.stream) && lastByS[m.sender || ""] === m.id;
-      h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + (mstream ? ' stream' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '">' +
+      h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + (mstream ? ' stream' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '" data-rmid="' + sbxEsc(m.id) + '">' +
              '<span class="sbx-rm-ava"' + (mc ? ' style="background:' + sbxEsc(mc) + '"' : '') + '>' + sbxEsc(String(m.sender || "员").slice(0, 1)) + '</span>' +
              '<div class="sbx-rm-body">' +
                '<div class="sbx-rm-hd"><b>' + sbxEsc(m.sender || "") + '</b>' +
                  (m.role && m.role !== "老板" ? '<span class="sbx-rm-role">' + sbxEsc(m.role) + '</span>' : '') +
-                 '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span></div>' +
+                 '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span>' +
+                 (mine ? '<button type="button" class="sbx-rm-ed" data-editmsg="' + sbxEsc(m.id) + '" title="改一下这条指令（改完立刻转达给智能体）">✎</button>' : '') +
+                 (mine && m.meta && m.meta.edited ? '<span class="sbx-rm-edtag">已修改</span>' : '') + '</div>' +
                '<div class="sbx-rm-bub">' + (kico[m.kind] || "") + _roomAt(m.text || "") + '</div>' +
              '</div>' +
            '</div>';

@@ -109,6 +109,12 @@
     // ② 送给主对话：正在跑就打断当前轮（保留记忆），否则直接发
     if (typeof window.__interjectText === "function") window.__interjectText(it.text);
     else if (typeof window.__sendChatText === "function") window.__sendChatText(it.text);
+    // ★ 2026-12-23（用户要求）：发出去的卡片自动消失（不留一堆「已发送」占地方）。
+    //   想改已经发出去的指令 → 在协作室那条老板消息上点 ✎ 改（改完立刻转达给智能体）。
+    setTimeout(function () {
+      items = items.filter(function (x) { return x.id !== it.id; });
+      render();
+    }, 600);
   }
 
   function submit(text, opts) {
