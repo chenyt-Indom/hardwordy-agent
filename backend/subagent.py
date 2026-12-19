@@ -406,6 +406,41 @@ def run(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent emit 失败", exc_info=True)
 
+    # ★ 2026-12-21（用户要求）：主智能体「实时协调 + 思考方案」事件流 —— 拆解方案 /
+    #   谁完成了解锁了谁 / 质检打回重做 / 最终汇总，都作为一条「主智能体 · 协调」时间线
+    #   实时推给前端，用户在沙箱侧栏里能像看终端一样看到主智能体怎么排兵布阵。
+    def _coord(text, state="run", plan=None):
+        ev = {"type": "subagent", "id": "main-coord", "name": "主智能体 · 协调",
+              "role": "协调员", "state": state, "text": clip_text(text, 400),
+              "coord": True}
+        if plan:
+            ev["plan"] = clip_text(plan, 1200)
+        _emit(ev)
+
+    # ★ 2026-12-21：主智能体先亮出「作战方案」（谁并行 / 谁等谁 / 谁把结论交给谁 / 谁验收）
+    try:
+        _plan = []
+        for sp in specs:
+            _p = "· %s%s：%s" % (
+                sp["name"], ("（%s）" % sp["role"]) if sp.get("role") else "",
+                clip_text(sp["task"], 70))
+            if sp["deps"]:
+                _p += "　← 等 %s" % "、".join(sp["deps"])
+            if sp["send_to"]:
+                _p += "　→ 结论交 %s" % "、".join(sp["send_to"])
+            if sp.get("deliverable"):
+                _p += "　｜交付：%s" % clip_text(sp["deliverable"], 60)
+            _plan.append(_p)
+        _rvtxt = ("质量监督员：开" + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
+        if not (review_on and len(specs) >= 2):
+            _rvtxt = "质量监督员：关"
+        _par = [sp["name"] for sp in specs if not sp["deps"]]
+        _coord("方案：共 %d 个子任务，先并行 %d 个（%s）；%s"
+               % (len(specs), len(_par), "、".join(_par[:6]) or "-", _rvtxt),
+               state="run", plan="\n".join(_plan))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 方案事件发送失败", exc_info=True)
+
     # 定向消息收件箱：{目标 key: [{from, text, t}]}
     inboxes = {}
 
@@ -420,18 +455,19 @@ def run(arguments, context, ui_events=None) -> str:
         used = []
 
         def _ev(state, text="", **kw):
-            with lock:
-                b = board.get(sid) or {"id": sid, "name": name}
-                b.update({"name": name, "state": state, "t": time.time()})
-                if role:
-                    b["role"] = role
-                if text:
-                    b["last"] = clip_text(text, 120)
-                if kw.get("answer"):
-                    b["answer"] = clip_text(kw["answer"], 400)
-                if kw.get("error"):
-                    b["error"] = clip_text(kw["error"], 240)
-                board[sid] = b
+            if state != "think":          # 思考流不改进度板状态（免得同伴以为它在「think」）
+                with lock:
+                    b = board.get(sid) or {"id": sid, "name": name}
+                    b.update({"name": name, "state": state, "t": time.time()})
+                    if role:
+                        b["role"] = role
+                    if text:
+                        b["last"] = clip_text(text, 120)
+                    if kw.get("answer"):
+                        b["answer"] = clip_text(kw["answer"], 400)
+                    if kw.get("error"):
+                        b["error"] = clip_text(kw["error"], 240)
+                    board[sid] = b
             msg = {"type": "subagent", "id": sid, "name": name, "state": state,
                    "text": clip_text(text, 300), "ms": int((time.time() - t0) * 1000)}
             if role:
@@ -446,6 +482,10 @@ def run(arguments, context, ui_events=None) -> str:
                 msg["answer"] = clip_text(kw["answer"], 600)
             if kw.get("error"):
                 msg["error"] = clip_text(kw["error"], 300)
+            if kw.get("task"):
+                msg["task"] = clip_text(kw["task"], 400)
+            if kw.get("model"):
+                msg["model"] = kw["model"]
             _emit(msg)
 
         sub_ctx = dict(ctx)
@@ -544,22 +584,41 @@ def run(arguments, context, ui_events=None) -> str:
             utxt += "\n\n" + extra
         msgs = history + [{"role": "user", "content": utxt}]
 
-        _ev("start", clip_text(task_text, 120))
+        _ev("start", clip_text(task_text, 120), task=task_text[:400], model=spec["model"])
         acc = []
+        # ★ 2026-12-21（用户要求）：子智能体的**思考过程**也要逐段推给前端（沙箱侧栏里可展开看）
+        _thk = {"buf": "", "last": 0.0}
+
+        def _flush_think(force=False):
+            t = _thk["buf"]
+            if not t:
+                return
+            now = time.time()
+            if not force and len(t) < 140 and (now - _thk["last"]) < 1.0:
+                return
+            _thk["last"] = now
+            _thk["buf"] = ""
+            _ev("think", clip_text(t, 300))
+
         try:
             from . import deepseek_client as _ds
             for kind, val in _ds.chat_stream_with_tools(
                     msgs, spec["model"], api_key,
                     schemas_for(tool_schemas, spec["allow"]), _exec,
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
-                    max_tokens=4096, thinking=False,
+                    max_tokens=4096, thinking=True,
                     system_prompt=sys_prompt,
                     should_stop=stop_cb if callable(stop_cb) else None):
                 if kind == "content":
                     if val:
                         acc.append(str(val))
+                elif kind == "thinking":
+                    if val:
+                        _thk["buf"] += str(val)
+                        _flush_think()
                 elif kind == "error":
                     raise RuntimeError(str(val))
+            _flush_think(True)
             answer = "".join(acc).strip() or "（子智能体没有给出文字结论）"
             _ev("done", answer[:200], answer=answer)
         except Exception as e:                              # noqa: BLE001
@@ -624,6 +683,19 @@ def run(arguments, context, ui_events=None) -> str:
                            "deliverable": sp.get("deliverable") or "",
                            "deps": list(sp["deps"]), "send_to": list(sp["send_to"])}
                 results[sp["key"]] = res
+                # ★ 2026-12-21：主智能体实时协调 —— 谁交差了 / 解锁了谁 / 谁失败了
+                try:
+                    _ok = res.get("state") == "done"
+                    _tgt = [s2["name"] for s2 in specs if sp["key"] in (s2.get("deps") or [])]
+                    _cm = "「%s」%s（%.1fs）" % (sp["name"], "交差" if _ok else "失败",
+                                              (res.get("ms") or 0) / 1000.0)
+                    if _tgt and _ok:
+                        _cm += " → 解锁下游：%s" % "、".join(_tgt[:4])
+                    if res.get("retried"):
+                        _cm += " · 已自动重试 1 次"
+                    _coord(_cm, state="done" if _ok else "error")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("subagent 协调事件发送失败", exc_info=True)
                 # 定向投递：把结论放进目标子智能体的收件箱（依赖它的下一批会直接读到）
                 if res.get("state") == "done" and sp["send_to"]:
                     with lock:
@@ -731,6 +803,14 @@ def run(arguments, context, ui_events=None) -> str:
                     hit_issue[k] = it
             if not hit:
                 break
+            # ★ 2026-12-21：主智能体实时协调 —— 质检打回后决定谁重做
+            try:
+                _coord("质量监督员不通过（%d 处问题）→ 打回重做：%s"
+                       % (len(rvres.get("issues") or []),
+                          "、".join(spec_by_key[k]["name"] for k in hit if k in spec_by_key)),
+                       state="run")
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 打回协调事件发送失败", exc_info=True)
             grew = True
             while grew:
                 grew = False
@@ -841,6 +921,15 @@ def run(arguments, context, ui_events=None) -> str:
                             it.get("fix") or "-"))
         if len(review_log) > 1:
             parts.append("  共审核 %d 轮，打回 %d 轮" % (len(review_log), len(review_log) - 1))
+    # ★ 2026-12-21：主智能体收尾协调（把这一轮的结果汇成一句话推给前端时间线）
+    try:
+        _coord("收尾：成功 %d / 失败 %d，用时 %.1fs%s"
+               % (n_ok, n_err, dur_ms / 1000.0,
+                  ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
+                                        else "未通过")) if review_log else ""),
+               state="done" if not n_err else "error")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 收尾协调事件发送失败", exc_info=True)
     parts.append("\n（以上是各子智能体的结论 + 审核意见，请综合后回复用户；"
                  "需要文件/成品时以子智能体实际产出的为准；"
                  "若审核未通过或有人失败，你可以按意见再派一轮或自己补做。）")
