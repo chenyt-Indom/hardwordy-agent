@@ -285,8 +285,6 @@
         ".sbx-dstep.think{border-color:#ddd6fe;background:#faf9ff}",
         ".sbx-dstep.err{border-color:#fecaca;background:#fff8f8}",
          ".sbx-dstep.tool{border-color:#c7d2fe}",
-         /* ★ 2026-12-27（用户要求）：步骤「已完成」的醒目独特徽章 —— 亮绿圆 + 白色粗勾 + 外圈光晕 */
-         ".sbx-donebadge{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:linear-gradient(135deg,#16a34a,#22c55e);color:#fff;font-size:11px;font-weight:900;line-height:1;flex:none;box-shadow:0 0 0 2px rgba(34,197,94,.25),0 1px 3px rgba(22,163,74,.35)}",
          ".sbx-dstep.done{border-color:#86efac;background:#f6fef9}",
          ".sbx-sdstep.done{color:#15803d}",
          ".sbx-ov.card .sbx-dockbody{padding:6px 8px}",
@@ -573,37 +571,6 @@
     ctx.beginPath(); ctx.arc(x, y, r * 0.9, 0, Math.PI * 2); ctx.stroke();
   }
 
-  // ★ 2026-12-27（用户要求）：步骤「已完成」的醒目独特徽章 ——
-  //   亮绿实心圆 + 白色粗勾 + 白描边 + 外圈光晕，盖在节点右上角，一眼就能看出这步已经做完。
-  function drawDoneBadge(ctx, x, y, mode) {
-    var R = mode === "mini" ? 6 : 10;
-    ctx.save();
-    // 外圈光晕
-    ctx.beginPath();
-    ctx.arc(x, y, R + (mode === "mini" ? 2.5 : 4), 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(34,197,94,.28)";
-    ctx.fill();
-    // 绿圆 + 白描边
-    ctx.beginPath();
-    ctx.arc(x, y, R, 0, Math.PI * 2);
-    ctx.fillStyle = "#16a34a";
-    ctx.fill();
-    ctx.lineWidth = mode === "mini" ? 1.5 : 2.2;
-    ctx.strokeStyle = "#ffffff";
-    ctx.stroke();
-    // 白色粗勾
-    ctx.beginPath();
-    ctx.moveTo(x - R * 0.46, y + R * 0.02);
-    ctx.lineTo(x - R * 0.12, y + R * 0.38);
-    ctx.lineTo(x + R * 0.52, y - R * 0.34);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = mode === "mini" ? 1.9 : 2.8;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.stroke();
-    ctx.restore();
-  }
-
   function drawNode(ctx, W, mode, g, step, k, maxW) {
     var K = KINDS[step.kind] || KINDS.status;
     var r = g.r * (0.55 + 0.45 * k);
@@ -637,12 +604,7 @@
     ctx.fillStyle = "#ffffff";
     ctx.fillText(K.ico, g.x, g.y + 1);
 
-    // ★ 2026-12-27（用户要求）：这一步已经画完（k≥1）→ 右上角盖「已完成」徽章；
-    //   标红（出错）的步骤不盖，保持红色虚线警示圈。
-    if (k >= 0.999 && !step.red) {
-      drawDoneBadge(ctx, g.x + r * 0.80, g.y - r * 0.80, mode);
-    }
-
+    // ★ 2026-12-27（用户改）：不再给每一步盖小勾 —— 完成标记只在「本轮结束」时画在时间线末尾（见 paint）
     if (mode === "mini") {
       // 间距够宽时，在节点下方写上步骤名（思考 / 调用工具 / 作答…）
       if (g.gap && g.gap >= 74) {
@@ -2186,11 +2148,10 @@
     if (stps.length) {
       for (j = 0; j < stps.length; j++) {
         var q = stps[j];
-        // ★ 2026-12-27（用户要求）：已完成的步骤 → 前面盖醒目独特的绿色「已完成」徽章
+        // ★ 2026-12-27（用户改）：不再给每一步盖小勾；做完的步骤只保留浅绿底，完成图标统一放列表末尾
         var _sdDone = q.state !== "error" && (q.state === "done" || q.state === "ui" ||
                        s.state === "done" || j < stps.length - 1);
         h += '<div class="sbx-sdstep' + (q.state === "error" ? " err" : (_sdDone ? " done" : "")) + '">' +
-             (_sdDone ? '<span class="sbx-donebadge" title="已完成">✓</span> ' : '') +
              '<b>' + (j + 1) + '.</b>' + sbxEsc(q.text) + '</div>';
       }
     } else {
@@ -3177,9 +3138,8 @@
       var stepDone = q.state !== "error" && (q.state === "done" || q.state === "ui" ||
                      s.state === "done" || j < stps.length - 1);
       if (stepDone) qc += (qc ? " " : "") + "done";
-      var ico = stepDone ? '<span class="sbx-donebadge" title="已完成">✓</span>'
-              : (q.state === "think" ? "💭" : (q.state === "tool" ? "🔧" : (q.state === "error" ? "⚠" :
-                (q.state === "ui" ? "📎" : "·"))));
+      var ico = q.state === "think" ? "💭" : (q.state === "tool" ? "🔧" : (q.state === "error" ? "⚠" :
+                (q.state === "ui" ? "📎" : "·")));
       var tm = (q.t && s.t0) ? (((q.t - s.t0) / 1000).toFixed(1) + "s") : "";
       var line = cleanSubText(String(q.text || "").replace(/\s+/g, " "));
       h += '<div class="sbx-dstep ' + qc + (open ? " open" : "") + '" data-si="' + j + '">' +
@@ -3194,8 +3154,8 @@
                (q.state === "think"
                  ? '<div class="sbx-dstep-thk">💭 ' + sbxEsc(q.text || "（无内容）") + '</div>'
                  : '<div class="sbx-dstep-txt">' + sbxEsc(q.text || "（无内容）") + '</div>') +
-             '</div></div>' +
-           '</div>';
+              '</div></div>' +
+            '</div>';
     }
     if (s.issues && s.issues.length) {
       h += '<div class="sbx-sdrev"><div class="sbx-sdrvh">⚠ 质检未通过 · ' + s.issues.length + ' 处问题</div>';
