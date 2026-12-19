@@ -2485,10 +2485,10 @@
       if (!t) return;
       e.inp.value = "";
       if (window.SharedInput) window.SharedInput.set("", e.inp);
-      // ★ 2026-12-23（用户要求）：协作室发指令 = **立刻响应**（immediate）——
-      //   正在跑就打断当前轮、保留上一轮记忆与已完成情况，按新要求调整；
-      //   同时变成一张「待发送卡片」（可折叠 / 拖动 / 发了还能改）。
-      if (window.PendingQ) { window.PendingQ.submit(t, { immediate: true }); return; }
+      // ★ 2026-12-25（用户要求）：协作室按回车 = 和主输入框完全一致 ——
+      //   正在跑任务时先进「待发送」卡片堆叠等待（不打断当前轮）；
+      //   想立刻打断就点卡片上的 ✈（立即发送，保留记忆接着做）。
+      if (window.PendingQ) { window.PendingQ.submit(t); return; }
       fetch("/api/sandbox/room/send", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: t })
