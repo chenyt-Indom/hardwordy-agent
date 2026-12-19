@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>sbx-expand-scroll</title>
+<style>html,body{margin:0;height:100%;overflow:hidden}#messages{height:100%;overflow:auto}</style>
+</head>
+<body>
+<div id="messages"></div>
+<pre id="out" style="position:fixed;left:0;bottom:0;margin:0;font-size:12px;color:#000;background:rgba(255,255,255,.7);z-index:99999"></pre>
+<script>
+window.requestAnimationFrame = function (cb) { return setTimeout(function () { cb(performance.now()); }, 16); };
+window.cancelAnimationFrame = function (id) { clearTimeout(id); };
+</script>
+<script src="../frontend/sandbox.js"></script>
+<script>
+(function () {
+  window.onerror = function (m, f, l, c) { document.getElementById("out").textContent += "ERR " + m + " @" + l + ":" + c + "\n"; };
+  var SB = window.Sandbox;
+  var out = document.getElementById("out");
+  function log(s) { out.textContent += s + "\n"; }
+
+  SB.begin("步骤很多、画布可以滚动时，点圆点展开详情");
+  for (var i = 0; i < 16; i++) {
+    if (i % 2 === 0) SB.event({ kind: "think", text: "第 " + (i + 1) + " 步的思考：这里要确认展开的高度会算进布局，滚动条和后面的步骤都跟着让位，不能叠字。" });
+    else SB.event({ kind: "tool", label: "selfdev_read", text: "" });
+  }
+  SB.open();
+  var sizeBtn = document.querySelector('.sbx-btn[data-a="size"]');
+  if (sizeBtn) sizeBtn.click();
+
+  function lastVisibleIdx() {
+    var st = SB._state.ovState, cv = document.querySelector(".sbx-cv");
+    var H = cv.clientHeight, best = -1;
+    for (var k = 0; k < st.shits.length; k++) {
+      var sy = st.shits[k].y - (st.scroll || 0);
+      if (sy > 120 && sy < H - 80) best = st.shits[k].i;
+    }
+    return best;
+  }
+  function clickStep(idx) {
+    var cv = document.querySelector(".sbx-cv"), st = SB._state.ovState, b = null;
+    for (var i = 0; st.shits && i < st.shits.length; i++) if (st.shits[i].i === idx) b = st.shits[i];
+    if (!cv || !b) { log("no node " + idx); return; }
+    var rc = cv.getBoundingClientRect();
+    var sy = b.y - (st.scroll || 0);
+    cv.dispatchEvent(new MouseEvent("click", { clientX: rc.left + b.x, clientY: rc.top + sy, bubbles: true }));
+    log("clicked step " + idx + " screenY=" + Math.round(sy) + " scroll=" + Math.round(st.scroll));
+  }
+  function report(tag) {
+    var st = SB._state.ovState, tl = SB._state.ovTl;
+    var opened = [];
+    for (var i = 0; i < tl.steps.length; i++) if (tl.steps[i]._open) opened.push(i);
+    log(tag + " scroll=" + Math.round(st.scroll) + " maxScroll=" + Math.round(st.maxScroll || 0) +
+        " opened=" + JSON.stringify(opened) + " anim=" + (tl.steps[opened[0]] ? tl.steps[opened[0]]._anim.toFixed(2) : "-"));
+  }
+  setTimeout(function () { report("before"); window.__i = lastVisibleIdx(); clickStep(window.__i); }, 900);
+  setTimeout(function () { report("after-expand"); }, 4200);
+})();
+</script>
+</body></html>

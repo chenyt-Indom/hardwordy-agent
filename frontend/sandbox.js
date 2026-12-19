@@ -10,6 +10,9 @@
  *   · 实时显示「成品预览」（工具产出的文档 / 图片 / 代码，浮层里实时刷新）；
  *   · 模型犯错的步骤画布上标红（红圈 + 红色标题 + 原因）；
  *   · 一轮结束把全过程（含标红步骤及原因）POST /api/sandbox/record → RSI 账本 + 教训库。
+ * 2026-12-21 追加（用户要求）：
+ *   · 时间线上的圆点可以点：从图标处展开这一步的详细过程（正文逐字流式写出），再点一次收回；
+ *     展开高度计入布局（后面的步骤整体下移，不重叠），有子智能体分支时卡片不压分支泳道。
  *
  * 做法：
  *   · 一轮对话开始时在聊天区挂一块小画布（canvas），每来一个过程事件就落一笔：
@@ -348,7 +351,7 @@
   }
 
   // 第 i 步的几何位置（mini：横向珠链；full：纵向蜿蜒）
-  function geo(mode, W, H, i, yBase, gap, xf) {
+  function geo(mode, W, H, i, yBase, gap, xf, ys) {
     if (mode === "mini") {
       var gp = gap || 58;
       return { x: 44 + i * gp, y: H * 0.5 - 6 + Math.sin(i * 0.85) * 8, r: 12, gap: gp };
@@ -356,9 +359,117 @@
     var k = xf || 0.30;
     return {
       x: Math.round(W * k + Math.sin(i * 1.02) * Math.min(k < 0.2 ? 40 : 110, W * 0.08)),
-      y: (yBase || 84) + i * 96,
+      // ★ 2026-12-21：ys 是「计入展开高度后的每一步 y」（有步骤展开时后面的步骤整体下移）
+      y: (ys && ys[i] != null) ? ys[i] : (yBase || 84) + i * 96,
       r: 22
     };
+  }
+
+  // ★ 2026-12-21（用户要求）：点时间线上的圆点 → 从图标处展开这一步的详细过程（流式逐字写出），
+  //   再点一次收回；展开的高度计入布局（stepEx），上下步骤整体让位，绝不叠字。
+  var P_PADX = 10, P_PADY = 8, P_META = 16, P_LH = 19, P_MAXL = 12;
+  function panelH(nl) { return P_PADY * 2 + P_META + nl * P_LH; }
+  function stepMaxW(W, i, xf, hasSubs) {
+    var k = xf || 0.30;
+    var x = Math.round(W * k + Math.sin(i * 1.02) * Math.min(k < 0.2 ? 40 : 110, W * 0.08));
+    var tx = x + 42;
+    // 有子智能体分支时，右边是分支泳道（bx = W*0.40，圆点半径 13）—— 详情卡右缘要留出 24px，不压分支
+    return hasSubs ? Math.max(70, Math.round(W * 0.40) - tx - 34) : Math.max(140, W - tx - 40);
+  }
+  function stepDetailText(step) {
+    var t = String(step.text || "").replace(/\s+/g, " ").trim();
+    if (step.red) t = "原因：" + String(step.reason || t || "模型报错");
+    if (!t) t = step.kind === "tool" ? ("调用工具 " + (step.label || "") + "（这一步没有更多文字）") : "（这一步没有更多文字）";
+    return t;
+  }
+  function stepLines(ctx, step, maxW, maxLines) {
+    var text = stepDetailText(step);
+    // 换行结果按「文字 + 宽度」缓存（画布 725 宽和录像画布 960 宽各存一份，不互相顶掉）
+    if (step._wt !== text || !step._wmap) { step._wt = text; step._wmap = {}; }
+    if (step._wmap[maxW]) return step._wmap[maxW];
+    ctx.font = "13px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+    var lines = [], line = "", i2;
+    for (i2 = 0; i2 < text.length; i2++) {
+      var ch = text.charAt(i2);
+      if (line && ctx.measureText(line + ch).width > maxW) { lines.push(line); line = ch; }
+      else line += ch;
+    }
+    if (line) lines.push(line);
+    if (maxLines && lines.length > maxLines) {
+      lines = lines.slice(0, maxLines);
+      lines[maxLines - 1] = lines[maxLines - 1].slice(0, Math.max(1, lines[maxLines - 1].length - 1)) + "…";
+    }
+    step._wmap[maxW] = lines;
+    return lines;
+  }
+  function drawStepPanel(ctx, W, H, g, step, idx, maxW, st) {
+    var K = KINDS[step.kind] || KINDS.status;
+    var an = step._anim || 0;
+    if (an <= 0.004) return;
+    var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+    var lines = stepLines(ctx, step, maxW, P_MAXL);
+    var full = panelH(lines.length);
+    var hCur = Math.max(2, full * ease(an));
+    var w = maxW + P_PADX * 2;
+    var x = g.x + 42 - P_PADX;
+    var y = g.y + 32;
+
+    ctx.save();
+    ctx.globalAlpha = clamp(an * 1.4, 0, 1);
+    // 从图标引出来的一条小连线（「从图标处展开」）
+    ctx.strokeStyle = hexA(step.red ? "#dc2626" : K.color, 0.55);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(g.x + g.r * 0.55, g.y + g.r * 0.75);
+    ctx.lineTo(x + 16, y + 4);
+    ctx.stroke();
+
+    // 卡片
+    rrect(ctx, x, y, w, hCur, 10);
+    ctx.fillStyle = step.red ? "rgba(254,242,242,.97)" : "rgba(255,255,255,.97)";
+    ctx.fill();
+    ctx.strokeStyle = hexA(step.red ? "#dc2626" : K.color, 0.45);
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // 内容（裁在卡片里，随高度平滑长出来）
+    ctx.save();
+    rrect(ctx, x, y, w, hCur, 10);
+    ctx.clip();
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = "11px " + FONT;
+    ctx.fillStyle = "#94a3b8";
+    var meta = "第 " + (idx + 1) + " 步 · " + K.name
+      + (step.label && step.label !== K.name ? " · " + step.label : "")
+      + (step.t != null ? " · " + (step.t / 1000).toFixed(1) + "s" : "");
+    ctx.fillText(fitText(ctx, meta, w - P_PADX * 2), x + P_PADX, y + P_PADY + 11);
+
+    // 正文：流式逐字（展开时从 0 写到满，写的过程中有光标）
+    var total = 0, q;
+    for (q = 0; q < lines.length; q++) total += lines[q].length;
+    var dur = clamp(total * 9, 320, 1600);
+    var rv = step._rev0 ? clamp((Date.now() - step._rev0) / dur, 0, 1) : 1;
+    if (rv < 1) st.animating = true;
+    var left = Math.ceil(total * rv);
+    var by = y + P_PADY + P_META + 13;
+    ctx.font = "13px " + FONT;
+    ctx.fillStyle = step.red ? "#b91c1c" : "#334155";
+    var curX = x + P_PADX, curY = by;
+    for (q = 0; q < lines.length && left > 0; q++) {
+      var ln = lines[q];
+      var part = left >= ln.length ? ln : ln.slice(0, left);
+      left -= ln.length;
+      ctx.fillText(part, x + P_PADX, by + q * P_LH);
+      curX = x + P_PADX + ctx.measureText(part).width;
+      curY = by + q * P_LH;
+    }
+    if (rv < 1) {
+      ctx.fillStyle = hexA(K.color, 0.8);
+      ctx.fillRect(curX + 2, curY - 12, 7, 15);
+    }
+    ctx.restore();
+    ctx.restore();
   }
 
   function drawPen(ctx, x, y, color, scale) {
@@ -511,7 +622,7 @@
     }
     var sx = -1, sy = -1;
     if (si >= 0) {
-      var g = geo("full", W, H, si, yBase, 58, xf);
+      var g = geo("full", W, H, si, yBase, 58, xf, st.ys);
       sx = g.x + 26;
       sy = g.y - st.scroll;
     }
@@ -787,6 +898,38 @@
     var gap = 58;
     if (mode === "mini") gap = clamp(Math.round((W - 88) / Math.max(n - 1, 1)), 58, 210);
 
+    // ★ 2026-12-21（用户要求）：步骤圆点可点开 —— 从图标处展开这一步的详细过程；
+    //   展开的高度（stepEx）计入布局：后面的步骤整体下移，不会和详情卡重叠。
+    var stepEx = null, ys = null;
+    st.shits = null;
+    if (mode === "full") {
+      stepEx = new Array(n); ys = new Array(n);
+      var sy = yBase, i3;
+      for (i3 = 0; i3 < n; i3++) {
+        var sp3 = steps[i3];
+        var tgA = sp3._open ? 1 : 0;
+        var anA = sp3._anim;
+        if (anA == null) anA = tgA;
+        if (!st.noAnim) {   // 录像画布只是照着重画一遍，不能把动画再推进一步（否则动画会快一倍）
+          anA += (tgA - anA) * 0.22;
+          if (Math.abs(tgA - anA) < 0.012) anA = tgA;
+          sp3._anim = anA;
+          if (anA !== tgA) st.animating = true;
+        }
+        var exH = 0;
+        if (anA > 0.004) {
+          var mw3 = stepMaxW(W, i3, xf, hasSubs);
+          var lns3 = stepLines(ctx, sp3, mw3, P_MAXL);
+          exH = (panelH(lns3.length) + 14) * ease(anA);
+        }
+        stepEx[i3] = exH;
+        ys[i3] = sy;
+        sy += 96 + exH;
+      }
+      st.ys = ys;
+      st.shits = [];
+    }
+
     // 跟随最新一笔滚动（平滑）
     // ★ 2026-12-20：全屏模式改成「可手动滚动」—— follow=true 跟着最新一笔；
     //   用户滚轮 / 拖滑块往上翻 → follow=false，停在原处看历史步骤；
@@ -794,11 +937,11 @@
     var target = 0;
     if (lastVis >= 0) {
       if (mode === "mini") target = Math.max(0, 44 + lastVis * gap + 44 - W);
-      else target = Math.max(0, yBase + lastVis * 96 + 96 - H + 70);
+      else target = Math.max(0, (ys ? ys[lastVis] + 96 + stepEx[lastVis] : yBase + lastVis * 96 + 96) - H + 70);
     }
     var maxSc = 0;
     if (mode === "full") {
-      maxSc = Math.max(0, yBase + n * 96 + 70 - H);
+      maxSc = Math.max(0, (ys && n ? ys[n - 1] + 96 + stepEx[n - 1] : yBase + n * 96) + 70 - H);
       st.maxScroll = maxSc;
       if (maxSc > 0) {
         if (st.follow !== false) {
@@ -844,10 +987,10 @@
     for (i = 0; i < n; i++) {
       var pr = prog[i];
       if (pr <= 0) break;
-      var g = geo(mode, W, H, i, yBase, gap, xf);
+      var g = geo(mode, W, H, i, yBase, gap, xf, ys);
       var K = KINDS[steps[i].kind] || KINDS.status;
       if (i > 0) {
-        var g0 = geo(mode, W, H, i - 1, yBase, gap, xf);
+        var g0 = geo(mode, W, H, i - 1, yBase, gap, xf, ys);
         var p0 = { x: g0.x, y: g0.y }, p3 = { x: g.x, y: g.y };
         var c1, c2;
         if (mode === "mini") {
@@ -877,6 +1020,7 @@
         }
       }
       drawNode(ctx, W, mode, g, steps[i], ease(pr), hasSubs ? Math.max(110, Math.round(W * 0.40) - g.x - 42) : 0);
+      if (mode === "full") st.shits.push({ i: i, x: g.x, y: g.y, r: g.r + 6 });
     }
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
     ctx.restore();
@@ -902,11 +1046,39 @@
         ctx.fillStyle = "#dc2626";
         ctx.fillText("⚠ 标红 " + redN + " 步（模型在这一步犯了错）", 26, 56);
       }
+      if (!hasSubs) {
+        ctx.textAlign = "right";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = "11.5px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText("💡 点步骤圆点展开 / 收起详细过程", W - 26, 32);
+        ctx.textAlign = "left";
+      }
     }
     if (hasSubs) drawBranches(ctx, W, H, tl, clock, st, xf, yBase);
     if (mode === "mini" && tl && tl.subs && tl.subs.length) drawMiniSubs(ctx, tl);
 
-    if (mode === "full" && !hasSubs) {
+    // ★ 2026-12-21（用户要求）：点圆展开的步骤详情卡 —— 画在分支泳道之上（卡片盖住从背后穿过的连线），
+    //   顶部裁掉信息条那 74px，免得滚上去的卡片压住标题栏。
+    if (mode === "full" && ys) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, H >= 260 ? 74 : 0, W, H);
+      ctx.clip();
+      ctx.translate(0, -st.scroll);
+      for (i = 0; i < n; i++) {
+        if (prog[i] <= 0) break;
+        if ((steps[i]._anim || 0) > 0.004) {
+          var gp3 = geo("full", W, H, i, yBase, gap, xf, ys);
+          drawStepPanel(ctx, W, H, gp3, steps[i], i, stepMaxW(W, i, xf, hasSubs), st);
+        }
+      }
+      ctx.restore();
+    }
+
+    var anyOpen = false;
+    if (mode === "full") for (i = 0; i < n; i++) if ((steps[i]._anim || 0) > 0.004) { anyOpen = true; break; }
+    if (mode === "full" && !hasSubs && !anyOpen) {
       // 右下角：步数（淡淡的，压住留白）—— 有子智能体分支时让位，免得和分支文字叠
       ctx.textAlign = "right";
       ctx.textBaseline = "alphabetic";
@@ -1218,10 +1390,36 @@
       }
       return null;
     }
+    // ★ 2026-12-21（用户要求）：点时间线上的「圆」= 展开 / 收起这一步的详细过程（再点一次收回）
+    function _hitStep(e) {
+      var st = S.ovState;
+      if (!st || !st.shits || !st.shits.length) return null;
+      var rc = cv.getBoundingClientRect();
+      var x = e.clientX - rc.left, y = e.clientY - rc.top, i3;
+      var H = cv.clientHeight, topBar = H >= 260 ? 74 : 0;   // 顶部信息条盖住的那一段点不到
+      for (i3 = st.shits.length - 1; i3 >= 0; i3--) {
+        var b = st.shits[i3];
+        var sy = b.y - (st.scroll || 0);   // 命中区是内容坐标，要减掉滚动量换成屏幕坐标
+        if (sy < topBar - 4 || sy > H) continue;
+        if ((x - b.x) * (x - b.x) + (y - sy) * (y - sy) <= b.r * b.r) return b;
+      }
+      return null;
+    }
     cv.addEventListener("mousemove", function (e) {
-      cv.style.cursor = _hitBranch(e) ? "pointer" : "";
+      cv.style.cursor = (_hitStep(e) || _hitBranch(e)) ? "pointer" : "";
     });
     cv.addEventListener("click", function (e) {
+      var hs = _hitStep(e);
+      if (hs) {
+        var tlS = S.ovTl;
+        var stepS = tlS && tlS.steps && tlS.steps[hs.i];
+        if (stepS) {
+          stepS._open = !stepS._open;
+          stepS._rev0 = stepS._open ? Date.now() : 0;   // 展开时正文从头流式写出
+          kick();
+          return;
+        }
+      }
       var h = _hitBranch(e);
       if (!h) return;
       var tl = S.ovTl;
@@ -1287,6 +1485,8 @@
     // 每次打开浮层，子智能体列表都从「收起」开始（整块默认展开，行详情收起）
     S.subsOpen = true;
     if (t.subs) for (var si2 = 0; si2 < t.subs.length; si2++) t.subs[si2]._open = false;
+    // 每次打开浮层，时间线上的步骤详情都从「收起」开始
+    if (t.steps) for (var si3 = 0; si3 < t.steps.length; si3++) { t.steps[si3]._open = false; t.steps[si3]._anim = 0; t.steps[si3]._rev0 = 0; }
     S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0, follow: true };
     // ★ 2026-12-21：右侧半屏默认展开（有成品看成品，没有就看智能体实时工作）
     S.dock = { open: true, tab: ((t.artifacts && t.artifacts.length) ? "art" : "subs"), sel: null };
@@ -1336,7 +1536,7 @@
         S.rec = null; S.recCtx = null; S.recTl = null; S.recSt = null;
       };
       rec.start(1000);
-      S.rec = rec; S.recCtx = ctx; S.recTl = tl; S.recSt = { scroll: 0, replay: false };
+      S.rec = rec; S.recCtx = ctx; S.recTl = tl; S.recSt = { scroll: 0, replay: false, noAnim: true };
       kick();
     } catch (e) { S.rec = null; }
   }

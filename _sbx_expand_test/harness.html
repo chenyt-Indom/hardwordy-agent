@@ -1,0 +1,71 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>sbx-expand-harness</title>
+<style>html,body{margin:0;height:100%;overflow:hidden}#messages{height:100%;overflow:auto}</style>
+</head>
+<body>
+<div id="messages"></div>
+<pre id="out" style="position:fixed;left:0;bottom:0;margin:0;font-size:12px;color:#000;background:rgba(255,255,255,.7);z-index:99999"></pre>
+<script>
+/* rAF 垫片：无头虚拟时间下 rAF 不跑，用 setTimeout 驱动动画（仅测试用） */
+window.requestAnimationFrame = function (cb) { return setTimeout(function () { cb(performance.now()); }, 16); };
+window.cancelAnimationFrame = function (id) { clearTimeout(id); };
+</script>
+<script src="../frontend/sandbox.js"></script>
+<script>
+(function () {
+  window.onerror = function (m, f, l, c, e) { document.getElementById("out").textContent += "ERR " + m + " @" + l + ":" + c + "\n"; };
+  var SB = window.Sandbox;
+  var mode = (location.hash || "#expand1").slice(1);   // expand1 | expand2 | collapse2
+  var IDX = parseInt(mode.replace(/[^0-9]/g, "") || "1", 10);
+  var out = document.getElementById("out");
+  var _rafN = 0; (function loop(){ _rafN++; requestAnimationFrame(loop); })();
+  function log(s) { out.textContent += s + "\n"; }
+
+  SB.begin("测试：点步骤圆点展开详细过程");
+  SB.event({ kind: "think", text: "我先看一下现在的实现，确认时间线是怎么画的，然后再决定改法。" });
+  SB.event({ kind: "tool", label: "selfdev_read", text: "" });
+  SB.event({ kind: "think", text: "这一步要把展开的高度计入布局：后面的步骤整体下移，详情卡从图标处平滑长出来，正文逐字流式写出，这样上下就不会叠在一起了。还要再点一次能收回。" });
+  SB.event({ kind: "answer", text: "改完了：点圆点展开，再点收起。" });
+  SB.open();   // 保持 live：步骤立即可见，便于点圆点
+
+  var sizeBtn = document.querySelector('.sbx-btn[data-a="size"]');
+  if (sizeBtn) sizeBtn.click();
+
+  function nodeOf(idx) {
+    var st = SB._state.ovState;
+    if (!st || !st.shits) return null;
+    for (var i = 0; i < st.shits.length; i++) if (st.shits[i].i === idx) return st.shits[i];
+    return null;
+  }
+  function clickStep(idx) {
+    var cv = document.querySelector(".sbx-cv");
+    var b = nodeOf(idx);
+    if (!cv || !b) { log("no node " + idx); return false; }
+    var rc = cv.getBoundingClientRect();
+    cv.dispatchEvent(new MouseEvent("click", { clientX: rc.left + b.x, clientY: rc.top + b.y, bubbles: true }));
+    log("clicked step " + idx + " at " + Math.round(b.x) + "," + Math.round(b.y));
+    return true;
+  }
+  function report(tag) {
+    var st = SB._state.ovState, tl = SB._state.ovTl;
+    if (!st || !tl) { log(tag + " no state"); return; }
+    var s = tl.steps[IDX] || {};
+    log(tag + " open=" + !!s._open + " anim=" + (s._anim == null ? "null" : s._anim.toFixed(3)) +
+        " wt=" + (s._wt ? s._wt.length : 0) + " wl=" + (s._wl ? s._wl.length : 0) +
+        " scroll=" + Math.round(st.scroll) + " maxScroll=" + Math.round(st.maxScroll || 0) +
+        " WW=" + (document.querySelector(".sbx-cv") ? document.querySelector(".sbx-cv").clientWidth + "x" + document.querySelector(".sbx-cv").clientHeight : "?") + " ww=" + s._ww + " raf=" + SB._state.raf + " rafN=" + _rafN + " vis=" + document.visibilityState + " ys=" + JSON.stringify((st.ys || []).map(function (v) { return Math.round(v); })));
+  }
+
+  setTimeout(function () {
+    report("before");
+    if (/^(expand|stream|collapse)/.test(mode)) clickStep(IDX);
+  }, 700);
+  setTimeout(function () {
+    if (/^collapse/.test(mode)) clickStep(IDX);
+    report("mid");
+  }, 1700);
+  setTimeout(function () { report("after"); }, 4200);
+})();
+</script>
+</body></html>

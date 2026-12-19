@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>sbx-expand-subs</title>
+<style>html,body{margin:0;height:100%;overflow:hidden}#messages{height:100%;overflow:auto}</style>
+</head>
+<body>
+<div id="messages"></div>
+<pre id="out" style="position:fixed;left:0;bottom:0;margin:0;font-size:12px;color:#000;background:rgba(255,255,255,.7);z-index:99999"></pre>
+<script>
+/* rAF 垫片：无头虚拟时间下 rAF 不跑，用 setTimeout 驱动动画（仅测试用） */
+window.requestAnimationFrame = function (cb) { return setTimeout(function () { cb(performance.now()); }, 16); };
+window.cancelAnimationFrame = function (id) { clearTimeout(id); };
+</script>
+<script src="../frontend/sandbox.js"></script>
+<script>
+(function () {
+  window.onerror = function (m, f, l, c) { document.getElementById("out").textContent += "ERR " + m + " @" + l + ":" + c + "\n"; };
+  var SB = window.Sandbox;
+  var out = document.getElementById("out");
+  function log(s) { out.textContent += s + "\n"; }
+  var IDX = parseInt((location.hash || "#2").replace(/[^0-9]/g, "") || "2", 10);
+
+  SB.begin("带子智能体分支时，点步骤圆点展开详情");
+  SB.event({ kind: "think", text: "先分诊：这件事能拆成两路并行，派两个子智能体。", t: 0 });
+  SB.event({ kind: "tool", label: "spawn_subagents", text: "" });
+  SB.ui({ type: "subagent", id: "a1", name: "查资料", state: "run", text: "正在检索资料" });
+  SB.ui({ type: "subagent", id: "a2", name: "写稿", state: "run", text: "等待上游结论", deps: ["查资料"] });
+  SB.event({ kind: "think", text: "两个子智能体已经开跑，我先整理一下它们交回来的要点，再决定下一步怎么汇总成成品给用户看。" });
+  SB.event({ kind: "answer", text: "改完了：点圆点展开，再点收起。" });
+  SB.open();
+
+  var sizeBtn = document.querySelector('.sbx-btn[data-a="size"]');
+  if (sizeBtn) sizeBtn.click();
+
+  function clickStep(idx) {
+    var cv = document.querySelector(".sbx-cv");
+    var st = SB._state.ovState;
+    var b = null;
+    for (var i = 0; st && st.shits && i < st.shits.length; i++) if (st.shits[i].i === idx) b = st.shits[i];
+    if (!cv || !b) { log("no node " + idx); return; }
+    var rc = cv.getBoundingClientRect();
+    cv.dispatchEvent(new MouseEvent("click", { clientX: rc.left + b.x, clientY: rc.top + b.y, bubbles: true }));
+    log("clicked step " + idx + " at " + Math.round(b.x) + "," + Math.round(b.y));
+  }
+  function report(tag) {
+    var st = SB._state.ovState, tl = SB._state.ovTl;
+    if (!st || !tl) { log(tag + " no state"); return; }
+    var s = tl.steps[IDX] || {};
+    log(tag + " open=" + !!s._open + " anim=" + (s._anim == null ? "null" : s._anim.toFixed(3)) +
+        " WW=" + document.querySelector(".sbx-cv").clientWidth + "x" + document.querySelector(".sbx-cv").clientHeight +
+        " ys=" + JSON.stringify((st.ys || []).map(function (v) { return Math.round(v); })) +
+        " wm=" + JSON.stringify(s._wmap ? Object.keys(s._wmap) : []));
+  }
+  setTimeout(function () { report("before"); clickStep(IDX); }, 700);
+  setTimeout(function () { report("after"); }, 4200);
+})();
+</script>
+</body></html>
