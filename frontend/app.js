@@ -9429,6 +9429,8 @@
                 answerWrap.appendChild(makeWsCard(obj.ui));
                 messagesEl.scrollTop = messagesEl.scrollHeight;
               }
+            } else if (obj.ui.type === "subagent") {
+              // 并行子智能体：由沙箱画布渲染成小卡片，这里不重复出图片卡
             } else addMedia(obj.ui);
             try { if (window.Sandbox) window.Sandbox.ui(obj.ui); } catch (e) {}
           }

@@ -47,7 +47,7 @@ from . import (config, ollama_client, deepseek_client, cloud_image, image_models
                t2i, tools, sessions, image_library, doclib, docx_write, tts,
                workspace, actlog, chatimg, hive, hive_client, hive_p2p,
                hive_mesh, hive_relay_link, avatar2, deploy_keys, reply_gate,
-               bootaudit, task_similarity, livecard_meta)
+               bootaudit, task_similarity, livecard_meta, subagent)
 
 app = FastAPI(title="hardwordy", version="1.0.0")
 
@@ -10245,6 +10245,10 @@ async def chat(req: ChatRequest,
                    # 前端 🎨 里选的模型名（不同 Key/分组能用的模型不一样，必须可换）
                    "image_model": x_image_model,
                    "ds_key": _ds_key(x_deepseek_key),
+                   # ★ 并行子智能体（2026-12-19）：共享对话上下文 + 实时进度事件 + 进度板
+                   "history": subagent.history_from_messages(working),
+                   "emit_ui": (lambda _m: loop.call_soon_threadsafe(live_ui.put_nowait, _m)),
+                   "subagent_board": {},
                    # 危险操作（删文件、起进程、联网…）先问用户，批准了再执行
                    # ask：材料不足时弹出问答框向用户追问细节
                    **_dict_ui_channel(_make_ui_channel(loop, live_ui))}
@@ -12563,6 +12567,10 @@ async def chat_deepseek(req: ChatRequest,
                     "image_key": x_image_key,
                     "image_model": x_image_model,
                     "ds_key": x_deepseek_key,
+                    # ★ 并行子智能体（2026-12-19）：共享对话上下文 + 实时进度事件 + 进度板
+                    "history": subagent.history_from_messages(clean),
+                    "emit_ui": (lambda _m: q.put(("ui", _m))),
+                    "subagent_board": {},
                     # 问用户 / 危险操作确认 两条通道（复用主通道的实现）
                     **_dict_ui_channel(_make_ui_channel(loop, _UIAdapter())),
                 }

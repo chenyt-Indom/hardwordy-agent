@@ -954,6 +954,28 @@ def hint(max_n: int = 4, max_chars: int = 700) -> str:
         rsi_sample_throttled()
     except Exception:                                   # noqa: BLE001
         logger.debug("RSI 节流采样失败", exc_info=True)
+    # 沙箱标红教训（sandbox_red 无探针 → 上面 pending/已落地两段都覆盖不到它，
+    # 不补这段的话标红只进账本、从不进上下文，等于没学习）
+    _sbx = ""
+    try:
+        _items = [it for it in load() if str(it.get("kind") or "") == "sandbox_red"]
+        _seen, _rows = set(), []
+        for _it in reversed(_items):
+            _k = (str(_it.get("label") or "").strip(), str(_it.get("reason") or "").strip())
+            if not _k[1] or _k in _seen:
+                continue
+            _seen.add(_k)
+            _rows.append(_k)
+            if len(_rows) >= 3:
+                break
+        if _rows:
+            _rows.sort()
+            _ls = ["\n【沙箱标红教训（模型在这些步骤上犯过错，别再犯）】"]
+            for _lb, _rs in _rows:
+                _ls.append("- %s：%s" % (_lb or "某一步", " ".join(_rs.split())[:90]))
+            _sbx = "\n".join(_ls) + "\n"
+    except Exception:                                       # noqa: BLE001
+        _sbx = ""
     try:
         a = audit()
     except Exception:                                   # noqa: BLE001
@@ -987,6 +1009,8 @@ def hint(max_n: int = 4, max_chars: int = 700) -> str:
             fix = " ".join(str(r.get("fix") or "").split())[:100]
             lines.append("- 「%s」%s" % (r.get("kind"), ("：" + fix) if fix else ""))
         s = "\n".join(lines) + "\n"
+        if _sbx:
+            s = s[:max(0, max_chars - len(_sbx))] + _sbx
         return s[:max_chars]
     lines = ["\n【历史教训（未修完，别重复踩）】"]
     # RSI 当前最弱项：让主循环知道「整体最该修哪一项」。
@@ -1006,6 +1030,8 @@ def hint(max_n: int = 4, max_chars: int = 700) -> str:
         fix = " ".join(str(r.get("fix") or "").split())[:120]
         lines.append("- 「%s」累计 %s 次：%s" % (r.get("kind"), r.get("count"), fix))
     s = "\n".join(lines) + "\n"
+    if _sbx:
+        s = s[:max(0, max_chars - len(_sbx))] + _sbx
     return s[:max_chars]
 
 

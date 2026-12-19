@@ -1782,6 +1782,8 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
     # 浏览 / 下拉（2026-11-29）：让对话里的模型能自己看 GitHub、自己拉代码
     schemas.append(_GITHUB_BROWSE_SCHEMA)
     schemas.append(_GITHUB_PULL_SCHEMA)
+    # 并行子智能体（2026-12-19 用户要求）：始终暴露，派几个由主智能体决定
+    schemas.append(_SPAWN_SCHEMA)
     # ---------- 「眼睛」：截图 / 看图（2026-11-08）----------
     schemas.extend(_vision_schemas())
 
@@ -3598,6 +3600,50 @@ _SKILL_DELETE_SCHEMA = {
 }
 
 
+_SPAWN_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "spawn_subagents",
+        "description": (
+            "【并行子智能体】主智能体一次派出多个子智能体**并行**干活"
+            "（走云端 DeepSeek 模型，不占本地显存）。派几个由你决定。\n"
+            "· 每个子智能体拿到完整对话上下文 + 并行进度板，"
+            "能调用和主智能体一样的工具（可用 tools 白名单限定这个子任务能用哪些）；\n"
+            "· 子智能体不能问用户（ask_user 不可用），也不会再派子智能体；\n"
+            "· 返回各子智能体的结论汇总，你据此综合回复用户。\n"
+            "适合：多个彼此不依赖的子任务（同时查几块资料 / 分别起草几段 / 并行排查几个方向）。"
+            "有前后依赖的事不要并行派。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "description": "要并行派出的子任务列表（数量由你决定）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string",
+                                     "description": "子智能体名字，短一点，如「查价格」「写方案」"},
+                            "task": {"type": "string",
+                                     "description": "这个子智能体要独立完成的子任务（写清要求与产出）"},
+                            "tools": {"type": "array", "items": {"type": "string"},
+                                      "description": "只允许这个子智能体用的工具名；不填=全量工具"},
+                            "model": {"type": "string",
+                                      "description": "可选：子智能体用的云端模型（deepseek-flash / deepseek-v4-pro）"},
+                        },
+                        "required": ["task"],
+                    },
+                },
+                "model": {"type": "string",
+                          "description": "可选：所有子智能体统一用的云端模型"},
+            },
+            "required": ["tasks"],
+        },
+    },
+}
+
+
 def _skill_schemas():
     """始终可用的技能工具：新建/修改 + 删除。
 
@@ -3650,6 +3696,10 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         return _do_selfdev(name, arguments, context, ui_events)
     if name == "workspace_list":
         return _do_workspace_list()
+    if name == "spawn_subagents":
+        # 并行子智能体（2026-12-19 用户要求）：主智能体决定派几个
+        from . import subagent as _subagent
+        return _subagent.run(arguments, context, ui_events)
     if name == "load_skill":
         # 技能全文不常驻：系统提示只给目录，模型判断适用时才来这里取。
         from . import skills as _skills

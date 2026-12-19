@@ -121,6 +121,14 @@
       ".sbx-body{flex:1 1 auto;position:relative;min-height:0}",
       ".sbx-cv{display:block;width:100%;height:100%}",
       ".sbx-foot{padding:4px 14px;font-size:11.5px;color:#94a3b8;background:#fff;border-top:1px solid #e2e8f0;flex:none}",
+      ".sbx-subs{flex:none;display:flex;gap:6px;overflow-x:auto;padding:6px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0}",
+      ".sbx-subs[hidden]{display:none}",
+      ".sbx-subcard{flex:0 0 auto;min-width:150px;max-width:240px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;padding:5px 8px}",
+      ".sbx-subcard.ok{border-color:#86efac;background:#f0fdf4}",
+      ".sbx-subcard.err{border-color:#fca5a5;background:#fef2f2}",
+      ".sbx-sn{display:flex;justify-content:space-between;gap:6px;font-size:12px;font-weight:700;color:#1e293b;white-space:nowrap}",
+      ".sbx-sn span{font-weight:400;color:#64748b;font-size:11px}",
+      ".sbx-st{font-size:11.5px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}",
       "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(st);
@@ -399,7 +407,8 @@
         }),
         artifacts: (tl.artifacts || []).slice(-12).map(function (a) {
           return { type: a.type, title: a.title, path: a.path || "", thumb: a.thumb ? String(a.thumb).slice(0, 2000) : "" };
-        })
+        }),
+        subs: (tl.subs || []).slice(-16)
       };
       localStorage.setItem(LS_LAST, JSON.stringify(slim));
     } catch (e) { /* 存不下就算了，不影响画布 */ }
@@ -487,6 +496,7 @@
           '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出录像</button>' +
           '<button class="sbx-btn sbx-x" data-a="close" type="button">✕ 退出</button>' +
         '</div>' +
+        '<div class="sbx-subs" hidden></div>' +
         '<div class="sbx-body"><canvas class="sbx-cv"></canvas></div>' +
         '<div class="sbx-prev" hidden></div>' +
         '<div class="sbx-foot">Esc 退出 · 空格 播放/暂停 · 点「▭ 卡片 / ⛶ 全屏」可切换窗口大小</div>' +
@@ -499,6 +509,7 @@
       cv: cv,
       ctx: cv.getContext("2d"),
       sub: mask.querySelector(".sbx-sub"),
+      subs: mask.querySelector(".sbx-subs"),
       prev: mask.querySelector(".sbx-prev"),
       btnPlay: mask.querySelector('[data-a="play"]'),
       btnSize: mask.querySelector('[data-a="size"]'),
@@ -588,6 +599,7 @@
     S.ov.mask.hidden = false;
     _prevKey = "";
     renderPrev(t);
+    renderSubs(t);
     syncOv();
     kick();
   }
@@ -785,6 +797,58 @@
     return tl.id;
   }
 
+  // ---- 模型自我纠错：它自己说「刚才那步弄错了」→ 回溯把对应步骤（或连续几步）标红 + 写错因 ----
+  var _SC_RE = /(?:我|刚才|刚刚|上一步|前面|之前)[^。！？\n]{0,12}(?:弄错|搞错|做错|写错|用错|算错|错了|不对|有误|有问题)|(?:刚才|刚刚|上一步|前面|之前)[^。！？\n]{0,10}(?:那一步|那步|这几步|几步|的步骤)[^。！？\n]{0,8}(?:错|不对|有误)|说错了|写错了|搞错了|弄错了|我的错|纠正一下|更正一下|I was wrong|my mistake|I made a mistake/i;
+  var _SC_NEG = /(?:没错|没有错|不会错|并无错|不是错)/;
+  var _SC_MULTI = /(?:这几步|那几步|前面几步|刚才那几步|连续|都错|全都错)/;
+
+  function selfCorrect(tl, txt) {
+    txt = String(txt || "");
+    if (!txt || tl._scTxt === txt) return;
+    tl._scTxt = txt;
+    if (_SC_NEG.test(txt)) return;
+    var m = _SC_RE.exec(txt);
+    if (!m) return;
+    var sent = txt.slice(Math.max(0, m.index - 24), m.index + m[0].length + 72).replace(/\s+/g, " ").trim();
+    if (tl._scSent === sent) return;
+    tl._scSent = sent;
+    var reason = ("模型自我纠错：" + sent).slice(0, 240);
+    var want = _SC_MULTI.test(txt) ? 3 : 1;
+    var steps = tl.steps || [];
+    // 按「组」回溯：tool + 它配对的 result 算同一组（同 label），连着几组就是连续几步
+    var groups = [], i, j, s;
+    for (i = steps.length - 1; i >= 0; i--) {
+      s = steps[i];
+      if (!s || s.kind === "think" || s.kind === "answer" || s.kind === "status") continue;
+      if (s.kind === "result") {
+        j = i - 1;
+        while (j >= 0 && steps[j] && (steps[j].kind === "think" || steps[j].kind === "answer" || steps[j].kind === "status")) j--;
+        if (j >= 0 && steps[j] && steps[j].kind === "tool" && steps[j].label === s.label) {
+          groups.push([steps[j], s]);
+          i = j;
+          continue;
+        }
+      }
+      groups.push([s]);
+    }
+    var marked = 0, g, k, st;
+    for (g = 0; g < groups.length && marked < want; g++) {
+      for (k = 0; k < groups[g].length; k++) {
+        st = groups[g][k];
+        if (!st.red) { st.red = true; st.reason = reason; st.selfCorrect = true; }
+      }
+      marked++;
+    }
+    if (!marked) {
+      for (i = steps.length - 2; i >= 0; i--) {
+        s = steps[i];
+        if (!s || s.red) continue;
+        s.red = true; s.reason = reason; s.selfCorrect = true;
+        break;
+      }
+    }
+  }
+
   function event(ev) {
     var tl = S.tl;
     if (!tl || !tl.live || !ev) return;
@@ -798,6 +862,7 @@
     // 思考 / 作答 是连续流：接到同一步里（间隔 < 9 秒），不刷屏
     if ((kind === "think" || kind === "answer") && last && last.kind === kind && (now - last.t) < 9000) {
       last.text = (String(last.text || "") + text).slice(-600);
+      selfCorrect(tl, last.text);
       updateMiniCaption(tl);
       kick();
       return;
@@ -812,6 +877,7 @@
       stp.reason = String(ev.reason || text || "模型报错").slice(0, 240);
     }
     steps.push(stp);
+    if (kind === "think" || kind === "answer") selfCorrect(tl, stp.text);
     if (steps.length > 220) steps.splice(0, steps.length - 220);
     updateMiniCaption(tl);
     kick();
@@ -835,9 +901,69 @@
       addArt({ type: "map", title: u.title || "地图卡片", text: "（地图卡片已生成，可回到对话查看）" });
     }
     else if (u.type === "sources") event({ kind: "result", label: "检索来源", text: (u.items && u.items.length) ? (u.items.length + " 条") : "" });
+    else if (u.type === "subagent") subEvent(u);
     else if (u.b64) {
       addArt({ type: "image", title: u.prompt ? String(u.prompt).slice(0, 40) : "图片", thumb: "data:" + (u.mime || "image/png") + ";base64," + u.b64 });
     }
+  }
+
+  // ---- 并行子智能体：每个子智能体一张小卡片（状态 / 耗时 / 结论摘要）----
+  function sbxEsc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c];
+    });
+  }
+
+  function subEvent(u) {
+    var tl = S.tl;
+    if (!tl || !u) return;
+    if (!tl.subs) tl.subs = [];
+    var s = null, i;
+    for (i = 0; i < tl.subs.length; i++) if (tl.subs[i].id === u.id) { s = tl.subs[i]; break; }
+    if (!s) {
+      s = { id: u.id || ("sub" + tl.subs.length), name: u.name || "子智能体", state: "run",
+            text: "", answer: "", error: "", ms: 0 };
+      tl.subs.push(s);
+    }
+    if (u.name) s.name = String(u.name);
+    if (u.state) s.state = u.state;
+    if (u.text) s.text = String(u.text).slice(0, 300);
+    if (u.answer) s.answer = String(u.answer).slice(0, 600);
+    if (u.error) s.error = String(u.error).slice(0, 300);
+    if (u.ms) s.ms = u.ms;
+    var nm = "子智能体·" + s.name;
+    if (s.state === "error") {
+      event({ kind: "error", label: nm, text: s.error || s.text || "失败",
+              reason: s.error || s.text || "子智能体失败" });
+    } else if (s.state === "start") {
+      event({ kind: "tool", label: nm, text: "开始：" + s.text });
+    } else if (s.state === "tool") {
+      event({ kind: "tool", label: nm, text: s.text });
+    } else if (s.state === "done") {
+      event({ kind: "result", label: nm, text: String(s.answer || s.text || "完成").slice(0, 80) });
+    }
+    renderSubs(tl);
+  }
+
+  function renderSubs(tl) {
+    var ov = S.ov;
+    if (!ov || !ov.subs) return;
+    var subs = (tl && tl.subs) || [];
+    if (!subs.length) { ov.subs.hidden = true; ov.subs.innerHTML = ""; return; }
+    ov.subs.hidden = false;
+    var h = "";
+    for (var i = 0; i < subs.length; i++) {
+      var s = subs[i];
+      var cls = s.state === "error" ? "err" : (s.state === "done" ? "ok" : "run");
+      var ico = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
+      var t = s.state === "error" ? (s.error || s.text)
+        : (s.state === "done" ? (s.answer || s.text) : (s.text || "…"));
+      h += '<div class="sbx-subcard ' + cls + '">' +
+           '<div class="sbx-sn">' + ico + " " + sbxEsc(s.name) +
+           "<span>" + (s.ms ? (s.ms / 1000).toFixed(1) + "s" : "") + "</span></div>" +
+           '<div class="sbx-st">' + sbxEsc(String(t || "").slice(0, 120)) + "</div></div>";
+    }
+    ov.subs.innerHTML = h;
   }
 
   // ---- 成品预览：把工具产出的东西攒起来，浮层里实时显示最新一件 ----

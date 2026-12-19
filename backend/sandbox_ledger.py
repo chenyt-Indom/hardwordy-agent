@@ -177,6 +177,92 @@ def record_task(payload: dict) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+def record_subagents(payload: dict) -> dict:
+    """并行子智能体调度 → 三本账（和沙箱任务同一套落盘，2026-12-19 用户要求）。
+
+    payload: {prompt, duration_ms, subagents:[{id,name,state,task,answer,error,tools,ms}]}
+    落盘：① tasks.jsonl（kind="subagent"，含每个子智能体的结论/错误）
+          ② actlog.jsonl（kind="subagent_task"）③ 有失败的进教训库（kind="subagent_error"）
+    """
+    try:
+        p = payload if isinstance(payload, dict) else {}
+        subs = []
+        for s in (p.get("subagents") if isinstance(p.get("subagents"), list) else [])[:40]:
+            if not isinstance(s, dict):
+                continue
+            subs.append({
+                "id": _clip(s.get("id"), 40),
+                "name": _clip(s.get("name"), 60),
+                "state": _clip(s.get("state"), 16) or "done",
+                "task": _clip(s.get("task"), 240),
+                "answer": _clip(s.get("answer"), 400),
+                "error": _clip(s.get("error"), 240),
+                "tools": [_clip(t, 40) for t in (s.get("tools") or [])[:20]],
+                "ms": int(s.get("ms") or 0),
+            })
+        errs = [s for s in subs if s["state"] == "error"]
+        task_id = _clip(p.get("task_id"), 40) or ("sub" + str(int(time.time() * 1000)))
+        prompt = _clip(p.get("prompt"), 200)
+        dur = int(p.get("duration_ms") or 0)
+        red_steps = [{"i": i + 1, "kind": "subagent", "label": s["name"],
+                      "reason": s["error"] or "子智能体失败"}
+                     for i, s in enumerate(subs) if s["state"] == "error"]
+        steps = [{"kind": "tool", "label": s["name"],
+                  "text": (s["answer"] or s["error"])[:300], "t": s["ms"],
+                  "red": s["state"] == "error",
+                  **({"reason": s["error"] or "子智能体失败"}
+                     if s["state"] == "error" else {})} for s in subs]
+        rec = {"ts": _now_str(), "task_id": task_id, "kind": "subagent",
+               "prompt": prompt, "duration_ms": dur, "steps": steps,
+               "artifacts": [], "red_count": len(errs), "red_steps": red_steps,
+               "subagents": subs}
+        detail_ok = _append_jsonl(tasks_path(), rec)
+
+        ledger_ok = False
+        try:
+            from . import self_iterate as _si
+            if errs:
+                detail = "；".join("%s 失败：%s" % (s["name"], s["error"] or "-")
+                                  for s in errs[:5])[:480]
+            else:
+                detail = "%d 个子智能体全部完成" % len(subs)
+            _si._actlog({
+                "ts": _now_str(), "kind": "subagent_task", "src": "subagent",
+                "tool": "spawn_subagents", "task_id": task_id,
+                "title": ("并行子智能体：%d 个（成功 %d / 失败 %d）"
+                          % (len(subs), len(subs) - len(errs), len(errs)))[:120],
+                "result": "fail" if errs else "ok",
+                "detail": detail, "files": [], "steps": len(subs),
+                "red_count": len(errs), "red_steps": red_steps[:10],
+                "duration_ms": dur, "probe": False,
+            })
+            ledger_ok = True
+        except Exception:                                   # noqa: BLE001
+            logger.warning("子智能体写 RSI 账本失败", exc_info=True)
+
+        lessons = 0
+        if errs:
+            try:
+                from . import lessonloop as _ll
+                for s in errs[:5]:
+                    res = _ll.record({
+                        "kind": "subagent_error", "label": s["name"],
+                        "reason": s["error"] or "子智能体失败",
+                        "task": prompt[:120], "task_id": task_id, "src": "subagent",
+                    })
+                    if isinstance(res, dict) and res.get("ok"):
+                        lessons += 1
+            except Exception:                               # noqa: BLE001
+                logger.warning("子智能体失败写教训库失败", exc_info=True)
+
+        return {"ok": bool(detail_ok or ledger_ok), "id": task_id,
+                "subagents": len(subs), "red": len(errs),
+                "ledger": ledger_ok, "lessons": lessons}
+    except Exception as e:                                  # noqa: BLE001
+        logger.warning("sandbox_ledger.record_subagents 失败", exc_info=True)
+        return {"ok": False, "error": str(e)}
+
+
 def recent_tasks(limit: int = 20) -> list:
     """最近的任务记录（倒序）。读不到返回空列表。"""
     try:
