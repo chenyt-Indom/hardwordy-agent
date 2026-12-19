@@ -359,8 +359,11 @@
          ".sbx-room-in{display:flex;gap:6px;padding-top:6px;border-top:1px solid #e2e8f0;flex:none}",
          ".sbx-room-inp{flex:1 1 auto;min-width:0;border:1px solid #cbd5e1;border-radius:8px;padding:6px 9px;font-size:12.5px;outline:none}",
          ".sbx-room-inp:focus{border-color:#818cf8;box-shadow:0 0 0 2px rgba(99,102,241,.15)}",
-         ".sbx-room-send{border:0;background:#4f46e5;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;flex:none}",
-         ".sbx-room-send:hover{background:#4338ca}",
+          ".sbx-room-send{border:0;background:#4f46e5;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;flex:none}",
+          ".sbx-room-send:hover{background:#4338ca}",
+          /* ★ 2026-12-24（用户要求）：有任务在跑时和主输入框一样变成红色「■ 终止」 */
+          ".sbx-room-send.running{background:#dc2626}",
+          ".sbx-room-send.running:hover{background:#b91c1c}",
          /* ★ 2026-12-21：协作室独立窗口（不用打开沙箱也能用） */
          ".sbx-roommodal{position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center}",
          ".sbx-roommodal[hidden]{display:none}",
@@ -2392,6 +2395,26 @@
   //   质量监督员 / 老板（用户）都在同一个群里各司其职；底部输入框可直接在群里安排任务。
   var _roomTimer = 0, _roomPullAt = 0;
   function stopRoomTimer() { if (_roomTimer) { clearInterval(_roomTimer); _roomTimer = 0; } }
+  // ★ 2026-12-24（用户要求）：协作室的发送按钮 = 主输入框的同一个状态
+  //   空闲 → 蓝色「发送」；有任务在跑 → 红色「■ 终止」，点了和主输入框的终止按钮同一件事。
+  function _applyRoomRunning(on) {
+    var run = !!on;
+    var bs = document.querySelectorAll(".sbx-room-send");
+    for (var i = 0; i < bs.length; i++) {
+      var b = bs[i];
+      b.classList.toggle("running", run);
+      b.textContent = run ? "■ 终止" : "发送";
+      b.title = run ? "终止当前任务（和主输入框的「■ 终止」是同一个）" : "";
+      b.setAttribute("data-running", run ? "1" : "0");
+    }
+  }
+  if (!window.__roomRunningBound) {
+    window.__roomRunningBound = true;
+    window.addEventListener("task-running", function (ev) {
+      try { _applyRoomRunning(ev && ev.detail); } catch (e) { /* 忽略 */ }
+    });
+  }
+
   function _roomEls(host) {
     if (host._roomEls) return host._roomEls;
     host.innerHTML =
@@ -2451,6 +2474,13 @@
       if (hint) hint.textContent = open ? "点头像收起" : "点头像展开";
     });
     var send = function () {
+      // ★ 2026-12-24（用户要求）：有任务在跑时这个按钮就是「■ 终止」——
+      //   点了和主输入框的终止按钮走同一条路（统一终止），不发新指令。
+      if (e.btn.getAttribute("data-running") === "1") {
+        if (typeof window.__stopTask === "function") window.__stopTask();
+        else toast("终止失败：主输入框还没准备好");
+        return;
+      }
       var t = String(e.inp.value || "").trim();
       if (!t) return;
       e.inp.value = "";
@@ -2485,6 +2515,8 @@
       e.inp.focus();
     });
     host._roomEls = e;
+    // ★ 2026-12-24：按钮一建出来就按当前任务状态摆好（在跑 = 红色「■ 终止」）
+    try { _applyRoomRunning(window.__taskRunning); } catch (e0) {}
     try { if (window.PendingQ) window.PendingQ.render(); } catch (e0) {}
     try { if (window.SharedInput) window.SharedInput.set(window.SharedInput.get(), null); } catch (e0) {}
     return e;

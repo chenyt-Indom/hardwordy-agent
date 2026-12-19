@@ -7931,6 +7931,11 @@
   //   和「■ 终止」的区别：终止 = 作废；这里 = 中途调整，历史里写的是「按新要求调整，别推翻重做」。
   let _interjectText = "";
   window.__chatBusy = function () { return !!streaming; };
+  // ★ 2026-12-24（用户要求）：协作室的发送按钮要跟主输入框「同一个状态」——
+  //   有任务在跑时它是红色「■ 终止」，点了走这里（和主输入框的终止按钮是同一件事）。
+  window.__stopTask = function () {
+    try { stopStreaming(); return true; } catch (e) { return false; }
+  };
   window.__interjectText = function (text) {
     const t = String(text || "").trim();
     if (!t) return false;
@@ -9835,6 +9840,11 @@
       p.style.display = show ? "" : "none";
       p.disabled = !show;
     }
+    // ★ 2026-12-24（用户要求）：把「任务在跑」广播出去 —— 协作室的发送按钮跟着变红色「■ 终止」
+    try {
+      window.__taskRunning = show;
+      window.dispatchEvent(new CustomEvent("task-running", { detail: show }));
+    } catch (e) { /* 忽略 */ }
   }
 
   // 「▶ 继续」按钮：暂停之后才出现，点一下接着写
