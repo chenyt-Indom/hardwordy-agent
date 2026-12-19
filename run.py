@@ -198,6 +198,72 @@ def _old_window_exists() -> bool:
         return False
 
 
+def _apply_window_icon() -> None:
+    """给应用窗口换上 hardwordy 的梅花图标（窗口左上角 + 任务栏按钮）。
+
+    为什么需要（2026-12-20 用户反馈「图标还是没变」）：
+    pywebview 的 WinForms 后端是从 sys.executable（pythonw.exe）里取图标的，
+    所以窗口/任务栏显示的是 Python 的默认图标，跟我们的 logo 没关系。
+    这里等窗口出现后，主动用 WM_SETICON 把大/小图标都换成 frontend/assets/hardwordy.ico。
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        ico = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "frontend", "assets", "hardwordy.ico")
+        if not os.path.isfile(ico):
+            _wlog("窗口图标文件不存在，跳过：%s" % ico)
+            return
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x10
+        WM_SETICON = 0x80
+        ICON_SMALL, ICON_BIG = 0, 1
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.LoadImageW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_uint,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+        user32.SendMessageW.restype = ctypes.c_void_p
+        user32.SendMessageW.argtypes = [wintypes.HWND, ctypes.c_uint,
+                                        ctypes.c_void_p, ctypes.c_void_p]
+        t0 = time.time()
+        done = set()
+        while time.time() - t0 < 30:
+            found = []
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+            def _cb(hwnd, _lparam):
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                n = user32.GetWindowTextLengthW(hwnd)
+                if n <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                if WINDOW_TITLE in (buf.value or ""):
+                    found.append(hwnd)
+                return True
+
+            user32.EnumWindows(_cb, 0)
+            for hwnd in found:
+                if hwnd in done:
+                    continue
+                big = user32.LoadImageW(None, ico, IMAGE_ICON, 0, 0, LR_LOADFROMFILE)
+                small = user32.LoadImageW(None, ico, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+                if big:
+                    user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, big)
+                if small:
+                    user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small)
+                done.add(hwnd)
+                _wlog("已给窗口换上梅花图标 hwnd=%s" % hwnd)
+            if done:
+                return
+            time.sleep(0.3)
+    except Exception as exc:
+        _wlog("设置窗口图标失败: %r" % (exc,))
+
+
 def _wait_old_window_gone(timeout: float = 6.0) -> None:
     """重启时：等上一个实例的窗口先关掉，再开自己的窗口。
 
@@ -525,8 +591,15 @@ def main() -> None:
         pass
     threading.Thread(target=_autostart_voice, daemon=True,
                      name="voice-autostart").start()
+    # 窗口一出现就把窗口/任务栏图标换成梅花（pywebview 默认用 pythonw.exe 的图标）
+    threading.Thread(target=_apply_window_icon, daemon=True,
+                     name="win-icon").start()
     try:
-        webview.start(private_mode=False)
+        # 传 icon：pywebview 的 WinForms 后端会把它设成窗口图标（不传就退回 pythonw.exe 的图标）。
+        # 这是任务栏按钮 / 标题栏显示梅花的关键 —— WM_SETICON 事后补设，任务栏按钮不会跟着变。
+        _ico = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "frontend", "assets", "hardwordy.ico")
+        webview.start(private_mode=False, icon=_ico if os.path.isfile(_ico) else None)
         _wlog("webview.start 正常返回（窗口被关闭或启动失败）")
     except BaseException as exc:
         _wlog("webview.start 抛异常: %r" % (exc,))
