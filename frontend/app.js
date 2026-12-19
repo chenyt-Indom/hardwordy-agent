@@ -9634,7 +9634,20 @@
         } catch (e) { /* 回读失败不影响已显示内容 */ }
       })();
     } catch (err) {
-      try { if (window.Sandbox) window.Sandbox.event({ kind: "error", text: (err && err.message) || String(err) }); } catch (e) {}
+      // ★ 2026-12-20：用户主动「终止 / 暂停 / 连接卡住」不是模型犯错 —— 绝不能标红、
+      //   更不能进教训库（用户问「中断时为什么要标红？」）。只记一条普通状态。
+      try {
+        if (window.Sandbox) {
+          if (aborted || pausedNow || _hardStall) {
+            window.Sandbox.event({ kind: "status",
+              text: aborted ? "用户主动中断了本轮（不是模型出错，不标红）"
+                  : (pausedNow ? "用户暂停了本轮（不是模型出错，不标红）"
+                               : "连接卡住，已自动断开（不是模型出错，不标红）") });
+          } else {
+            window.Sandbox.event({ kind: "error", text: (err && err.message) || String(err) });
+          }
+        }
+      } catch (e) {}
       finishThinking();
       if (_hardStall) {
         // 不是用户点的终止，而是 3 分钟没有任何新内容（连接卡死）——

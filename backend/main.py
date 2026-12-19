@@ -44,7 +44,7 @@ import threading
 from . import (config, ollama_client, deepseek_client, cloud_image, image_models,
                selfdev, scheduler, perf, model_manager, selftest, memory, kb,
                file_tools, video, web_tools,
-               t2i, tools, sessions, image_library, doclib, docx_write, tts,
+               t2i, tools, sessions, image_library, doclib, docview, docx_write, tts,
                workspace, actlog, chatimg, hive, hive_client, hive_p2p,
                hive_mesh, hive_relay_link, avatar2, deploy_keys, reply_gate,
                bootaudit, task_similarity, livecard_meta, subagent)
@@ -13804,6 +13804,15 @@ def ws_open_folder(body: dict):
 @app.get("/api/doclib/files")
 def library_files():
     return {"ok": True, "files": doclib.list_files(), "stats": doclib.stats()}
+
+
+@app.get("/api/doclib/html")
+def library_html(rel: str):
+    """docx → HTML（沙箱预览：直接看 Word 里真实排版，不再是纯文本）"""
+    r = docview.docx_to_html(rel)
+    if not r.get("ok"):
+        raise HTTPException(status_code=404, detail=r.get("error") or "渲染失败")
+    return r
 
 
 @app.get("/api/doclib/file")

@@ -101,11 +101,22 @@
       ".sbx-panel{width:min(1180px,94vw);height:min(780px,90vh);background:#fbf9f3;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden}",
       ".sbx-ov.card .sbx-panel{width:min(720px,92vw);height:min(540px,82vh);border-radius:16px}",
       ".sbx-ov.full .sbx-panel{width:100vw;height:100vh;border-radius:0}",
-      ".sbx-prev{flex:none;max-height:36%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
+      ".sbx-prev{flex:none;max-height:52%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
       ".sbx-prev[hidden]{display:none}",
       ".sbx-prev-t{font-weight:700;margin-bottom:4px;color:#0f172a}",
       ".sbx-prev img{max-width:100%;max-height:180px;border-radius:8px;display:block}",
       ".sbx-prev-x{white-space:pre-wrap;font-family:Consolas,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto}",
+      /* ★ 2026-12-20：Word 真实排版预览（iframe）+ 子智能体分支卡片 */
+      ".sbx-word{display:block;width:100%;height:320px;border:0;border-radius:6px;background:#e6e9ee}",
+      ".sbx-pbar{height:4px;border-radius:2px;background:#e2e8f0;margin:3px 0;overflow:hidden}",
+      ".sbx-pbar i{display:block;height:100%;border-radius:2px;background:#6366f1;transition:width .3s}",
+      ".sbx-pbar i.ok{background:#22c55e}",
+      ".sbx-pbar i.err{background:#dc2626}",
+      ".sbx-steps{max-height:78px;overflow:auto;font-size:11px;line-height:1.5;color:#475569;border-top:1px dashed #e2e8f0;padding-top:3px;margin-top:2px}",
+      ".sbx-step{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+      ".sbx-step.cur{color:#4338ca;font-weight:700}",
+      ".sbx-step.err{color:#dc2626}",
+      ".sbx-step.ok{color:#64748b}",
       ".sbx-hd{display:flex;align-items:center;gap:7px;padding:8px 14px;background:#fff;border-bottom:1px solid #e2e8f0;font-size:13px;flex-wrap:wrap;flex:none}",
       ".sbx-ttl{font-size:14px;white-space:nowrap}",
       ".sbx-sub{color:#64748b;font-size:12px;max-width:26vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
@@ -168,13 +179,14 @@
   }
 
   // 第 i 步的几何位置（mini：横向珠链；full：纵向蜿蜒）
-  function geo(mode, W, H, i, yBase, gap) {
+  function geo(mode, W, H, i, yBase, gap, xf) {
     if (mode === "mini") {
       var gp = gap || 58;
       return { x: 44 + i * gp, y: H * 0.5 - 6 + Math.sin(i * 0.85) * 8, r: 12, gap: gp };
     }
+    var k = xf || 0.30;
     return {
-      x: Math.round(W * 0.30 + Math.sin(i * 1.02) * Math.min(110, W * 0.08)),
+      x: Math.round(W * k + Math.sin(i * 1.02) * Math.min(k < 0.2 ? 40 : 110, W * 0.08)),
       y: (yBase || 84) + i * 96,
       r: 22
     };
@@ -193,7 +205,7 @@
     ctx.beginPath(); ctx.arc(x, y, r * 0.9, 0, Math.PI * 2); ctx.stroke();
   }
 
-  function drawNode(ctx, W, mode, g, step, k) {
+  function drawNode(ctx, W, mode, g, step, k, maxW) {
     var K = KINDS[step.kind] || KINDS.status;
     var r = g.r * (0.55 + 0.45 * k);
     // 光晕
@@ -243,7 +255,7 @@
 
     if (mode === "full") {
       var tx = g.x + 42;
-      var maxW = Math.max(140, W - tx - 40);
+      if (!maxW) maxW = Math.max(140, W - tx - 40);
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
       ctx.globalAlpha = k;
@@ -265,10 +277,113 @@
     }
   }
 
+  function rrect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  // ★ 2026-12-20：并行子智能体分支 —— 从 spawn_subagents 那一笔向右分叉出 N 条泳道：
+  //   名字 + 状态 + 进度条 + 分步圆点（实时增加）+ 当前步骤文字。
+  function drawBranches(ctx, W, H, tl, clock, st, xf, yBase) {
+    var subs = tl.subs || [];
+    if (!subs.length) return;
+    var maxN = Math.min(subs.length, 6);
+    var bx = Math.round(W * 0.42);
+    var top = 64;
+    var rowH = Math.max(58, Math.min(104, Math.floor((H - top - 14) / maxN)));
+    var bw = W - bx - 16;
+    var si = -1, i;
+    for (i = 0; i < (tl.steps || []).length; i++) {
+      var lb = String(tl.steps[i].label || "");
+      if (lb.indexOf("spawn_subagents") >= 0 || lb.indexOf("并行") >= 0) si = i;
+    }
+    var sx = 0, sy = 0;
+    if (si >= 0) {
+      var g = geo("full", W, H, si, yBase, 58, xf);
+      sx = g.x + 26;
+      sy = g.y - st.scroll;
+    }
+    for (i = 0; i < maxN; i++) {
+      var s = subs[i];
+      var y = top + i * rowH;
+      var cy = y + 20;
+      var col = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : "#6366f1");
+      if (si >= 0 && sy > -30 && sy < H + 30) {
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = 0.5;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.bezierCurveTo(sx + (bx - sx) * 0.55, sy, bx - 46, cy, bx, cy);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = s.state === "error" ? "#fef2f2" : (s.state === "done" ? "#f0fdf4" : "#f8fafc");
+      ctx.strokeStyle = s.state === "error" ? "#fca5a5" : (s.state === "done" ? "#86efac" : "#cbd5e1");
+      ctx.lineWidth = 1.5;
+      rrect(ctx, bx, y, bw, rowH - 8, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = "700 13px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+      ctx.fillStyle = "#1e293b";
+      var ico = s.state === "error" ? "⚠ " : (s.state === "done" ? "✓ " : "⏳ ");
+      ctx.fillText(fitText(ctx, ico + String(s.name || "子智能体"), bw - 64), bx + 10, y + 16);
+      ctx.font = "11px 'Microsoft YaHei',system-ui,sans-serif";
+      ctx.fillStyle = "#64748b";
+      ctx.textAlign = "right";
+      ctx.fillText(s.ms ? (s.ms / 1000).toFixed(1) + "s" : "", bx + bw - 10, y + 16);
+
+      var pct = (s.state === "done" || s.state === "error") ? 1 : Math.min(0.92, 0.06 + (s.steps ? s.steps.length : 0) * 0.14);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(bx + 10, y + 20, bw - 20, 4);
+      ctx.fillStyle = col;
+      ctx.fillRect(bx + 10, y + 20, (bw - 20) * pct, 4);
+
+      var stps = s.steps || [];
+      var dotY = y + 32;
+      var maxDots = Math.min(stps.length, Math.max(1, Math.floor((bw - 20) / 12)));
+      for (var d = 0; d < maxDots; d++) {
+        var q = stps[d];
+        ctx.beginPath();
+        ctx.arc(bx + 14 + d * 12, dotY, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = q.state === "error" ? "#dc2626" : (d === stps.length - 1 && s.state === "run" ? "#6366f1" : "#94a3b8");
+        ctx.fill();
+      }
+      ctx.textAlign = "left";
+      ctx.font = "11.5px 'Microsoft YaHei',system-ui,sans-serif";
+      ctx.fillStyle = "#475569";
+      var cur = stps.length ? String(stps[stps.length - 1].text || "") : "等待开始…";
+      if (s.state === "done" && s.answer) cur = String(s.answer).replace(/\s+/g, " ");
+      if (s.state === "error") cur = s.error || cur;
+      ctx.fillText(fitText(ctx, cur, bw - 20), bx + 10, dotY + 14);
+    }
+    if (subs.length > maxN) {
+      ctx.textAlign = "left";
+      ctx.font = "11px 'Microsoft YaHei',system-ui,sans-serif";
+      ctx.fillStyle = "#64748b";
+      ctx.fillText("+" + (subs.length - maxN) + " 个子智能体", bx + 10, top + maxN * rowH + 12);
+    }
+  }
+
   // 画一帧。st = {scroll, replay}
   function paint(ctx, W, H, tl, clock, mode, st) {
     var steps = (tl && tl.steps) || [];
     var n = steps.length;
+    // ★ 2026-12-20：有并行子智能体时，主线左移，右边留给「子智能体分支泳道」
+    var hasSubs = !!(mode === "full" && tl && tl.subs && tl.subs.length);
+    var xf = hasSubs ? 0.13 : 0.30;
     var DUR = mode === "mini" ? DUR_MINI : DUR_LIVE;
     var prog = new Array(n);
     var lastVis = -1;
@@ -335,10 +450,10 @@
     for (i = 0; i < n; i++) {
       var pr = prog[i];
       if (pr <= 0) break;
-      var g = geo(mode, W, H, i, yBase, gap);
+      var g = geo(mode, W, H, i, yBase, gap, xf);
       var K = KINDS[steps[i].kind] || KINDS.status;
       if (i > 0) {
-        var g0 = geo(mode, W, H, i - 1, yBase, gap);
+        var g0 = geo(mode, W, H, i - 1, yBase, gap, xf);
         var p0 = { x: g0.x, y: g0.y }, p3 = { x: g.x, y: g.y };
         var c1, c2;
         if (mode === "mini") {
@@ -367,10 +482,11 @@
           pen = { x: tip.x, y: tip.y, c: K.color };
         }
       }
-      drawNode(ctx, W, mode, g, steps[i], ease(pr));
+      drawNode(ctx, W, mode, g, steps[i], ease(pr), hasSubs ? Math.max(110, Math.round(W * 0.40) - g.x - 42) : 0);
     }
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
     ctx.restore();
+    if (hasSubs) drawBranches(ctx, W, H, tl, clock, st, xf, yBase);
 
     if (mode === "full") {
       // 左上：有标红步骤时给一个醒目的红字计数
@@ -606,6 +722,7 @@
 
   function closeOverlay() {
     if (!S.ov) return;
+    stopDocTimer();
     S.ov.mask.hidden = true;
     S.ovTl = null;
     S.ovState = null;
@@ -883,8 +1000,27 @@
     kick();
   }
 
+  // 子智能体内部工具产出的 ui 事件（带 subagent_id）→ 记到那条分支的步骤里
+  function subToolUi(u) {
+    var tl = S.tl;
+    if (!tl) return;
+    var s = null, i;
+    for (i = 0; i < (tl.subs || []).length; i++) if (tl.subs[i].id === u.subagent_id) { s = tl.subs[i]; break; }
+    if (!s) return;
+    if (!s.steps) s.steps = [];
+    var nm = u.type === "map" ? "地图" : (u.type === "library" ? "文库" : (u.type === "code" ? "代码" : (u.type === "workspace" ? "工作区" : String(u.type))));
+    var detail = u.title || u.rel || u.name || u.path || "";
+    s.steps.push({ state: "ui", text: "📎 " + nm + (detail ? "：" + String(detail).slice(0, 60) : ""), t: Date.now() });
+    if (s.steps.length > 40) s.steps.shift();
+    if (u.type === "library") addArt({ type: "doc", title: u.rel || u.name || "文档", path: u.rel || u.name || "" });
+    else if (u.type === "map") addArt({ type: "map", title: u.title || "地图卡片", text: "（地图卡片已生成）" });
+    renderSubs(tl);
+    kick();
+  }
+
   function ui(u) {
     if (!u || !u.type) return;
+    if (u.subagent_id) { subToolUi(u); return; }
     if (u.type === "code") {
       event({ kind: "write", label: "写出代码", text: u.title || u.lang || u.name || "" });
       addArt({ type: "code", title: u.title || u.lang || u.name || "代码", text: String(u.code || u.text || "").slice(0, 600) });
@@ -922,7 +1058,7 @@
     for (i = 0; i < tl.subs.length; i++) if (tl.subs[i].id === u.id) { s = tl.subs[i]; break; }
     if (!s) {
       s = { id: u.id || ("sub" + tl.subs.length), name: u.name || "子智能体", state: "run",
-            text: "", answer: "", error: "", ms: 0 };
+            text: "", answer: "", error: "", ms: 0, steps: [], t0: Date.now() };
       tl.subs.push(s);
     }
     if (u.name) s.name = String(u.name);
@@ -931,18 +1067,19 @@
     if (u.answer) s.answer = String(u.answer).slice(0, 600);
     if (u.error) s.error = String(u.error).slice(0, 300);
     if (u.ms) s.ms = u.ms;
-    var nm = "子智能体·" + s.name;
-    if (s.state === "error") {
-      event({ kind: "error", label: nm, text: s.error || s.text || "失败",
-              reason: s.error || s.text || "子智能体失败" });
-    } else if (s.state === "start") {
-      event({ kind: "tool", label: nm, text: "开始：" + s.text });
-    } else if (s.state === "tool") {
-      event({ kind: "tool", label: nm, text: s.text });
-    } else if (s.state === "done") {
-      event({ kind: "result", label: nm, text: String(s.answer || s.text || "完成").slice(0, 80) });
+    // ★ 2026-12-20：子智能体的每一步记进它自己的分支（不再混进主线），
+    //   画布分支 / 浮层卡片都按这个列表实时显示「分步效果」。
+    if (!s.steps) s.steps = [];
+    var line = String(u.text || u.error || "").slice(0, 120);
+    var last = s.steps[s.steps.length - 1];
+    var tag = (u.state || "") + "|" + line;
+    if (!last || last._k !== tag) {
+      var pre = u.state === "tool" ? "🔧 " : (u.state === "done" ? "✓ " : (u.state === "error" ? "⚠ " : ""));
+      s.steps.push({ state: u.state || "", text: pre + line, _k: tag, t: Date.now() });
+      if (s.steps.length > 40) s.steps.shift();
     }
     renderSubs(tl);
+    kick();
   }
 
   function renderSubs(tl) {
@@ -956,11 +1093,23 @@
       var s = subs[i];
       var cls = s.state === "error" ? "err" : (s.state === "done" ? "ok" : "run");
       var ico = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
+      var stps = s.steps || [];
+      // 进度：完成/失败 100%；运行中按已走步骤估算（没有总数，给到 92% 封顶）
+      var pct = (cls === "ok" || cls === "err") ? 100 : Math.min(92, 8 + stps.length * 14);
+      var sh = "";
+      var from = Math.max(0, stps.length - 8);
+      for (var j = from; j < stps.length; j++) {
+        var q = stps[j];
+        var sc = q.state === "error" ? "err" : (j === stps.length - 1 && cls === "run" ? "cur" : "ok");
+        sh += '<div class="sbx-step ' + sc + '">' + sbxEsc(q.text) + "</div>";
+      }
       var t = s.state === "error" ? (s.error || s.text)
         : (s.state === "done" ? (s.answer || s.text) : (s.text || "…"));
       h += '<div class="sbx-subcard ' + cls + '">' +
            '<div class="sbx-sn">' + ico + " " + sbxEsc(s.name) +
            "<span>" + (s.ms ? (s.ms / 1000).toFixed(1) + "s" : "") + "</span></div>" +
+           '<div class="sbx-pbar"><i class="' + cls + '" style="width:' + pct + '%"></i></div>' +
+           '<div class="sbx-steps">' + (sh || '<div class="sbx-step cur">等待开始…</div>') + "</div>" +
            '<div class="sbx-st">' + sbxEsc(String(t || "").slice(0, 120)) + "</div></div>";
     }
     ov.subs.innerHTML = h;
@@ -982,21 +1131,53 @@
   }
 
   var _prevKey = "";
+  var _docTimer = 0, _docLastHtml = "";
+  function stopDocTimer() { if (_docTimer) { clearInterval(_docTimer); _docTimer = 0; } }
+
+  // ★ 2026-12-20：Word 真实界面预览 —— docx → 后端渲染成 HTML → iframe（像 Word 里那样一张白纸）。
+  //   任务进行中每 1.2 秒重拉一次：文档一改，预览跟着变（实时）。
+  function showWordPrev(ov, a, tl) {
+    stopDocTimer();
+    var fr = document.createElement("iframe");
+    fr.className = "sbx-word";
+    fr.setAttribute("title", a.title || "Word 预览");
+    ov.prev.appendChild(fr);
+    _docLastHtml = "";
+    var rel = a.path;
+    function load() {
+      if (!tl || !tl.live) stopDocTimer();
+      fetch("/api/doclib/html?rel=" + encodeURIComponent(rel))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d || !d.ok) return;
+          if (d.html && d.html !== _docLastHtml) { _docLastHtml = d.html; fr.srcdoc = d.html; }
+        })
+        .catch(function () {});
+    }
+    load();
+    if (tl && tl.live) _docTimer = setInterval(load, 1200);
+  }
+
   function renderPrev(tl) {
     var ov = S.ov;
     if (!ov || !ov.prev || ov.mask.hidden) return;
     var arts = (tl && tl.artifacts) || [];
     var a = arts[arts.length - 1];
-    if (!a) { ov.prev.hidden = true; _prevKey = ""; return; }
+    if (!a) { ov.prev.hidden = true; _prevKey = ""; stopDocTimer(); return; }
     var key = (a.type || "") + "|" + (a.title || "") + "|" + (a.path || "") + "|" + (a.thumb || "");
     if (key === _prevKey && !ov.prev.hidden) return;
     _prevKey = key;
+    stopDocTimer();
     ov.prev.hidden = false;
     ov.prev.innerHTML = "";
     var hd = document.createElement("div");
     hd.className = "sbx-prev-t";
     hd.textContent = "🧩 成品预览 · " + (a.title || a.path || a.type || "");
     ov.prev.appendChild(hd);
+    if ((a.type === "doc" || /\.docx$/i.test(a.path || "")) && a.path) {
+      showWordPrev(ov, a, tl);
+      return;
+    }
     if (a.thumb) {
       var img = document.createElement("img");
       img.src = a.thumb;

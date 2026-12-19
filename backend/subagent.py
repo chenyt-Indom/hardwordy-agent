@@ -281,7 +281,12 @@ def run(arguments, context, ui_events=None) -> str:
                 res = "[工具执行失败] %s：%s" % (tname, e)
             for e in ev:
                 if isinstance(e, dict):
-                    _emit(e)
+                    # ★ 2026-12-20：子智能体内部工具的 ui 事件打上 subagent_id，
+                    #   前端据此归到「子智能体分支」而不是主线（用户要看到分支 + 分步）
+                    e2 = dict(e)
+                    e2.setdefault("subagent_id", sid)
+                    e2.setdefault("subagent_name", name)
+                    _emit(e2)
             return res
 
         sys_prompt = (
