@@ -295,7 +295,10 @@
          ".sbx-rm-bub{background:#f1f5f9;border-radius:4px 12px 12px 12px;padding:6px 9px;font-size:12px;line-height:1.65;color:#1e293b;white-space:pre-wrap;word-break:break-word}",
          ".sbx-rm-msg.me .sbx-rm-bub{background:#d9fdd3;border-radius:12px 4px 12px 12px}",
          ".sbx-rm-msg.k-plan .sbx-rm-bub{background:#eef2ff}",
-         ".sbx-rm-msg.k-done .sbx-rm-bub{background:#f0fdf4}",
+          ".sbx-rm-msg.k-done .sbx-rm-bub{background:#f0fdf4}",
+          /* ★ 2026-12-24（用户要求）：重要产出不折叠 —— 直接汇报完成结果 + 详细内容 */
+          ".sbx-rm-msg.k-done .sbx-rm-bub,.sbx-rm-msg.k-summary .sbx-rm-bub{background:#ecfdf5;border-left:3px solid #16a34a}",
+          ".sbx-rm-imp{display:inline-block;margin-left:6px;padding:0 6px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:10.5px;font-weight:700}",
          ".sbx-rm-msg.k-error .sbx-rm-bub{background:#fef2f2;color:#991b1b}",
           ".sbx-rm-msg.k-review .sbx-rm-bub{background:#fffbeb}",
           ".sbx-rm-msg.k-think .sbx-rm-bub{background:#f5f3ff;color:#4c1d95;font-style:italic}",
@@ -2647,12 +2650,15 @@
       var m = seq[i].msg, mine = (m.sender === "老板");
       var mc = m.color || colors[m.sender] || "";
       var mstream = !!(m.meta && m.meta.stream) && lastByS[m.sender || ""] === m.id;
+      // ★ 2026-12-24（用户要求）：重要产出（done / summary）不折叠 —— 直接汇报完成结果 + 详细内容
+      var mimp = (m.kind === "done" || m.kind === "summary") || !!(m.meta && m.meta.important);
       h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + (mstream ? ' stream' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '" data-rmid="' + sbxEsc(m.id) + '">' +
              '<span class="sbx-rm-ava"' + (mc ? ' style="background:' + sbxEsc(mc) + '"' : '') + '>' + sbxEsc(String(m.sender || "员").slice(0, 1)) + '</span>' +
              '<div class="sbx-rm-body">' +
                '<div class="sbx-rm-hd"><b>' + sbxEsc(m.sender || "") + '</b>' +
-                 (m.role && m.role !== "老板" ? '<span class="sbx-rm-role">' + sbxEsc(m.role) + '</span>' : '') +
-                 '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span>' +
+                  (m.role && m.role !== "老板" ? '<span class="sbx-rm-role">' + sbxEsc(m.role) + '</span>' : '') +
+                  (mimp ? '<span class="sbx-rm-imp">🏆 重要产出</span>' : '') +
+                  '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span>' +
                  (mine ? '<button type="button" class="sbx-rm-ed" data-editmsg="' + sbxEsc(m.id) + '" title="改一下这条指令（改完立刻转达给智能体）">✎</button>' : '') +
                  (mine && m.meta && m.meta.edited ? '<span class="sbx-rm-edtag">已修改</span>' : '') + '</div>' +
                '<div class="sbx-rm-bub">' + (kico[m.kind] || "") + _roomAt(m.text || "") + '</div>' +

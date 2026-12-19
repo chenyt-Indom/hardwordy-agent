@@ -136,7 +136,9 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
         "sender": _clip(sender or "成员", 30),
         "role": _clip(role or "", 20),
         # ★ 2026-12-22：完整指令（kind=order）要保留换行与全文，其余照旧压成一行
-        "text": (str(text or "").strip()[:1600] if kind == "order" else _clip(text or "", 600)),
+        # ★ 2026-12-24（用户要求）：重要产出（kind=done / summary）不折叠 —— 详细内容要完整保留
+        "text": (str(text or "").strip()[:2000] if kind in ("order", "done", "summary")
+                 else _clip(text or "", 600)),
         "kind": _clip(kind or "msg", 16),
         "to": _clip(to or "", 30),
     }
@@ -853,9 +855,9 @@ def meeting_say(mid: str, speaker: str, role: str, text: str) -> None:
          meta={"meeting_id": mid})
 
 
-def meeting_end(mid: str, text: str) -> None:
-    """会议结论（主智能体裁决 / 授权）。"""
+def meeting_end(mid: str, text: str, sender: str = "主智能体", role: str = "主持人") -> None:
+    """会议结论（主智能体裁决 / 授权；子智能体之间的小组会由发起人收尾）。"""
     if not mid:
         return
-    post("主智能体", "主持人", "会议结论：" + _clip(text, 300), kind="meeting_end",
-         meta={"meeting_id": mid})
+    post(sender or "主智能体", role or "主持人", "会议结论：" + _clip(text, 300),
+         kind="meeting_end", meta={"meeting_id": mid})
