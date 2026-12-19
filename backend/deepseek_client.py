@@ -689,7 +689,9 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     #   「做个 Word/PPT」这类活第一次兜底就把机会用光，分诊兜底永远轮不到。
     #   现在最多放 3 次，具体「哪一类放没放过」由 guard 自己按 kind 记账去重。
     guard_used = 0
-    guard_max = 3
+    # ★ 2026-12-30：guard 现在有 5 类（office / img / file / triage / mention），
+    #   每类各放 1 次 → 上限必须 ≥5，否则排在后面的「老板点名」兜底永远轮不到。
+    guard_max = 5
     cont_used = 0               # 被 max_tokens 截断后自动续写的次数（最多 2 次）
 
     for rnd in range(max_rounds):

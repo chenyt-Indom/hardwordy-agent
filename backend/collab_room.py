@@ -364,6 +364,30 @@ def triage(text: str) -> dict:
 _HANDLED_LOCK = threading.Lock()
 _LAST_HANDLED = {"text": "", "t": 0.0, "tr": None}
 
+# ★ 2026-12-30（用户要求）：老板在协作室 @ 了谁 —— 这活必须交给被 @ 的员工干
+#   （主智能体不许自己代答；见 main.py 的「老板点名」硬约束 + 代码层兜底）。
+_MENTION_LOCK = threading.Lock()
+_LAST_MENTION = {"text": "", "names": [], "t": 0.0}
+
+
+def pending_mentions(text: str | None = None, max_age: float = 900.0) -> list:
+    """老板最近一条消息 @ 了谁（给主智能体的「必须派给被 @ 的员工」硬约束用）。
+
+    传 text 时只认「这条消息」点过名的（防止上一轮的 @ 串到下一轮）。
+    """
+    try:
+        with _MENTION_LOCK:
+            d = dict(_LAST_MENTION)
+        if not d.get("names"):
+            return []
+        if time.time() - float(d.get("t") or 0) > max_age:
+            return []
+        if text is not None and _clip(text, 300) != d.get("text"):
+            return []
+        return list(d.get("names") or [])
+    except Exception:                                       # noqa: BLE001
+        return []
+
 
 def on_user_task(text: str, mid: bool = False) -> dict | None:
     """用户发来一条任务：写「老板」消息 + 主智能体分诊结论。同一条 15 秒内不重复记。
@@ -398,6 +422,12 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         if not dup:
             post("老板", "老板", t, kind="user")
         tr = triage(t)
+        # ★ 2026-12-30（用户要求）：老板 @ 了谁 → 记下来：这活必须交给被 @ 的员工干
+        #   （主智能体不许自己代答；main.py 会把「老板点名」当硬约束挂给模型 + 兜底）。
+        _ms0 = [n for n in mention_names(t) if n and n != "主智能体"]
+        with _MENTION_LOCK:
+            # 没 @ 人也覆盖掉上一条 —— 免得 900 秒内无参调用还能读到上一轮的 @ 名单
+            _LAST_MENTION.update({"text": t, "names": _ms0, "t": time.time()})
         # ★ 2026-12-22（用户要求）：**一开始只有主智能体** —— 新任务开始时在岗名单清零
         #   （只留主智能体），并让上一轮还在跑的员工线程立刻作废（世代号 +1）。
         if mid:
@@ -408,6 +438,7 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         # ★ 2026-12-27（用户要求）：不再「一开始就清空」—— 先由主智能体判断这句是不是
         #   上一轮对话的延续：是延续 → 不清空（在岗员工接着干）；与上一轮无关 → 立刻清空。
         _cv = {}
+        _pr = None
         if not mid:
             _cv = continuation_verdict(t)
             if _cv.get("continued"):
@@ -417,12 +448,19 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
                      kind="think", meta={"continued": True, "score": _cv.get("score"),
                                          "vec": _cv.get("vec"), "cov": _cv.get("cov")})
             elif looks_new_task(t):
-                session_reset()
+                # ★ 2026-12-30（用户要求）：**不再整张在岗名单清空** —— 跟这次任务无关的撤下，
+                #   还有用的留下；要新的人手照常派（spawn_subagents / @ 他 = 新增）。
+                _pr = prune_active(t)
                 post("主智能体", "协调",
-                     "先判断：与上一轮无关（%s）→ 立刻清空：在岗名单清零，只留我（主智能体）；"
-                     "上一轮还在跑的员工立即停手。员工名册与记忆保留，但要不要招人、招几个、"
-                     "叫什么、各自分工 —— 都由我按这次任务重新定。" % _cv.get("reason"),
-                     kind="session", meta={"continued": False, "score": _cv.get("score")})
+                     "先判断：与上一轮无关（%s）→ 不整张清空：撤下跟这次无关的（%s），"
+                     "还能用的留下（%s）；上一轮还在跑的旧线程停手。"
+                     "要新的人手照常派（spawn_subagents 新增）。"
+                     % (_cv.get("reason"),
+                        "、".join(_pr.get("dropped") or []) or "无",
+                        "、".join(_pr.get("kept") or []) or "无"),
+                     kind="session", meta={"continued": False, "score": _cv.get("score"),
+                                           "kept": _pr.get("kept") or [],
+                                           "dropped": _pr.get("dropped") or []})
         # ★ 2026-12-22（用户要求）：**不再把名册里的老员工自动拉上岗** ——
         #   派不派、派谁、人数、详细分工，全部由主模型按本次任务决定（spawn_subagents 时才登记）；
         #   名册只当参考（「以前有过类似员工」），绝不自动 add_active。
@@ -435,10 +473,16 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
             think = ("思考：这是上一轮的延续（%s）—— 在岗员工继续干、不清空；"
                      "要不要加人 / 调分工，由我按这条要求定（%s）。"
                      % (_cv.get("reason"), tr["reason"]))
+        elif _ms0:
+            think = ("思考：老板这条 @ 了 %s —— 这活必须交给被 @ 的员工干"
+                     "（spawn_subagents，name 用原名），我不自己代答；派完等它交差再汇总。"
+                     % "、".join(_ms0))
         elif tr.get("need"):
-            think = ("思考：这次需要分工（%s）。在岗目前只有我；要不要派人、派几个、叫什么名字、"
+            think = ("思考：这次需要分工（%s）。%s；要不要派人、派几个、叫什么名字、"
                      "各自负责什么，由我按这次任务重新定%s。"
                      % (tr["reason"],
+                        ("在岗还有：%s" % "、".join(_pr.get("kept") or []))
+                        if _pr and _pr.get("kept") else "在岗目前只有我",
                         ("（名册里有过旧员工可参考：%s —— 不自动上岗，分工要按本次重写）"
                          % "、".join(hints)) if hints else ""))
         else:
@@ -805,6 +849,66 @@ def session_reset() -> list:
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写世代号失败", exc_info=True)
     return items
+
+
+def prune_active(text: str) -> dict:
+    """新任务来了：**不整张在岗名单清空** —— 只把跟这次任务无关的员工撤下，
+    有关的留下（沿用他的分工），之后照常可以新增（spawn_subagents / @ 他）。
+
+    返回 {"kept": [...], "dropped": [...], "active": [...]}
+    """
+    t = str(text or "")
+    try:
+        by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
+    except Exception:                                       # noqa: BLE001
+        by = {}
+    kept, dropped = [], []
+    try:
+        act = active_members()
+    except Exception:                                       # noqa: BLE001
+        act = list(_ACTIVE_DEFAULT)
+    for nm in act:
+        if nm == "主智能体":
+            continue
+        m = by.get(nm) or {"name": nm}
+        # _member_score 里「名字出现在这句话里」已经是 +10 分，≥2 就留下
+        if _member_score(t, m) >= 2:
+            kept.append(nm)
+        else:
+            dropped.append(nm)
+    # 世代号 +1：上一轮还在跑的员工线程停手（留下的员工名册 / 分工还在，本轮要干就重新派）
+    _bump_gen()
+    items = list(_ACTIVE_DEFAULT) + kept
+    with _ACTIVE_LOCK:
+        _save_active(items)
+    # 留下的员工：登记到本轮（gen 跟上），这样「本轮在岗员工的分工」还能被延续判定看到
+    if kept:
+        try:
+            with _ROSTER_LOCK:
+                allm = roster()
+                for x in allm:
+                    if str(x.get("name") or "") in kept:
+                        x["gen"] = room_gen()
+                _save_roster(allm[-120:])
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 更新留下员工 gen 失败", exc_info=True)
+    return {"kept": kept, "dropped": dropped, "active": items}
+
+
+def _bump_gen() -> int:
+    """任务世代号 +1（上一轮还在跑的员工线程看到号变了就立刻停手）。"""
+    with _GEN_LOCK:
+        try:
+            # ⚠️ 必须先读再开文件：open(p,"w") 会立刻把文件截空，写在 with 里读就永远是 0
+            _n = room_gen() + 1
+            p = gen_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(str(_n))
+            return _n
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 写世代号失败", exc_info=True)
+            return room_gen()
 
 
 def add_active(name: str, gen: int | None = None) -> list:

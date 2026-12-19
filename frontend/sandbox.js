@@ -1081,6 +1081,16 @@
   }
 
   // 画一帧。st = {scroll, replay}
+  // ★ 2026-12-30（用户要求）：还有子智能体在跑（state=run）→ 这一轮**不算完成**：
+  //   不画「已完成」收尾球（老板 @ 了员工、员工还在干活时不该显示已完成）。
+  function hasRunSub(tl) {
+    var ss = (tl && tl.subs) || [], i;
+    for (i = 0; i < ss.length; i++) {
+      if (ss[i] && ss[i].state !== "done" && ss[i].state !== "error") return true;
+    }
+    return false;
+  }
+
   function paint(ctx, W, H, tl, clock, mode, st) {
     var steps = (tl && tl.steps) || [];
     var n = steps.length;
@@ -1144,7 +1154,8 @@
     if (lastVis >= 0) {
       // ★ 2026-12-27：本轮结束后末尾多一个「已完成」收尾球，mini 也要滚到能看见它
       var _lv = lastVis;
-      if (mode === "mini" && tl && tl.live === false && lastVis === n - 1) _lv = n;
+      if (mode === "mini" && tl && tl.live === false && !hasRunSub(tl)
+          && lastVis === n - 1) _lv = n;
       if (mode === "mini") target = Math.max(0, 44 + _lv * gap + 44 - W);
       else target = Math.max(0, (ys ? ys[lastVis] + 96 + stepEx[lastVis] : yBase + lastVis * 96 + 96) - H + 70);
     }
@@ -1234,7 +1245,7 @@
     }
     // ★ 2026-12-27（用户要求）：整轮结束 → 在时间线末尾接一个「已完成」小圆球（收尾节点）
     //   （上一版那个绿色大圆勾用户嫌难看已删；这版换成和步骤节点同一套视觉的靛蓝收尾球）
-    if (tl && tl.live === false && n > 0 && prog[n - 1] >= 1) {
+    if (tl && tl.live === false && !hasRunSub(tl) && n > 0 && prog[n - 1] >= 1) {
       var gLast = geo(mode, W, H, n - 1, yBase, gap, xf, ys);
       var gEnd;
       if (mode === "mini") {
@@ -1376,7 +1387,18 @@
     } catch (e) { /* 存不下就算了，不影响画布 */ }
   }
   function loadLast() {
-    try { return JSON.parse(localStorage.getItem(LS_LAST) || "null"); } catch (e) { return null; }
+    try {
+      var tl = JSON.parse(localStorage.getItem(LS_LAST) || "null");
+      // ★ 2026-12-30：刷新页面后定时器没了 —— 旧存档里还挂着「进行中」的员工
+      //   会把「已完成」收尾球永远卡住。超过 3 分钟的旧存档按已完成收尾。
+      if (tl && tl.live === false && (Date.now() - (tl.endedAt || 0)) > 180000) {
+        var ss = tl.subs || [], i;
+        for (i = 0; i < ss.length; i++) {
+          if (ss[i] && ss[i].state !== "done" && ss[i].state !== "error") ss[i].state = "done";
+        }
+      }
+      return tl;
+    } catch (e) { return null; }
   }
 
   // ---------------------------------------------------------------- 聊天区小画布
@@ -1413,11 +1435,13 @@
     var el = S.mini.el;
     if (!el || !el.isConnected) return;
     var mst = el.querySelector(".sbx-mst");
-    if (mst) mst.textContent = tl.live ? "进行中…" : "已完成 · 可重播";
+    // ★ 2026-12-30：还有员工在跑 → 不算完成（不显示「已完成」）
+    var _live2 = !!tl.live || hasRunSub(tl);
+    if (mst) mst.textContent = _live2 ? "进行中…" : "已完成 · 可重播";
     var d = el.querySelector(".sbx-dot");
-    if (d) d.classList.toggle("off", !tl.live);
+    if (d) d.classList.toggle("off", !_live2);
     var b = el.querySelector(".sbx-enter");
-    if (b) b.textContent = tl.live ? "进入沙箱 ⤢" : "进入 / 重播 ⤢";
+    if (b) b.textContent = _live2 ? "进入沙箱 ⤢" : "进入 / 重播 ⤢";
   }
 
   function updateMiniCaption(tl) {
@@ -1978,6 +2002,8 @@
   // ---------------------------------------------------------------- 对外接口
   function begin(prompt) {
     S.pickKey = "";   // 新一轮开始：成品选择回到「自动跟最新」
+    // ★ 2026-12-30：上一轮留下的「等子智能体收尾」定时器作废（别把新一轮画布改成已完成）
+    if (S._subWait) { clearTimeout(S._subWait); S._subWait = 0; }
     // 上一轮还挂着 live 的，先收尾
     if (S.tl && S.tl.live) {
       S.tl.live = false;
@@ -2204,6 +2230,9 @@
     }
     renderSubs(tl);
     renderDock(tl);
+    // ★ 2026-12-30：子智能体状态变了 → mini 的「进行中 / 已完成」也跟着更新
+    //   （否则某个员工在 end() 之后才报 done，画布出球了、mini 文案还停在「进行中」）
+    updateMiniState(tl);
     kick();
   }
 
@@ -3328,6 +3357,21 @@
     updateMiniCaption(tl);
     if (S.ov && !S.ov.mask.hidden) syncOv();
     kick();
+    // ★ 2026-12-30：流结束了但还有子智能体停在「进行中」→ 先不画「已完成」收尾球；
+    //   最多等 3 分钟，之后按已完成收尾（免得流被中断后画布永远停在「进行中」）。
+    if (S._subWait) { clearTimeout(S._subWait); S._subWait = 0; }
+    if (hasRunSub(tl)) {
+      S._subWait = setTimeout(function () {
+        S._subWait = 0;
+        if (S.tl !== tl || tl.live) return;     // 已经开了新一轮 → 旧定时器作废
+        var ss = tl.subs || [], i;
+        for (i = 0; i < ss.length; i++) {
+          if (ss[i] && ss[i].state !== "done" && ss[i].state !== "error") ss[i].state = "done";
+        }
+        updateMiniState(tl);
+        kick();
+      }, 180000);
+    }
   }
 
   function open(tl) { openOverlay(tl); }

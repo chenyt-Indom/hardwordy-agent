@@ -165,7 +165,8 @@ def test_guard_loop_terminates():
 
 def test_deepseek_client_allows_multi_guard():
     s = _read("backend/deepseek_client.py")
-    assert "guard_used = 0" in s and "guard_max = 3" in s, "guard 还是「只放一次」的旧逻辑"
+    # ★ 2026-12-30：guard 现在有 5 类（office/img/file/triage/mention）→ 上限必须 ≥5
+    assert "guard_used = 0" in s and "guard_max = 5" in s, "guard 还是「只放一次」的旧逻辑"
     assert "guard_used < guard_max" in s, "guard 判定没改成计数"
     assert "guard_used += 1" in s, "guard 用完没计数"
     assert "guard_used = True" not in s, "旧的布尔写法还在"

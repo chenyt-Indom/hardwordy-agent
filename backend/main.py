@@ -1130,7 +1130,8 @@ def _postprocess_reply(text: str) -> str:  # noqa: dead-func 非流式通道预�
 def _attach_live_ctx(working: list, *, digest: str = "", mem_ctx: str = "",
                      rag_ctx: str = "", img_ctx: str = "", skill_ctx: str = "",
                      sched_ctx: str = "", lesson_ctx: str = "",
-                     doc_ctx: str = "", short_ctx: str = "") -> list:
+                     doc_ctx: str = "", short_ctx: str = "",
+                     room_ctx: str = "") -> list:
     """把**每轮会变的**内容（历史摘要/记忆/知识库检索/当前时间）挂到**最后一条用户消息**上。
 
     返回一份新列表；`working` 本身不动。
@@ -1183,6 +1184,8 @@ def _attach_live_ctx(working: list, *, digest: str = "", mem_ctx: str = "",
                 "（提醒：**上一条**用户消息没有得到你的回复 —— 用户当时主动中断了那次生成。"
                 "那条需求**已经作废**，不要和这一条合并、也不要顺手把它做掉；"
                 "只回答本轮这一条。用户要是还想做，会再明确说一次。）")
+        if room_ctx:
+            blocks.append(room_ctx)
         if digest:
             blocks.append("【较早对话的摘要】（更早的内容已被折叠，"
                           "需要细节就问用户）\n" + digest)
@@ -8858,12 +8861,23 @@ async def chat(req: ChatRequest,
     _AUTO_OK["hits"] = 0
     # ★ 2026-12-21（用户要求）：协作室 —— 用户发来的任务先记「老板」消息 + 主智能体分诊结论
     #   （要不要拆成 ≥2 个子任务派子智能体；结论写进 data/sandbox/room.jsonl，前端协作室可见）
+    _room_ctx = ""            # ★ 2026-12-30：老板在协作室 @ 了谁 → 硬约束（必须派给被 @ 的员工）
     try:
         from . import collab_room as _cr_room
         _ut_room = next((str(m.get("content") or "") for m in reversed(req.messages or [])
                          if str(m.get("role") or "") == "user"), "")
         if _ut_room:
             _cr_room.on_user_task(_ut_room)
+            _mn0 = _cr_room.pending_mentions(_ut_room)
+            if _mn0:
+                _room_ctx = (
+                    "【协作室·老板点名（硬性，不是用户说的话）】老板这条消息 @ 了：%s。\n"
+                    "· 这活**必须调用 spawn_subagents 交给被 @ 的员工**（name 原样用「%s」），"
+                    "按这次要求重写他的 task / deliverable，派完等它交差再汇总回答；\n"
+                    "· **不许主智能体自己代答** —— 那等于没 @ 他，老板会看不到这个员工在干活；\n"
+                    "· spawn_subagents 要求 ≥2 个子任务：只有 1 个被 @ 的员工时，把活拆成 2 个"
+                    "有先后的子任务（depends_on 串起来），或再加 1 个配合的人。"
+                    % ("、".join(_mn0), " / ".join(_mn0)))
             # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到（下一次调完工具就看到）
             try:
                 from . import subagent as _sa_wh
@@ -9693,7 +9707,8 @@ async def chat(req: ChatRequest,
                                    sched_ctx=_sched_ctx(),
                                    lesson_ctx=_sp_out.get("lesson", ""),
                                    doc_ctx=_sp_out.get("doc", ""),
-                                   short_ctx=_sp_out.get("short", ""))
+                                   short_ctx=_sp_out.get("short", ""),
+                                   room_ctx=_room_ctx)
         final_text = ""
         final_thinking = ""
         used_tools = set()          # 本轮真正调用过的工具（用来判断"是不是光嘴上说说"）
@@ -9746,6 +9761,7 @@ async def chat(req: ChatRequest,
         _img_nudge_done = False
         _ask_nudge_done = False      # 深度询问兜底只放一次
         _triage_nudge_done = False   # ★ 2026-12-25：自动分诊兜底只放一次
+        _mention_nudge_done = False  # ★ 2026-12-30：老板 @ 了员工却没派 → 兜底只放一次
         # 「回答被截断在半句」的自动续写次数（最多 2 次，见下面的 [continue] 段）
         _cont_used = 0
         # 轮次/时间预算（用户要求把调度次数放宽到最多）
@@ -9900,7 +9916,8 @@ async def chat(req: ChatRequest,
                             [{"role": "system", "content": full_sys}] + list(_hard),
                             digest=digest, mem_ctx=mem_ctx, rag_ctx="",
                             sched_ctx=_sched_ctx(),
-                            lesson_ctx=_sp_out.get("lesson", ""))
+                            lesson_ctx=_sp_out.get("lesson", ""),
+                            room_ctx=_room_ctx)
                         logger.warning("[ctx-overflow] 提示词超出窗口，已精简到最近 %d 条重试：%s",
                                        len(_hard), _emsg[:120])
                         yield json.dumps({"note": (
@@ -10305,6 +10322,7 @@ async def chat(req: ChatRequest,
                 #   要么派 spawn_subagents，要么明写「分诊：不需要派，直接答」。
                 if (not _triage_nudge_done and round_msg["content"].strip()
                         and _triage_wanted(last_user)
+                        and not _room_ctx          # 老板点名了 → 走下面更严的 mention 兜底
                         and "spawn_subagents" not in used_tools
                         and _round + 1 < _max_rounds):
                     _triage_nudge_done = True
@@ -10317,6 +10335,29 @@ async def chat(req: ChatRequest,
                     yield json.dumps({"note": (
                         "这条任务看着能拆，我让它先做一次分诊（派子智能体还是自己做）。")}) + "\n"
                     working.append({"role": "user", "content": _TRIAGE_NUDGE})
+                    continue
+
+                # ★ 2026-12-30（用户要求）：老板在协作室 @ 了员工，主智能体却自己代答了 ——
+                #   退回一轮，逼它把活真的派给被 @ 的员工（沙箱里才看得到这个员工接着干）。
+                if (not _mention_nudge_done and round_msg["content"].strip()
+                        and _room_ctx and "spawn_subagents" not in used_tools
+                        and _round + 1 < _max_rounds):
+                    _mention_nudge_done = True
+                    logger.warning("[mention] 老板点名了员工却自己代答，退回一轮要求派活")
+                    if len(final_text) > _round_text0:
+                        final_text = final_text[:_round_text0]
+                        yield json.dumps({"message": {"content_reset": True}},
+                                         ensure_ascii=False) + "\n"
+                    yield json.dumps({"note": (
+                        "老板 @ 了员工 —— 这活我交给被 @ 的员工干，不自己代答。")}) + "\n"
+                    working.append({"role": "user", "content": (
+                        "（系统提示）老板这条消息在协作室**点名 @ 了员工**，但这一轮你**没有调用 "
+                        "spawn_subagents**，而是自己代答了 —— 这不符合要求。\n"
+                        "现在**立即调用 spawn_subagents**：name 原样用被 @ 的员工名（见上面的"
+                        "「老板点名」块），task 写清老板这条要求，deliverable 写清要交什么；"
+                        "拿到他的结论后再汇总回复。\n"
+                        "⚠️ spawn_subagents 要求 ≥2 个子任务 —— 只有 1 个被 @ 的员工时："
+                        "把活拆成 2 个有先后的子任务（用 depends_on 串起来），或再加 1 个配合的人。")})
                     continue
 
                 # ⚠️⚠️ 【要图却没画 的最后一道兜底】（2026-11-08）
@@ -12351,6 +12392,16 @@ _TRIAGE_NUDGE = (
 _IMG_HINTS = ("画一张", "画个", "画幅", "画张", "生成一张", "生成图片", "生成一张图",
               "帮我画", "出图", "来张图", "来一张图", "做一张图", "配图", "画出来")
 
+# ★ 2026-12-30（用户要求）：老板在协作室 @ 了某员工 → 这活必须交给被 @ 的员工干，
+#   主智能体不许自己代答（那等于没 @ 他，沙箱里也就看不到这个员工接着干）。
+_MENTION_NUDGE = (
+    "（系统提示）老板这条消息**点名 @ 了 %s** —— 这活必须交给被 @ 的员工干，"
+    "但你这一轮**没有调用 spawn_subagents**，而是自己代答了，这不符合要求。\n"
+    "现在**立即调用 spawn_subagents**：name 原样用「%s」，task 写清老板这条要求，"
+    "deliverable 写清要交什么；拿到他的结论后再汇总回复老板。\n"
+    "⚠️ spawn_subagents 要求 ≥2 个子任务 —— 只有 1 个被 @ 的员工时：把活拆成 2 个有先后的子任务"
+    "（用 depends_on 串起来），或再加 1 个配合的人。")
+
 
 def _ds_guard_factory(last_user: str):
     """DeepSeek 通道的「光嘴上说说」兜底（2026-11-08 新增）。
@@ -12367,6 +12418,12 @@ def _ds_guard_factory(last_user: str):
     want_file = _wants_file(last_user)
     want_img = any(k in (last_user or "") for k in _IMG_HINTS)
     want_triage = _triage_wanted(last_user)
+    # ★ 2026-12-30（用户要求）：老板这条消息在协作室 @ 了谁 → 必须派给被 @ 的员工（不许代答）
+    try:
+        from . import collab_room as _cr_mg
+        _men = _cr_mg.pending_mentions(last_user)
+    except Exception:                                       # noqa: BLE001
+        _men = []
     # ★ 2026-12-30 修（用户报「子智能体调用不稳定」）：
     #   原来 deepseek_client 那边**整轮只允许 guard 返回一次**，而 office 兜底排在分诊前面 ——
     #   于是「做个 Word/PPT」这种最该派子智能体的活，第一次兜底是「快去生成文件」，
@@ -12396,6 +12453,11 @@ def _ds_guard_factory(last_user: str):
                 "（系统提示）用户要的是**落到文件上的成品**。现在立即调用对应工具"
                 "（write_file / make_docx / make_xlsx / make_pptx）把文件真正写出来，"
                 "再告诉用户文件路径。不要只在回复里贴内容。")
+        # ★ 2026-12-30（用户要求）：老板 @ 了员工却自己代答 → 退回一轮，逼它派给被 @ 的员工
+        #   （排在分诊前面：点名比泛泛的「分诊」更具体，先按老板点名的来）
+        if _men and "mention" not in given and "spawn_subagents" not in used:
+            given.add("mention")
+            return _MENTION_NUDGE % ("、".join(_men), " / ".join(_men))
         # ★ 2026-12-25（用户要求）：自动分诊兜底 —— 符合「能拆」条件的活却没派子智能体
         # ★ 2026-12-30：加 "triage" 记账（只放一次，但不再被别的兜底挤掉）
         if want_triage and "triage" not in given and "spawn_subagents" not in used:
@@ -12500,6 +12562,8 @@ async def chat_deepseek(req: ChatRequest,
     """
     _AUTO_OK["on"] = False          # 同上：云通道也一轮一清
     _AUTO_OK["hits"] = 0
+    # ★ 2026-12-30：老板在协作室 @ 了谁 → 硬约束（必须派给被 @ 的员工）
+    _room_ctx_ds = ""
     # ★ 2026-12-21（用户要求）：协作室 —— 用户发来的任务先记「老板」消息 + 主智能体分诊结论
     try:
         from . import collab_room as _cr_room
@@ -12507,6 +12571,16 @@ async def chat_deepseek(req: ChatRequest,
                          if str(m.get("role") or "") == "user"), "")
         if _ut_room:
             _cr_room.on_user_task(_ut_room)
+            _mn1 = _cr_room.pending_mentions(_ut_room)
+            if _mn1:
+                _room_ctx_ds = (
+                    "【协作室·老板点名（硬性，不是用户说的话）】老板这条消息 @ 了：%s。\n"
+                    "· 这活**必须调用 spawn_subagents 交给被 @ 的员工**（name 原样用「%s」），"
+                    "按这次要求重写他的 task / deliverable，派完等它交差再汇总回答；\n"
+                    "· **不许主智能体自己代答** —— 那等于没 @ 他，老板会看不到这个员工在干活；\n"
+                    "· spawn_subagents 要求 ≥2 个子任务：只有 1 个被 @ 的员工时，把活拆成 2 个"
+                    "有先后的子任务（depends_on 串起来），或再加 1 个配合的人。"
+                    % ("、".join(_mn1), " / ".join(_mn1)))
             # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到
             try:
                 from . import subagent as _sa_wh
@@ -12610,8 +12684,19 @@ async def chat_deepseek(req: ChatRequest,
     elif _imgs and not _img_ok:
         logger.warning("当前云模型 %s 不支持图片输入，已忽略 %d 张图", model, len(_imgs))
 
-    last_user = next((str(m.get("content") or "") for m in reversed(clean)
-                      if m.get("role") == "user"), "")
+    # ★ 2026-12-30：带图那轮的 content 是数组（含 base64）—— str(list) 会把整段 base64 当文字，
+    #   于是「老板点名」的 pending_mentions(last_user) 对不上。这里改成按 text 块取纯文本。
+    _lu_txt = ""
+    for _m in reversed(clean):
+        if _m.get("role") != "user":
+            continue
+        _c = _m.get("content")
+        if isinstance(_c, list):
+            _lu_txt = "\n".join(str(p.get("text") or "") for p in _c if isinstance(p, dict))
+        else:
+            _lu_txt = str(_c or "")
+        break
+    last_user = _lu_txt
 
     # ★★ 2026-11-24：与 /api/chat 同一道守卫（模块说明见 backend/hardguard.py）。
     #   ⚠️ 这条**必须**也接：尺子（D:\hwa_bench）走的就是 /api/chat/deepseek，
@@ -12652,6 +12737,9 @@ async def chat_deepseek(req: ChatRequest,
     #   改成挂到最后一条用户消息（见下面 `_ctx2 = list(_ds_user_ctx)`）——
     #   内容一字不少，稳定前缀不再被冲掉。
     _ds_user_ctx = []
+    if _room_ctx_ds:
+        # ★ 2026-12-30：老板 @ 了谁 → 硬约束（挂到最后一条用户消息，不动 system）
+        _ds_user_ctx.append(_room_ctx_ds)
     # ★ 2026-11-23：上面裁剪掉的较早历史，压成摘要 ——
     #   否则用户回头问「开头聊了什么」，模型会一脸茫然（本地通道同款做法）。
     if _hist_digest_extra:
