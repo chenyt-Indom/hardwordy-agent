@@ -2041,6 +2041,24 @@
     mountMini(tl);
     updateMiniState(tl);
     updateMiniCaption(tl);
+    // ★ 2026-12-31 修（用户报：中断之后重新发送，沙箱画布还停在「中断之后」的旧画面、一直不刷新）：
+    //   浮层（半屏 / 全屏）之前一直盯着 S.ovTl —— 那是上一轮（已中断）的时间线；
+    //   begin() 换了新的 S.tl，S.ovTl 却没跟着换 → 画布永远在画旧的那一轮。
+    //   只要浮层开着，新一轮开始就必须把它切到新的 tl，从头实时画。
+    if (S.ov && !S.ov.mask.hidden) {
+      S.ovTl = tl;
+      S.selSub = null;
+      S.pickKey = "";
+      S.ovState = { replay: false, clock: 0, playing: true, speed: 1, scroll: 0, follow: true };
+      if (!S.dock) S.dock = { open: true, tab: "subs", sel: null };
+      S.dock.sel = null;
+      S.dock.tab = "subs";
+      if (S.ov._dockBody) S.ov._dockBody.removeAttribute("data-k");
+      _prevKey = "";
+      renderDock(tl);
+      renderSubs(tl);
+      syncOv();
+    }
     if (recOn()) startRecorder(tl);
     kick();
     return tl.id;
