@@ -54,6 +54,7 @@
     ovTl: null,
     selSub: null,        // 列表里展开的那个子智能体 id（画布上高亮它的分支）
     pickKey: "",         // 用户在「横向切换条」里手动选中的那件成品（空 = 自动跟最新）
+    subsOpen: true,      // ★ 2026-12-21：子智能体协同区是否展开（点标题可折叠）
     ovState: null,       // {replay, clock, playing, speed, scroll}
     raf: 0, lastFrame: 0,
     rec: null, recChunks: [], recCtx: null, recTl: null, recSt: null,
@@ -164,9 +165,21 @@
       ".sbx-cv{display:block;width:100%;height:100%}",
       ".sbx-foot{padding:4px 14px;font-size:11.5px;color:#94a3b8;background:#fff;border-top:1px solid #e2e8f0;flex:none}",
        /* ★ 2026-12-20：子智能体「列表」+ 点击展开详情（原来是横排卡片） */
-       ".sbx-subs{flex:none;display:block;max-height:168px;overflow:auto;padding:4px 12px 6px;background:#f8fafc;border-bottom:1px solid #e2e8f0}",
-       ".sbx-subs[hidden]{display:none}",
-       ".sbx-slhd{display:flex;align-items:center;gap:6px;padding:2px 0 4px;font-size:11.5px;font-weight:700;color:#334155}",
+        /* ★ 2026-12-21：协同区改成可折叠 —— 整块用 grid 0fr/1fr 过渡，行内详情同样做高度动画 */
+        ".sbx-subs{flex:none;display:block;padding:2px 12px 4px;background:#f8fafc;border-bottom:1px solid #e2e8f0}",
+        ".sbx-subs[hidden]{display:none}",
+        ".sbx-slhd{display:flex;align-items:center;gap:6px;padding:3px 4px;font-size:11.5px;font-weight:700;color:#334155;cursor:pointer;user-select:none;border-radius:6px}",
+        ".sbx-slhd:hover{background:#eef2ff}",
+        ".sbx-scaret{flex:none;display:inline-block;width:10px;font-size:10px;color:#64748b;transition:transform .28s cubic-bezier(.4,0,.2,1)}",
+        ".sbx-subs.fold .sbx-scaret{transform:rotate(-90deg)}",
+        ".sbx-slbody{display:grid;grid-template-rows:1fr;opacity:1;overflow:hidden;transition:grid-template-rows .3s cubic-bezier(.4,0,.2,1),opacity .24s ease}",
+        ".sbx-subs.fold .sbx-slbody{grid-template-rows:0fr;opacity:0}",
+        ".sbx-slinner{min-height:0;max-height:168px;overflow:auto;padding:2px 0 2px}",
+        ".sbx-sitem{overflow:hidden}",
+        ".sbx-sdet{display:grid;grid-template-rows:0fr;overflow:hidden;transition:grid-template-rows .28s cubic-bezier(.4,0,.2,1)}",
+        ".sbx-sitem.open .sbx-sdet{grid-template-rows:1fr}",
+        ".sbx-sdetin{min-height:0;overflow:hidden}",
+        ".sbx-siss{flex:none;padding:0 5px;border-radius:6px;background:#fee2e2;color:#b91c1c;font-size:10px;font-weight:700;white-space:nowrap}",
        ".sbx-slst{font-weight:400;color:#64748b}",
        ".sbx-sltip{margin-left:auto;font-weight:400;font-size:11px;color:#94a3b8}",
        ".sbx-srow{display:flex;align-items:center;gap:6px;padding:4px 8px;margin-bottom:4px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;cursor:pointer;font-size:12px;line-height:1.5}",
@@ -183,8 +196,18 @@
        ".sbx-spbar i.err{background:#dc2626}",
        ".sbx-smeta{flex:none;font-size:11px;color:#64748b;white-space:nowrap}",
        ".sbx-scar{flex:none;font-size:11px;color:#64748b}",
-       ".sbx-sdet{margin:-2px 0 6px 14px;padding:5px 8px;border-left:3px solid #a5b4fc;border-radius:0 8px 8px 0;background:#fff;font-size:11.5px;color:#334155;max-height:190px;overflow:auto}",
-       ".sbx-sdmeta{margin-bottom:4px;color:#64748b}",
+        ".sbx-sdetin{margin-left:14px;padding:5px 8px 7px;border-left:3px solid #a5b4fc;border-radius:0 8px 8px 0;background:#fff;font-size:11.5px;color:#334155;max-height:190px;overflow:auto}",
+        ".sbx-sdmeta{margin-bottom:4px;color:#64748b}",
+        /* ★ 2026-12-21：质检未通过时逐条列出「谁 / 问题 / 建议」 */
+        ".sbx-sdrev{margin:5px 0;padding:5px 7px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca}",
+        ".sbx-sdrev.ok{background:#f0fdf4;border-color:#bbf7d0}",
+        ".sbx-sdrvh{font-weight:700;color:#b91c1c;margin-bottom:3px}",
+        ".sbx-sdrev.ok .sbx-sdrvh{color:#15803d}",
+        ".sbx-sdri{padding:3px 0;border-top:1px dashed #fecaca;word-break:break-word}",
+        ".sbx-sdri:first-of-type{border-top:0}",
+        ".sbx-sdrwho{display:inline-block;margin-right:4px;padding:0 5px;border-radius:5px;background:#fee2e2;color:#991b1b;font-size:10.5px;font-weight:700}",
+        ".sbx-sdrp{color:#7f1d1d}",
+        ".sbx-sdrf{display:block;margin-top:1px;color:#475569}",
        ".sbx-sdstep{padding:1px 0;white-space:normal;word-break:break-word}",
        ".sbx-sdstep b{margin-right:4px;font-weight:400;color:#94a3b8}",
        ".sbx-sdstep.err{color:#dc2626}",
@@ -192,8 +215,8 @@
        ".sbx-sderr{color:#b91c1c}",
        ".sbx-sdans b,.sbx-sderr b{display:block;margin-bottom:2px;font-size:11px;color:#64748b}",
        /* 卡片模式地方小：列表 / 详情再压矮一点，别把画布和预览挤没了 */
-       ".sbx-ov.card .sbx-subs{max-height:104px}",
-       ".sbx-ov.card .sbx-sdet{max-height:120px}",
+        ".sbx-ov.card .sbx-slinner{max-height:104px}",
+        ".sbx-ov.card .sbx-sdetin{max-height:120px}",
       "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(st);
@@ -944,8 +967,15 @@
         kick();
       }
     });
+    // ★ 2026-12-21：点协同区标题 → 整块折叠 / 展开（高度过渡动画）
     // ★ 2026-12-20：点子智能体列表里的一行 → 展开/收起详情 + 画布上高亮那条分支
     S.ov.subs.addEventListener("click", function (e) {
+      var hd = (e.target && e.target.closest) ? e.target.closest('[data-a="subsfold"]') : null;
+      if (hd) {
+        S.subsOpen = !S.subsOpen;
+        if (S.ovTl) renderSubs(S.ovTl);
+        return;
+      }
       var row = (e.target && e.target.closest) ? e.target.closest(".sbx-srow") : null;
       if (!row) return;
       var id = row.getAttribute("data-sid");
@@ -1057,7 +1087,8 @@
     S.ovTl = t;
     S.selSub = null;
     S.pickKey = "";
-    // 每次打开浮层，子智能体列表都从「收起」开始
+    // 每次打开浮层，子智能体列表都从「收起」开始（整块默认展开，行详情收起）
+    S.subsOpen = true;
     if (t.subs) for (var si2 = 0; si2 < t.subs.length; si2++) t.subs[si2]._open = false;
     S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0, follow: true };
     S.ov.mask.hidden = false;
@@ -1419,6 +1450,13 @@
     if (u.answer) s.answer = String(u.answer).slice(0, 600);
     if (u.error) s.error = String(u.error).slice(0, 300);
     if (u.ms) s.ms = u.ms;
+    // ★ 2026-12-21：质检监督员的审核明细（谁 / 问题 / 建议）→ 列表里逐条列给用户看；
+    //   不通过时自动展开这条，用户不用再去点
+    if (u.review && typeof u.review === "object") {
+      s.review = u.review;
+      s.issues = (u.review.issues && u.review.issues.length) ? u.review.issues : [];
+      if (!u.review.pass && s.issues.length && !s._auto) { s._auto = 1; s._open = true; }
+    }
     // ★ 2026-12-20：子智能体的每一步记进它自己的分支（不再混进主线），
     //   画布分支 / 浮层卡片都按这个列表实时显示「分步效果」。
     if (!s.steps) s.steps = [];
@@ -1434,15 +1472,71 @@
     kick();
   }
 
-  // ★ 2026-12-20：子智能体「列表」—— 一行一个（状态 / 名字 / 进度条 / 步数·耗时 / ▸），
-  //   点一行展开它的全部步骤 + 结论 + 错误（详情），同时画布上高亮对应分支（S.selSub）。
+  // ★ 2026-12-21：子智能体「协同区」—— 整块可折叠（grid 0fr/1fr 高度过渡），每行可展开详情（同样带高度动画）；
+  //   质检监督员不通过时，把每条问题（谁 / 问题 / 建议）逐条列出来。
+  //   增量更新 DOM（不再每次整块 innerHTML 重写），否则动画会被打断、滚动位置也会丢。
+  function subDetailHtml(s, cls) {
+    var j, stps = s.steps || [], iss = s.issues || [];
+    var isRv = (s.role === "审核员");
+    var stt = cls === "err" ? (isRv ? "质检未通过" : "失败") : (cls === "ok" ? "已完成" : "进行中");
+    var h = '<div class="sbx-sdmeta">状态：' + stt + ' · 步骤 ' + stps.length +
+            (s.ms ? ' · 耗时 ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</div>';
+    if (s.role) h += '<div class="sbx-sdmeta">角色：' + sbxEsc(s.role) + '</div>';
+    if (s.deps && s.deps.length) h += '<div class="sbx-sdmeta">依赖：' + sbxEsc(s.deps.join("、")) + '</div>';
+    if (s.send_to && s.send_to.length) h += '<div class="sbx-sdmeta">结论交给：' + sbxEsc(s.send_to.join("、")) + '</div>';
+    if (stps.length) {
+      for (j = 0; j < stps.length; j++) {
+        var q = stps[j];
+        h += '<div class="sbx-sdstep' + (q.state === "error" ? " err" : "") + '"><b>' + (j + 1) + '.</b>' +
+             sbxEsc(q.text) + '</div>';
+      }
+    } else {
+      h += '<div class="sbx-sdstep">还没有步骤…</div>';
+    }
+    if (iss.length) {
+      h += '<div class="sbx-sdrev"><div class="sbx-sdrvh">⚠ 质检未通过 · ' + iss.length + ' 处问题</div>';
+      for (j = 0; j < iss.length; j++) {
+        var x = iss[j] || {};
+        h += '<div class="sbx-sdri"><span class="sbx-sdrwho">' + sbxEsc(x.who || "整体") + '</span>' +
+             '<span class="sbx-sdrp">' + sbxEsc(x.problem || "（未写明问题）") + '</span>' +
+             (x.fix ? '<span class="sbx-sdrf">→ 建议：' + sbxEsc(x.fix) + '</span>' : '') + '</div>';
+      }
+      h += '</div>';
+    } else if (s.review && s.review.pass) {
+      h += '<div class="sbx-sdrev ok"><div class="sbx-sdrvh">✓ 质检通过' +
+           (s.review.score != null ? ' · ' + sbxEsc(s.review.score) + ' 分' : '') + '</div></div>';
+    }
+    if (s.answer) h += '<div class="sbx-sdans"><b>结论</b>' + sbxEsc(s.answer) + '</div>';
+    if (s.error) h += '<div class="sbx-sderr"><b>错误</b>' + sbxEsc(s.error) + '</div>';
+    return h;
+  }
+
   function renderSubs(tl) {
     var ov = S.ov;
     if (!ov || !ov.subs) return;
     var subs = (tl && tl.subs) || [];
-    if (!subs.length) { ov.subs.hidden = true; ov.subs.innerHTML = ""; return; }
+    if (!subs.length) { ov.subs.hidden = true; ov.subs.innerHTML = ""; ov._subBox = null; return; }
     ov.subs.hidden = false;
-    var run = 0, ok = 0, err = 0, i, j;
+    var B = ov._subBox;
+    if (!B || ov.subs.getAttribute("data-tl") !== String(tl.t0 || 0)) {
+      ov.subs.setAttribute("data-tl", String(tl.t0 || 0));
+      ov.subs.innerHTML =
+        '<div class="sbx-slhd" data-a="subsfold">' +
+          '<span class="sbx-scaret">▾</span>' +
+          '<span>🧩 子智能体 <b class="sbx-slcnt"></b> 个</span>' +
+          '<span class="sbx-slst"></span>' +
+          '<span class="sbx-sltip">点标题折叠 / 展开 · 点一行看详情</span>' +
+        '</div>' +
+        '<div class="sbx-slbody"><div class="sbx-slinner"></div></div>';
+      B = ov._subBox = {
+        cnt: ov.subs.querySelector(".sbx-slcnt"),
+        st: ov.subs.querySelector(".sbx-slst"),
+        caret: ov.subs.querySelector(".sbx-scaret"),
+        inner: ov.subs.querySelector(".sbx-slinner"),
+        items: {}
+      };
+    }
+    var run = 0, ok = 0, err = 0, i, alive = {};
     for (i = 0; i < subs.length; i++) {
       if (subs[i].state === "error") err++;
       else if (subs[i].state === "done") ok++;
@@ -1452,47 +1546,66 @@
     if (run) sum.push("进行中 " + run);
     if (ok) sum.push("完成 " + ok);
     if (err) sum.push("失败 " + err);
-    var h = '<div class="sbx-slhd">🧩 子智能体 ' + subs.length + ' 个' +
-            '<span class="sbx-slst">' + sum.join(" · ") + '</span>' +
-            '<span class="sbx-sltip">点一行展开详情</span></div>';
+    B.cnt.textContent = subs.length;
+    B.st.textContent = sum.join(" · ");
+    ov.subs.classList.toggle("fold", !S.subsOpen);
+    B.caret.textContent = S.subsOpen ? "▾" : "▸";
     for (i = 0; i < subs.length; i++) {
       var s = subs[i];
+      alive[s.id] = 1;
+      var it = B.items[s.id];
+      if (!it) {
+        var el = document.createElement("div");
+        el.className = "sbx-sitem";
+        el.innerHTML =
+          '<div class="sbx-srow">' +
+            '<span class="sbx-sic"></span><span class="sbx-sname"></span>' +
+            '<span class="sbx-srole" hidden></span><span class="sbx-siss" hidden></span>' +
+            '<span class="sbx-spbar"><i></i></span><span class="sbx-smeta"></span>' +
+            '<span class="sbx-scar">▸</span>' +
+          '</div>' +
+          '<div class="sbx-sdet"><div class="sbx-sdetin"></div></div>';
+        el.firstChild.setAttribute("data-sid", s.id);
+        B.inner.appendChild(el);
+        it = B.items[s.id] = {
+          el: el, row: el.firstChild,
+          ic: el.querySelector(".sbx-sic"), nm: el.querySelector(".sbx-sname"),
+          role: el.querySelector(".sbx-srole"), iss: el.querySelector(".sbx-siss"),
+          bar: el.querySelector(".sbx-spbar i"), meta: el.querySelector(".sbx-smeta"),
+          car: el.querySelector(".sbx-scar"), det: el.querySelector(".sbx-sdetin"),
+          sig: ""
+        };
+      }
       var cls = s.state === "error" ? "err" : (s.state === "done" ? "ok" : "run");
-      var ico = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
       var stps = s.steps || [];
       var pct = (cls === "ok" || cls === "err") ? 100 : Math.min(92, 8 + stps.length * 14);
       var open = !!s._open;
-      h += '<div class="sbx-srow ' + cls + (open ? " open" : "") + '" data-sid="' + sbxEsc(s.id) + '">' +
-             '<span class="sbx-sic">' + ico + '</span>' +
-             '<span class="sbx-sname">' + sbxEsc(s.name || "子智能体") + '</span>' +
-             (s.role ? '<span class="sbx-srole">' + sbxEsc(s.role) + '</span>' : '') +
-             '<span class="sbx-spbar"><i class="' + cls + '" style="width:' + pct + '%"></i></span>' +
-             '<span class="sbx-smeta">' + stps.length + ' 步' + (s.ms ? ' · ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</span>' +
-             '<span class="sbx-scar">' + (open ? "▾" : "▸") + '</span>' +
-           '</div>';
-      if (open) {
-        var stt = cls === "err" ? "失败" : (cls === "ok" ? "已完成" : "进行中");
-        h += '<div class="sbx-sdet">' +
-             '<div class="sbx-sdmeta">状态：' + stt + ' · 步骤 ' + stps.length +
-               (s.ms ? ' · 耗时 ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</div>';
-        if (s.role) h += '<div class="sbx-sdmeta">角色：' + sbxEsc(s.role) + '</div>';
-        if (s.deps && s.deps.length) h += '<div class="sbx-sdmeta">依赖：' + sbxEsc(s.deps.join("、")) + '</div>';
-        if (s.send_to && s.send_to.length) h += '<div class="sbx-sdmeta">结论交给：' + sbxEsc(s.send_to.join("、")) + '</div>';
-        if (stps.length) {
-          for (j = 0; j < stps.length; j++) {
-            var q = stps[j];
-            h += '<div class="sbx-sdstep' + (q.state === "error" ? " err" : "") + '"><b>' + (j + 1) + '.</b>' +
-                 sbxEsc(q.text) + '</div>';
-          }
-        } else {
-          h += '<div class="sbx-sdstep">还没有步骤…</div>';
-        }
-        if (s.answer) h += '<div class="sbx-sdans"><b>结论</b>' + sbxEsc(s.answer) + '</div>';
-        if (s.error) h += '<div class="sbx-sderr"><b>错误</b>' + sbxEsc(s.error) + '</div>';
-        h += '</div>';
-      }
+      var nIss = (s.issues && s.issues.length) || 0;
+      it.el.className = "sbx-sitem " + cls + (open ? " open" : "");
+      it.row.className = "sbx-srow " + cls + (open ? " open" : "");
+      it.ic.textContent = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
+      it.nm.textContent = s.name || "子智能体";
+      it.role.textContent = s.role || "";
+      it.role.hidden = !s.role;
+      it.iss.hidden = !nIss;
+      if (nIss) it.iss.textContent = "⚠ " + nIss + " 处问题";
+      it.bar.style.width = pct + "%";
+      it.bar.className = cls;
+      it.meta.textContent = stps.length + " 步" + (s.ms ? " · " + (s.ms / 1000).toFixed(1) + "s" : "");
+      it.car.textContent = open ? "▾" : "▸";
+      // 详情：内容没变就不动它（免得把正在跑的展开动画打断 / 把滚动条弹回顶部）
+      var sig = open ? [s.state, stps.length, s.ms || 0, s.answer || "", s.error || "",
+                        (s.deps || []).join(","), (s.send_to || []).join(","), nIss,
+                        s.review ? String(s.review.pass) : "",
+                        stps.length ? String(stps[stps.length - 1].text || "") : ""].join("|") : "";
+      if (it.sig !== sig) { it.sig = sig; it.det.innerHTML = open ? subDetailHtml(s, cls) : ""; }
     }
-    ov.subs.innerHTML = h;
+    for (var k in B.items) {
+      if (alive[k]) continue;
+      var o = B.items[k];
+      if (o.el.parentNode) o.el.parentNode.removeChild(o.el);
+      delete B.items[k];
+    }
   }
 
   // ---- 成品预览：把工具产出的东西攒起来，浮层里实时显示最新一件 ----

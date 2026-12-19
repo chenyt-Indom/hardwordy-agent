@@ -701,7 +701,12 @@ def run(arguments, context, ui_events=None) -> str:
             ans += "｜" + out["note"]
         _emit({"type": "subagent", "id": rid, "name": rname, "role": "审核员",
                "state": "done" if out["pass"] else "error",
-               "text": ans[:200], "answer": ans})
+               "text": ans[:200], "answer": ans,
+               # ★ 2026-12-21：把审核明细（谁 / 问题 / 建议）一起发给前端，
+               #   质检不通过时用户能在沙箱列表里逐条看到到底哪里有问题
+               "review": {"round": rnd, "pass": bool(out["pass"]),
+                          "score": out["score"], "note": out["note"],
+                          "issues": list(out["issues"])}})
         return out
 
     if review_on and len(specs) >= 2:
