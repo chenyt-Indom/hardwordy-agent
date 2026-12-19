@@ -684,7 +684,12 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     msgs.extend(messages)
 
     used: set[str] = set()      # 本会话真正调用过的工具（guard 要用）
-    guard_used = False          # 兜底只放一次，避免和模型死磕
+    # ★ 2026-12-30 修（用户报「子智能体调用不稳定」）：原来 guard 整轮只许放 **1 次**，
+    #   而 guard 里 office（快去生成文件）排在分诊（派子智能体）前面 ——
+    #   「做个 Word/PPT」这类活第一次兜底就把机会用光，分诊兜底永远轮不到。
+    #   现在最多放 3 次，具体「哪一类放没放过」由 guard 自己按 kind 记账去重。
+    guard_used = 0
+    guard_max = 3
     cont_used = 0               # 被 max_tokens 截断后自动续写的次数（最多 2 次）
 
     for rnd in range(max_rounds):
@@ -894,13 +899,13 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
             # ★ 「光嘴上说说」兜底（2026-11-08）：
             #   用户要文件/图片，模型却把内容写在正文里就收工 —— 代码层退回一轮。
             #   只在**确实写了正文**（说明它自认为答完了）且没兜过时才触发。
-            if guard is not None and not guard_used and content_buf:
+            if guard is not None and guard_used < guard_max and content_buf:
                 try:
                     tip = guard(used, "".join(content_buf))
                 except Exception:                 # noqa: BLE001
                     tip = None
                 if tip:
-                    guard_used = True
+                    guard_used += 1
                     msgs.append({"role": "assistant",
                                  "content": "".join(content_buf) or "（无正文）"})
                     msgs.append({"role": "user", "content": tip})

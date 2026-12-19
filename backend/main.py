@@ -8255,7 +8255,9 @@ class _SystemPrompt:
               "· 有先后的活（先调研 → 再写稿 → 再核对）→ 用 depends_on 串起来；共同前提写进 shared；"
               "谁把结论交给谁用 send_to；有成品就开 review.criteria。\n"
               "· 单一事实问答（几点、算个数、查天气）、改一句话、寒暄 → **不派**，你自己直接做。\n"
-               "· 分诊结论用一行说清（例：「分诊：需要派 3 个子智能体——分查资料/写稿/核对」或「分诊：不需要派，直接答」）。\n"
+                "· **动手前先写一行分诊结论**（回复第一句就是它，例：「分诊：需要派 3 个子智能体——分查资料/写稿/核对」"
+                "或「分诊：不需要派，直接答」）；写「需要派」就必须立刻调用 spawn_subagents，不能只说不做。\n"
+                "· ⚠️ 每轮都要分诊一次（多轮对话里也一样）：先看这一轮是不是上一轮的延续，再定班子。\n"
                 "· ★ **每轮重新定班子**：先判断本轮是不是上一轮的延续 —— 延续（追问 / 补充 / 改上一轮的活）时"
                 "在岗员工还在、接着用；与上一轮无关的新任务，在岗名单已清零、只有你主智能体"
                 "（上一轮还在跑的员工会被强制停手）。"
@@ -12281,9 +12283,33 @@ def _looks_like_task(text: str) -> bool:
 #   模型自己查完资料就交差，一条 spawn_subagents 都没调 → 代码层再兜一轮。
 _TRIAGE_STRONG = ("行程", "攻略", "方案", "报告", "调研", "对比", "计划", "清单", "PPT", "ppt",
                   "Word", "word", "Excel", "excel", "表格", "文档", "代码", "程序", "脚本",
-                  "网页", "网站", "系统", "预算", "策划", "手册", "教程", "设计一个", "做一个")
-_TRIAGE_WEAK = ("规划", "分析", "总结", "整理", "评估", "研究", "梳理", "拆解", "安排", "设计")
-_TRIAGE_SKIP = ("你好", "谢谢", "在吗", "哈哈", "好的", "是什么", "什么意思", "为什么", "怎么读")
+                  "网页", "网站", "系统", "预算", "策划", "手册", "教程", "设计一个", "做一个",
+                  # ★ 2026-12-30：交付物 / 多步骤类，补宽（实测「不稳定」多是没有这些词的活没被提醒）
+                  "简历", "论文", "综述", "演讲稿", "自我介绍", "周报", "月报", "海报",
+                  "视频", "课件", "教案", "报价单", "预算表", "合同", "活动策划", "复盘",
+                  "商业计划", "竞品", "用户画像", "数据看板", "小程序", "插件", "爬虫",
+                  "自动化", "部署", "设计方案", "研究报告", "调研报告", "市场分析")
+_TRIAGE_WEAK = ("规划", "分析", "总结", "整理", "评估", "研究", "梳理", "拆解", "安排", "设计",
+                "对比", "推荐", "查一下", "了解一下", "汇总", "起草")
+_TRIAGE_SKIP = ("你好", "谢谢", "在吗", "哈哈", "好的", "是什么", "什么意思", "为什么", "怎么读",
+                "怎么样", "行吗", "好吗", "能不能")
+# 一件事拆成好几件的口语标记（"并且 / 同时 / 分别 / 另外…"）
+_TRIAGE_MULTI = ("并且", "同时", "分别", "另外", "还要", "而且", "以及", "顺便", "再帮我",
+                 "另外帮我", "以及帮我", "加上", "然后帮")
+# 出行场景：有「假期/行程/旅游」+「帮我/规划/安排」+「去/到」 → 典型多步任务
+_TRIP_CTX = ("假期", "元旦", "春节", "暑假", "寒假", "周末", "国庆", "五一", "小长假",
+             "旅游", "旅行", "行程", "出行", "自驾", "几日游", "出差", "度假")
+_TRIP_ACT = ("帮我", "规划", "安排", "计划", "攻略", "路线", "推荐", "怎么玩", "怎么走",
+             "做一份", "做个", "出一份")
+
+
+def _looks_like_trip(t: str) -> bool:
+    """「我元旦去厦门，帮我规划一下」这种没带「行程/攻略」字样的出行请求也要认出来。"""
+    if not any(k in t for k in _TRIP_CTX):
+        return False
+    if not any(k in t for k in _TRIP_ACT):
+        return False
+    return ("去" in t or "到" in t or "行程" in t or "游" in t)
 
 
 def _triage_wanted(text: str) -> bool:
@@ -12295,11 +12321,19 @@ def _triage_wanted(text: str) -> bool:
     t = (text or "").strip()
     if len(t) < 12:
         return False
-    if any(k in t for k in _TRIAGE_SKIP):
+    # ⚠️ 只在**短句**里才用寒暄词一票否决 —— 否则「帮我做个 PPT 讲讲什么是碳中和」
+    #   会因为句子里有「是什么」被误判成闲聊，永远不提醒分诊（实测踩过）。
+    if len(t) < 24 and any(k in t for k in _TRIAGE_SKIP):
         return False
     if any(k in t for k in _TRIAGE_STRONG):
         return True
-    return sum(1 for k in _TRIAGE_WEAK if k in t) >= 2
+    if sum(1 for k in _TRIAGE_WEAK if k in t) >= 2:
+        return True
+    if len(t) >= 20 and any(k in t for k in _TRIAGE_MULTI):
+        return True
+    if _looks_like_trip(t):
+        return True
+    return False
 
 
 # 推回去让模型自己分诊的那句话（本地通道 / 云端通道共用，口径一致）
@@ -12333,9 +12367,16 @@ def _ds_guard_factory(last_user: str):
     want_file = _wants_file(last_user)
     want_img = any(k in (last_user or "") for k in _IMG_HINTS)
     want_triage = _triage_wanted(last_user)
+    # ★ 2026-12-30 修（用户报「子智能体调用不稳定」）：
+    #   原来 deepseek_client 那边**整轮只允许 guard 返回一次**，而 office 兜底排在分诊前面 ——
+    #   于是「做个 Word/PPT」这种最该派子智能体的活，第一次兜底是「快去生成文件」，
+    #   分诊兜底就永远轮不到（spawn_subagents 一次都不调）。
+    #   现在改成**每种兜底各放一次**（按 kind 记账），office → 分诊 可以连着放。
+    given = set()
 
     def guard(used: set, text: str):
-        if office and not (used & _OFFICE_MAKER_TOOLS):
+        if office and "office" not in given and not (used & _OFFICE_MAKER_TOOLS):
+            given.add("office")
             return (
                 "（系统提示）你刚才只把内容写在回复里了，**但用户要的是一个能点开的文件**。"
                 "现在**立即调用生成工具把它做出来**：演示稿 → make_pptx；"
@@ -12343,18 +12384,22 @@ def _ds_guard_factory(last_user: str):
                 "⚠️ 单个工具调用的内容不要超过 4 页/4 项（超长 JSON 会被写坏、整轮全废）—— "
                 "先做封面 + 2~3 项，剩下的用 edit_office 每次补 1~2 项，分几次调用。"
                 "不要复述内容、不要再问用户、也不要解释，直接开始生成。")
-        if want_img and not (used & _IMG_MAKER_TOOLS):
+        if want_img and "img" not in given and not (used & _IMG_MAKER_TOOLS):
+            given.add("img")
             return (
                 "（系统提示）用户要的是**真实产出的图片**，不是你用文字描述画面。"
                 "现在**立即调用工具**：要 AI 创作 → generate_image（prompt 用英文描述）；"
                 "要现成的真实照片 → web_image_search。做完再用一句话说明。")
-        if want_file and not used:
+        if want_file and "file" not in given and not used:
+            given.add("file")
             return (
                 "（系统提示）用户要的是**落到文件上的成品**。现在立即调用对应工具"
                 "（write_file / make_docx / make_xlsx / make_pptx）把文件真正写出来，"
                 "再告诉用户文件路径。不要只在回复里贴内容。")
         # ★ 2026-12-25（用户要求）：自动分诊兜底 —— 符合「能拆」条件的活却没派子智能体
-        if want_triage and "spawn_subagents" not in used:
+        # ★ 2026-12-30：加 "triage" 记账（只放一次，但不再被别的兜底挤掉）
+        if want_triage and "triage" not in given and "spawn_subagents" not in used:
+            given.add("triage")
             return _TRIAGE_NUDGE
         return None
 
