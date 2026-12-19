@@ -13806,10 +13806,54 @@ def library_files():
     return {"ok": True, "files": doclib.list_files(), "stats": doclib.stats()}
 
 
+def _norm_doc_rel(rel: str) -> str:
+    """把前端传来的 rel 洗成文库文件名（沙箱卡片标题常带 📄 / 【Word】/ 已修改《…》/ 下载链接）。"""
+    s = str(rel or "").strip()
+    if not s:
+        return ""
+    if "rel=" in s and ("/api/doclib/" in s or s.startswith("?") or s.startswith("download")):
+        try:
+            s = urllib.parse.unquote(s.split("rel=", 1)[1].split("&")[0])
+        except Exception:                                   # noqa: BLE001
+            pass
+    s = s.strip().strip("\"'“”")
+    for mk in ("《", "「", "『"):
+        if mk in s:
+            s = s.rsplit(mk, 1)[-1]
+    s = s.strip().rstrip("》」』").strip()
+    for _ in range(3):
+        s = re.sub(r"^[^\w\u4e00-\u9fff【]+", "", s)      # emoji / 符号（别把【吃掉）
+        s = re.sub(r"^(?:【[^】]*】\s*)+", "", s)          # 【Word】这类前缀
+    return s.strip()
+
+
+def _resolve_doc_rel(rel: str) -> str:
+    """rel 直接找不到文件时，按「文件名包含关系」在生成文库里捞一个最像的。"""
+    r = _norm_doc_rel(rel)
+    try:
+        from . import doclib as _dl
+        if r and os.path.isfile(_dl.file_path(r)):
+            return r
+        cands = []
+        for f in _dl.list_files():
+            n = str(f.get("rel") or f.get("name") or "")
+            base = os.path.basename(n)
+            if not base:
+                continue
+            if r and (r == base or r.endswith(base) or base in r or r in base):
+                cands.append((len(base), n))
+        if cands:
+            cands.sort()
+            return cands[-1][1]
+    except Exception:                                       # noqa: BLE001
+        logger.debug("resolve doc rel failed", exc_info=True)
+    return r
+
+
 @app.get("/api/doclib/html")
 def library_html(rel: str):
     """docx / pptx / xlsx → HTML（沙箱预览：直接看成品真实排版，不再是纯文本）"""
-    r = docview.doc_to_html(rel)
+    r = docview.doc_to_html(_resolve_doc_rel(rel))
     if not r.get("ok"):
         raise HTTPException(status_code=404, detail=r.get("error") or "渲染失败")
     return r

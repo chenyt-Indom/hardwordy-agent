@@ -100,8 +100,13 @@
       ".sbx-ov[hidden]{display:none}",
       ".sbx-ov.card{align-items:flex-end;justify-content:flex-end;padding:16px}",
       ".sbx-panel{width:min(1180px,94vw);height:min(780px,90vh);background:#fbf9f3;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden}",
-       ".sbx-ov.card .sbx-panel{width:min(720px,92vw);height:min(540px,82vh);border-radius:16px}",
-       ".sbx-ov.card .sbx-word{height:230px}",
+        ".sbx-ov.card .sbx-panel{width:min(720px,92vw);height:min(540px,82vh);border-radius:16px}",
+        /* ★ 2026-12-20：卡片模式里成品预览不再把画布顶没 —— 预览最多 40%，画布保底 170px */
+        ".sbx-ov.card .sbx-prev{max-height:40%;display:flex;flex-direction:column;overflow:hidden}",
+        ".sbx-ov.card .sbx-word{height:auto;flex:1 1 auto;min-height:120px}",
+        ".sbx-ov.card .sbx-prev-x{flex:1 1 auto;overflow:auto;max-height:none}",
+        ".sbx-ov.card .sbx-body{min-height:170px}",
+        ".sbx-prev-err{padding:8px 10px;color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:12px;line-height:1.6;word-break:break-all}",
        /* ★ 2026-12-20：全屏改成「左画布 / 右成品预览」两栏，不再上下堆着挤 */
        ".sbx-ov.full .sbx-panel{width:100vw;height:100vh;border-radius:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:'hd hd' 'subs prev' 'body prev' 'foot foot'}",
        ".sbx-ov.full .sbx-panel:not(.has-prev){grid-template-columns:minmax(0,1fr);grid-template-areas:'hd hd' 'subs subs' 'body body' 'foot foot'}",
@@ -549,13 +554,31 @@
     if (mode === "mini") gap = clamp(Math.round((W - 88) / Math.max(n - 1, 1)), 58, 210);
 
     // 跟随最新一笔滚动（平滑）
+    // ★ 2026-12-20：全屏模式改成「可手动滚动」—— follow=true 跟着最新一笔；
+    //   用户滚轮 / 拖滑块往上翻 → follow=false，停在原处看历史步骤；
+    //   滚回底部或双击画布 → 恢复跟随。
     var target = 0;
     if (lastVis >= 0) {
       if (mode === "mini") target = Math.max(0, 44 + lastVis * gap + 44 - W);
       else target = Math.max(0, yBase + lastVis * 96 + 96 - H + 70);
     }
-    st.scroll += (target - st.scroll) * 0.18;
-    if (Math.abs(target - st.scroll) < 0.6) st.scroll = target;
+    var maxSc = 0;
+    if (mode === "full") {
+      maxSc = Math.max(0, yBase + n * 96 + 70 - H);
+      st.maxScroll = maxSc;
+      if (maxSc > 0) {
+        if (st.follow !== false) {
+          st.scroll += (target - st.scroll) * 0.18;
+          if (Math.abs(target - st.scroll) < 0.6) st.scroll = target;
+        }
+        st.scroll = clamp(st.scroll, 0, maxSc);
+      } else {
+        st.scroll = 0;
+      }
+    } else {
+      st.scroll += (target - st.scroll) * 0.18;
+      if (Math.abs(target - st.scroll) < 0.6) st.scroll = target;
+    }
 
     // 纸面
     ctx.clearRect(0, 0, W, H);
@@ -655,6 +678,21 @@
       ctx.font = "700 46px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
       ctx.fillStyle = "rgba(100,116,139,.16)";
       ctx.fillText((lastVis + 1) + " / " + n, W - 26, H - 22);
+    }
+
+    // ★ 2026-12-20：右侧滑块（内容超出画布时才画）—— 拖它 / 滚轮可以回看以前的步骤
+    if (mode === "full" && maxSc > 0) {
+      var tkX = W - 12, tkY = 86, tkH = Math.max(60, H - 86 - 66);
+      var thumbH = Math.max(30, Math.round(tkH * (H / (H + maxSc))));
+      var ratio = clamp(st.scroll / maxSc, 0, 1);
+      var thumbY = tkY + Math.round((tkH - thumbH) * ratio);
+      ctx.fillStyle = "rgba(100,116,139,.16)";
+      ctx.fillRect(tkX, tkY, 6, tkH);
+      ctx.fillStyle = (st.follow === false) ? "rgba(79,70,229,.80)" : "rgba(100,116,139,.55)";
+      ctx.fillRect(tkX, thumbY, 6, thumbH);
+      st.sbTrack = { x: tkX, y: tkY, w: 6, h: tkH, thumbY: thumbY, thumbH: thumbH };
+    } else {
+      st.sbTrack = null;
     }
   }
 
@@ -759,13 +797,14 @@
           '</select>' +
           '<button class="sbx-btn" data-a="size" type="button" title="卡片 / 全屏">▭ 卡片</button>' +
            '<label class="sbx-btn sbx-chk" title="自动录像：任务进行时边跑边录，结束后可直接导出"><input type="checkbox" data-a="rec"> ⏺ 录像</label>' +
-           '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出</button>' +
-          '<button class="sbx-btn sbx-x" data-a="close" type="button">✕ 退出</button>' +
+            '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出</button>' +
+            '<button class="sbx-btn" data-a="prev" type="button" title="显示 / 隐藏成品预览">🧩 预览</button>' +
+           '<button class="sbx-btn sbx-x" data-a="close" type="button">✕ 退出</button>' +
         '</div>' +
         '<div class="sbx-subs" hidden></div>' +
         '<div class="sbx-body"><canvas class="sbx-cv"></canvas></div>' +
         '<div class="sbx-prev" hidden></div>' +
-        '<div class="sbx-foot">Esc 退出 · 空格 播放/暂停 · 点「▭ 卡片 / ⛶ 全屏」可切换窗口大小</div>' +
+        '<div class="sbx-foot">Esc 退出 · 空格 播放/暂停 · 滚轮 / 拖右侧滑块 回看以前的步骤（双击画布回到最新） · 点「▭ 卡片 / ⛶ 全屏」可切换窗口大小</div>' +
       '</div>';
     document.body.appendChild(mask);
 
@@ -781,6 +820,7 @@
       btnPlay: mask.querySelector('[data-a="play"]'),
       btnSize: mask.querySelector('[data-a="size"]'),
       btnReplay: mask.querySelector('[data-a="replay"]'),
+      btnPrev: mask.querySelector('[data-a="prev"]'),
       selSpeed: mask.querySelector('[data-a="speed"]'),
       chkRec: mask.querySelector('[data-a="rec"]'),
       dot: mask.querySelector(".sbx-dot")
@@ -799,7 +839,7 @@
       if (a === "close") { closeOverlay(); }
       else if (a === "replay") {
         if (!S.ovTl) return;
-        st.replay = true; st.clock = 0; st.playing = true; st.scroll = 0;
+        st.replay = true; st.clock = 0; st.playing = true; st.scroll = 0; st.follow = true;
         kick(); syncOv();
       } else if (a === "play") {
         if (!S.ovTl) return;
@@ -812,6 +852,12 @@
         syncOv(); kick();
       } else if (a === "export") {
         exportVideo();
+      } else if (a === "prev") {
+        S.prevOff = !S.prevOff;
+        _prevKey = "";
+        renderPrev(S.ovTl);
+        syncOv();
+        kick();
       }
     });
     // ★ 2026-12-20：点子智能体列表里的一行 → 展开/收起详情 + 画布上高亮那条分支
@@ -836,6 +882,50 @@
       try { localStorage.setItem(LS_REC, this.checked ? "1" : "0"); } catch (e) {}
       if (this.checked && S.tl && S.tl.live && !S.rec) startRecorder(S.tl);
       toast(this.checked ? "自动录像已开：任务进行时边跑边录" : "自动录像已关：仍可点「⬇ 导出录像」按回放录制");
+    });
+
+    // ★ 2026-12-20：画布支持手动滚动（滚轮 / 拖右侧滑块 / 点轨道），回看以前的步骤；
+    //   往上滚 = 脱离自动跟随，滚回底部（或双击画布）= 恢复跟随最新一笔。
+    cv.addEventListener("wheel", function (e) {
+      var st = S.ovState;
+      if (!st || !st.maxScroll) return;
+      e.preventDefault();
+      st.scroll = clamp(st.scroll + (e.deltaY || 0), 0, st.maxScroll);
+      st.follow = st.scroll >= st.maxScroll - 4;
+      kick();
+    }, { passive: false });
+    var _sbDrag = null;
+    cv.addEventListener("mousedown", function (e) {
+      var st = S.ovState;
+      if (!st || !st.maxScroll || !st.sbTrack) return;
+      var rc = cv.getBoundingClientRect();
+      var x = e.clientX - rc.left, y = e.clientY - rc.top;
+      var tk = st.sbTrack;
+      if (x < tk.x - 10 || x > tk.x + tk.w + 10) return;
+      e.preventDefault();
+      if (y < tk.thumbY || y > tk.thumbY + tk.thumbH) {
+        var rr = clamp((y - tk.y - tk.thumbH / 2) / Math.max(1, tk.h - tk.thumbH), 0, 1);
+        st.scroll = rr * st.maxScroll;
+        st.follow = st.scroll >= st.maxScroll - 4;
+        kick();
+      }
+      _sbDrag = { y: y, s0: st.scroll, trackH: Math.max(1, tk.h - tk.thumbH) };
+    });
+    window.addEventListener("mousemove", function (e) {
+      if (!_sbDrag || !S.ovState || !S.ovState.maxScroll) return;
+      var st = S.ovState;
+      var rc = cv.getBoundingClientRect();
+      var dy = (e.clientY - rc.top) - _sbDrag.y;
+      st.scroll = clamp(_sbDrag.s0 + dy / _sbDrag.trackH * st.maxScroll, 0, st.maxScroll);
+      st.follow = st.scroll >= st.maxScroll - 4;
+      kick();
+    });
+    window.addEventListener("mouseup", function () { _sbDrag = null; });
+    cv.addEventListener("dblclick", function () {
+      var st = S.ovState;
+      if (!st) return;
+      st.follow = true;
+      kick();
     });
 
     document.addEventListener("keydown", function (e) {
@@ -866,6 +956,10 @@
     ov.btnPlay.textContent = (st.replay && st.playing) ? "⏸ 暂停" : "▶ 播放";
     ov.selSpeed.disabled = live;
     ov.btnSize.textContent = ov.mask.classList.contains("card") ? "⛶ 全屏" : "▭ 卡片";
+    if (ov.btnPrev) {
+      ov.btnPrev.textContent = S.prevOff ? "🧩 预览·关" : "🧩 预览";
+      ov.btnPrev.title = S.prevOff ? "点一下显示成品预览" : "点一下隐藏成品预览（把画布地方让出来）";
+    }
     ov.chkRec.checked = recOn();
     var head = tl.prompt ? ("「" + String(tl.prompt).replace(/\s+/g, " ").slice(0, 30) + "」 · ") : "";
     ov.sub.textContent = head + (tl.steps ? tl.steps.length : 0) + " 步"
@@ -880,7 +974,7 @@
     S.selSub = null;
     // 每次打开浮层，子智能体列表都从「收起」开始
     if (t.subs) for (var si2 = 0; si2 < t.subs.length; si2++) t.subs[si2]._open = false;
-    S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0 };
+    S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0, follow: true };
     S.ov.mask.hidden = false;
     _prevKey = "";
     renderPrev(t);
@@ -1337,15 +1431,33 @@
     ov.prev.appendChild(fr);
     _docLastHtml = "";
     var rel = a.path;
+    var errEl = null;
+    function fail(msg) {
+      fr.style.display = "none";
+      if (!errEl) {
+        errEl = document.createElement("div");
+        errEl.className = "sbx-prev-err";
+        ov.prev.appendChild(errEl);
+      }
+      errEl.textContent = msg;
+    }
     function load() {
       if (!tl || !tl.live) stopDocTimer();
       fetch("/api/doclib/html?rel=" + encodeURIComponent(rel))
-        .then(function (r) { return r.json(); })
+        .then(function (r) {
+          return r.json().catch(function () { return { ok: false, error: "HTTP " + r.status }; });
+        })
         .then(function (d) {
-          if (!d || !d.ok) return;
+          if (!d || !d.ok) {
+            // ★ 2026-12-20：原来是「静默 return」→ 预览区永远一块灰底，用户看不出怎么回事
+            fail("⚠ 这个成品暂时渲染不出来：" + ((d && (d.error || d.detail)) || "文件不存在") + "（" + rel + "）");
+            return;
+          }
+          if (errEl) { if (errEl.parentNode) errEl.parentNode.removeChild(errEl); errEl = null; }
+          fr.style.display = "";
           if (d.html && d.html !== _docLastHtml) { _docLastHtml = d.html; fr.srcdoc = d.html; }
         })
-        .catch(function () {});
+        .catch(function (e) { fail("⚠ 预览加载失败：" + ((e && e.message) || e)); });
     }
     load();
     if (tl && tl.live) _docTimer = setInterval(load, 1200);
@@ -1362,15 +1474,22 @@
   }
 
   function docKind(path) {
-    if (/\.docx$/i.test(path || "")) return "Word";
-    if (/\.pptx$/i.test(path || "")) return "PPT";
-    if (/\.xlsx$/i.test(path || "")) return "Excel";
+    var s = String(path || "").replace(/[》」』\s]+$/, "");
+    if (/\.docx$/i.test(s)) return "Word";
+    if (/\.pptx$/i.test(s)) return "PPT";
+    if (/\.xlsx$/i.test(s)) return "Excel";
     return "";
   }
 
   function renderPrev(tl) {
     var ov = S.ov;
     if (!ov || !ov.prev || ov.mask.hidden) return;
+    if (S.prevOff) {
+      // ★ 2026-12-20：用户点了「🧩 预览」关掉预览 → 画布独占整块地方，不被预览顶没
+      ov.prev.hidden = true; _prevKey = ""; stopDocTimer();
+      if (ov.panel) ov.panel.classList.remove("has-prev");
+      return;
+    }
     var arts = (tl && tl.artifacts) || [];
     var a = pickArt(arts);
     if (!a) {

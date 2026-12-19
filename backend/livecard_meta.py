@@ -54,7 +54,9 @@ _WEATHER_TOOLS = {"get_weather", "weather"}
 
 # 从工具返回的文本里捞文件路径：本项目的工具都会把落盘路径写进返回值
 _PATH_RE = re.compile(
-    r"[^\s\"'<>（）()，。；、]{1,200}?\.(?:pptx?|docx?|xlsx?|csv|pdf|md|txt|mp4|mov|webm|png|jpe?g|webp)\b",
+    # ★ 2026-12-20：把《》「」也排除掉 —— 工具返回「已修改《xxx.docx》」时，
+    #   原来会把「已修改《xxx.docx」整串当成路径，前端拿去预览必然 404（空白）。
+    r"[^\s\"'<>（）()，。；、《》「」『』【】：]{1,200}?\.(?:pptx?|docx?|xlsx?|csv|pdf|md|txt|mp4|mov|webm|png|jpe?g|webp)\b",
     re.I,
 )
 
