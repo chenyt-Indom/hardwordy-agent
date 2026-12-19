@@ -13808,8 +13808,8 @@ def library_files():
 
 @app.get("/api/doclib/html")
 def library_html(rel: str):
-    """docx → HTML（沙箱预览：直接看 Word 里真实排版，不再是纯文本）"""
-    r = docview.docx_to_html(rel)
+    """docx / pptx / xlsx → HTML（沙箱预览：直接看成品真实排版，不再是纯文本）"""
+    r = docview.doc_to_html(rel)
     if not r.get("ok"):
         raise HTTPException(status_code=404, detail=r.get("error") or "渲染失败")
     return r

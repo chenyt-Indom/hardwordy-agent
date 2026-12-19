@@ -52,6 +52,7 @@
     mini: null,          // 聊天区小画布 {el, cv, ctx, st, cap}
     ov: null,            // 浮层 {mask, panel, cv, ctx, ...}
     ovTl: null,
+    selSub: null,        // 列表里展开的那个子智能体 id（画布上高亮它的分支）
     ovState: null,       // {replay, clock, playing, speed, scroll}
     raf: 0, lastFrame: 0,
     rec: null, recChunks: [], recCtx: null, recTl: null, recSt: null,
@@ -99,15 +100,27 @@
       ".sbx-ov[hidden]{display:none}",
       ".sbx-ov.card{align-items:flex-end;justify-content:flex-end;padding:16px}",
       ".sbx-panel{width:min(1180px,94vw);height:min(780px,90vh);background:#fbf9f3;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.38);display:flex;flex-direction:column;overflow:hidden}",
-      ".sbx-ov.card .sbx-panel{width:min(720px,92vw);height:min(540px,82vh);border-radius:16px}",
-      ".sbx-ov.full .sbx-panel{width:100vw;height:100vh;border-radius:0}",
-      ".sbx-prev{flex:none;max-height:52%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
-      ".sbx-prev[hidden]{display:none}",
-      ".sbx-prev-t{font-weight:700;margin-bottom:4px;color:#0f172a}",
-      ".sbx-prev img{max-width:100%;max-height:180px;border-radius:8px;display:block}",
-      ".sbx-prev-x{white-space:pre-wrap;font-family:Consolas,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto}",
-      /* ★ 2026-12-20：Word 真实排版预览（iframe）+ 子智能体分支卡片 */
-      ".sbx-word{display:block;width:100%;height:320px;border:0;border-radius:6px;background:#e6e9ee}",
+       ".sbx-ov.card .sbx-panel{width:min(720px,92vw);height:min(540px,82vh);border-radius:16px}",
+       ".sbx-ov.card .sbx-word{height:230px}",
+       /* ★ 2026-12-20：全屏改成「左画布 / 右成品预览」两栏，不再上下堆着挤 */
+       ".sbx-ov.full .sbx-panel{width:100vw;height:100vh;border-radius:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,42%);grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:'hd hd' 'subs prev' 'body prev' 'foot foot'}",
+       ".sbx-ov.full .sbx-panel:not(.has-prev){grid-template-columns:minmax(0,1fr);grid-template-areas:'hd hd' 'subs subs' 'body body' 'foot foot'}",
+       ".sbx-ov.full .sbx-hd{grid-area:hd}",
+       ".sbx-ov.full .sbx-subs{grid-area:subs}",
+       ".sbx-ov.full .sbx-body{grid-area:body}",
+       ".sbx-ov.full .sbx-prev{grid-area:prev;max-height:none;border-top:0;border-left:1px solid #e2e8f0;display:flex;flex-direction:column;overflow:hidden}",
+       ".sbx-ov.full .sbx-prev[hidden]{display:none}",
+       ".sbx-ov.full .sbx-foot{grid-area:foot}",
+       ".sbx-ov.full .sbx-word{flex:1 1 auto;height:auto;min-height:0}",
+       ".sbx-ov.full .sbx-prev-x{max-height:none;flex:1 1 auto;overflow:auto}",
+       ".sbx-ov.full .sbx-prev img{max-height:100%;object-fit:contain}",
+       ".sbx-prev{flex:none;max-height:52%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
+       ".sbx-prev[hidden]{display:none}",
+       ".sbx-prev-t{font-weight:700;margin-bottom:4px;color:#0f172a}",
+       ".sbx-prev img{max-width:100%;max-height:180px;border-radius:8px;display:block}",
+       ".sbx-prev-x{white-space:pre-wrap;font-family:Consolas,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto}",
+       /* ★ 2026-12-20：成品真实排版预览（iframe：Word / PPT / Excel） */
+       ".sbx-word{display:block;width:100%;height:300px;border:0;border-radius:6px;background:#e6e9ee}",
       ".sbx-pbar{height:4px;border-radius:2px;background:#e2e8f0;margin:3px 0;overflow:hidden}",
       ".sbx-pbar i{display:block;height:100%;border-radius:2px;background:#6366f1;transition:width .3s}",
       ".sbx-pbar i.ok{background:#22c55e}",
@@ -119,7 +132,7 @@
       ".sbx-step.ok{color:#64748b}",
       ".sbx-hd{display:flex;align-items:center;gap:7px;padding:8px 14px;background:#fff;border-bottom:1px solid #e2e8f0;font-size:13px;flex-wrap:wrap;flex:none}",
       ".sbx-ttl{font-size:14px;white-space:nowrap}",
-      ".sbx-sub{color:#64748b;font-size:12px;max-width:26vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+       ".sbx-sub{color:#64748b;font-size:12px;max-width:18vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
       ".sbx-btn{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:8px;padding:3px 9px;font-size:12px;cursor:pointer;line-height:1.5;white-space:nowrap;flex:none}",
       ".sbx-btn:hover{background:#f1f5f9}",
       ".sbx-btn:disabled{opacity:.42;cursor:default}",
@@ -132,14 +145,36 @@
       ".sbx-body{flex:1 1 auto;position:relative;min-height:0}",
       ".sbx-cv{display:block;width:100%;height:100%}",
       ".sbx-foot{padding:4px 14px;font-size:11.5px;color:#94a3b8;background:#fff;border-top:1px solid #e2e8f0;flex:none}",
-      ".sbx-subs{flex:none;display:flex;gap:6px;overflow-x:auto;padding:6px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0}",
-      ".sbx-subs[hidden]{display:none}",
-      ".sbx-subcard{flex:0 0 auto;min-width:150px;max-width:240px;border:1px solid #cbd5e1;border-radius:10px;background:#fff;padding:5px 8px}",
-      ".sbx-subcard.ok{border-color:#86efac;background:#f0fdf4}",
-      ".sbx-subcard.err{border-color:#fca5a5;background:#fef2f2}",
-      ".sbx-sn{display:flex;justify-content:space-between;gap:6px;font-size:12px;font-weight:700;color:#1e293b;white-space:nowrap}",
-      ".sbx-sn span{font-weight:400;color:#64748b;font-size:11px}",
-      ".sbx-st{font-size:11.5px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}",
+       /* ★ 2026-12-20：子智能体「列表」+ 点击展开详情（原来是横排卡片） */
+       ".sbx-subs{flex:none;display:block;max-height:168px;overflow:auto;padding:4px 12px 6px;background:#f8fafc;border-bottom:1px solid #e2e8f0}",
+       ".sbx-subs[hidden]{display:none}",
+       ".sbx-slhd{display:flex;align-items:center;gap:6px;padding:2px 0 4px;font-size:11.5px;font-weight:700;color:#334155}",
+       ".sbx-slst{font-weight:400;color:#64748b}",
+       ".sbx-sltip{margin-left:auto;font-weight:400;font-size:11px;color:#94a3b8}",
+       ".sbx-srow{display:flex;align-items:center;gap:6px;padding:4px 8px;margin-bottom:4px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;cursor:pointer;font-size:12px;line-height:1.5}",
+       ".sbx-srow:hover{border-color:#a5b4fc;background:#f5f7ff}",
+       ".sbx-srow.ok{border-color:#bbf7d0}",
+       ".sbx-srow.err{border-color:#fecaca;background:#fff7f7}",
+       ".sbx-srow.open{border-color:#818cf8;background:#eef2ff}",
+       ".sbx-sic{flex:none;width:14px;text-align:center}",
+       ".sbx-sname{flex:0 1 auto;max-width:34%;font-weight:700;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+       ".sbx-spbar{flex:1 1 60px;min-width:40px;height:4px;border-radius:2px;background:#e2e8f0;overflow:hidden}",
+       ".sbx-spbar i{display:block;height:100%;border-radius:2px;background:#6366f1;transition:width .3s}",
+       ".sbx-spbar i.ok{background:#22c55e}",
+       ".sbx-spbar i.err{background:#dc2626}",
+       ".sbx-smeta{flex:none;font-size:11px;color:#64748b;white-space:nowrap}",
+       ".sbx-scar{flex:none;font-size:11px;color:#64748b}",
+       ".sbx-sdet{margin:-2px 0 6px 14px;padding:5px 8px;border-left:3px solid #a5b4fc;border-radius:0 8px 8px 0;background:#fff;font-size:11.5px;color:#334155;max-height:190px;overflow:auto}",
+       ".sbx-sdmeta{margin-bottom:4px;color:#64748b}",
+       ".sbx-sdstep{padding:1px 0;white-space:normal;word-break:break-word}",
+       ".sbx-sdstep b{margin-right:4px;font-weight:400;color:#94a3b8}",
+       ".sbx-sdstep.err{color:#dc2626}",
+       ".sbx-sdans,.sbx-sderr{margin-top:5px;padding-top:4px;border-top:1px dashed #e2e8f0;white-space:pre-wrap;word-break:break-word}",
+       ".sbx-sderr{color:#b91c1c}",
+       ".sbx-sdans b,.sbx-sderr b{display:block;margin-bottom:2px;font-size:11px;color:#64748b}",
+       /* 卡片模式地方小：列表 / 详情再压矮一点，别把画布和预览挤没了 */
+       ".sbx-ov.card .sbx-subs{max-height:104px}",
+       ".sbx-ov.card .sbx-sdet{max-height:120px}",
       "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(st);
@@ -291,89 +326,201 @@
     ctx.closePath();
   }
 
-  // ★ 2026-12-20：并行子智能体分支 —— 从 spawn_subagents 那一笔向右分叉出 N 条泳道：
-  //   名字 + 状态 + 进度条 + 分步圆点（实时增加）+ 当前步骤文字。
+  // ★ 2026-12-20：并行子智能体 —— 在 spawn 那一笔右侧长成一棵「树」：
+  //   主干竖线(spine) → 每个子智能体一个分支节点（序号/✓/⚠）→ 节点右侧一条分步链（每步一个圆点）
+  //   点浮层列表里的某一行会高亮对应分支（S.selSub）。
   function drawBranches(ctx, W, H, tl, clock, st, xf, yBase) {
     var subs = tl.subs || [];
     if (!subs.length) return;
-    var maxN = Math.min(subs.length, 6);
-    var bx = Math.round(W * 0.42);
-    var top = 64;
-    var rowH = Math.max(58, Math.min(104, Math.floor((H - top - 14) / maxN)));
-    var bw = W - bx - 16;
-    var si = -1, i;
+    var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+    var i, j;
+    var bx = Math.round(W * 0.40);        // 分支节点所在列
+    var spineX = bx - 30;                 // 树干（竖线）
+    var tiny = H < 260;                   // 画布被压得很矮时（卡片模式 + 预览同时开着）省掉标题、贴着顶画
+    var top = tiny ? 8 : 84;
+    var availH = Math.max(64, H - top - 14);
+    var rowH = Math.max(64, Math.min(112, Math.floor(availH / subs.length)));
+    var maxN = Math.min(subs.length, Math.max(1, Math.floor(availH / 64)));
+    var y0 = top + 20, y1 = top + (maxN - 1) * rowH + 20;
+
+    // 分叉点 = spawn_subagents 那一步
+    var si = -1;
     for (i = 0; i < (tl.steps || []).length; i++) {
-      var lb = String(tl.steps[i].label || "");
-      if (lb.indexOf("spawn_subagents") >= 0 || lb.indexOf("并行") >= 0) si = i;
+      var lb = String(tl.steps[i].label || "") + " " + String(tl.steps[i].text || "");
+      if (lb.indexOf("spawn_subagents") >= 0 || lb.indexOf("并行") >= 0 || lb.indexOf("子智能体") >= 0) si = i;
     }
-    var sx = 0, sy = 0;
+    var sx = -1, sy = -1;
     if (si >= 0) {
       var g = geo("full", W, H, si, yBase, 58, xf);
       sx = g.x + 26;
       sy = g.y - st.scroll;
     }
+
+    // 树干：分叉横线 + 竖脊
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#6366f1";
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 2.5;
+    if (sx >= 0 && sy > -40 && sy < H + 40) {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(spineX, sy);
+      ctx.stroke();
+      var spTop = Math.min(sy, y0), spBot = Math.max(sy, y1);
+      ctx.beginPath();
+      ctx.moveTo(spineX, spTop);
+      ctx.lineTo(spineX, spBot);
+      ctx.stroke();
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = "#6366f1";
+      ctx.beginPath();
+      ctx.arc(spineX, sy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(spineX, y0);
+      ctx.lineTo(spineX, y1);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // 右上角：树的标题（画布太矮时省掉，免得压住分支）
+    if (!tiny) {
+      ctx.textAlign = "right";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = "600 12px " + FONT;
+      ctx.fillStyle = "#64748b";
+      ctx.fillText("⑂ 并行调度 · " + subs.length + " 个子智能体", W - 20, 34);
+    }
+
     for (i = 0; i < maxN; i++) {
       var s = subs[i];
       var y = top + i * rowH;
       var cy = y + 20;
       var col = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : "#6366f1");
-      if (si >= 0 && sy > -30 && sy < H + 30) {
-        ctx.strokeStyle = col;
-        ctx.globalAlpha = 0.5;
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.bezierCurveTo(sx + (bx - sx) * 0.55, sy, bx - 46, cy, bx, cy);
+      var sel = S.selSub === s.id;
+
+      // 选中的分支：整行浅底高亮
+      if (sel) {
+        ctx.fillStyle = "rgba(99,102,241,.09)";
+        ctx.strokeStyle = "rgba(99,102,241,.45)";
+        ctx.lineWidth = 1.5;
+        rrect(ctx, bx - 20, y - 4, W - (bx - 20) - 8, rowH - 4, 10);
+        ctx.fill();
         ctx.stroke();
-        ctx.globalAlpha = 1;
       }
-      ctx.fillStyle = s.state === "error" ? "#fef2f2" : (s.state === "done" ? "#f0fdf4" : "#f8fafc");
-      ctx.strokeStyle = s.state === "error" ? "#fca5a5" : (s.state === "done" ? "#86efac" : "#cbd5e1");
-      ctx.lineWidth = 1.5;
-      rrect(ctx, bx, y, bw, rowH - 8, 10);
-      ctx.fill();
+
+      // 肘线：树干 → 分支节点
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(spineX, cy);
+      ctx.lineTo(bx - 13, cy);
       ctx.stroke();
+      ctx.globalAlpha = 1;
 
-      ctx.textAlign = "left";
-      ctx.textBaseline = "alphabetic";
-      ctx.font = "700 13px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
-      ctx.fillStyle = "#1e293b";
-      var ico = s.state === "error" ? "⚠ " : (s.state === "done" ? "✓ " : "⏳ ");
-      ctx.fillText(fitText(ctx, ico + String(s.name || "子智能体"), bw - 64), bx + 10, y + 16);
-      ctx.font = "11px 'Microsoft YaHei',system-ui,sans-serif";
-      ctx.fillStyle = "#64748b";
-      ctx.textAlign = "right";
-      ctx.fillText(s.ms ? (s.ms / 1000).toFixed(1) + "s" : "", bx + bw - 10, y + 16);
-
-      var pct = (s.state === "done" || s.state === "error") ? 1 : Math.min(0.92, 0.06 + (s.steps ? s.steps.length : 0) * 0.14);
-      ctx.fillStyle = "#e2e8f0";
-      ctx.fillRect(bx + 10, y + 20, bw - 20, 4);
+      // 分支节点（圆）
+      ctx.beginPath();
+      ctx.arc(bx, cy, 13, 0, Math.PI * 2);
+      ctx.fillStyle = s.state === "error" ? "#fee2e2" : (s.state === "done" ? "#dcfce7" : "#eef2ff");
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = col;
+      ctx.stroke();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "700 12px " + FONT;
       ctx.fillStyle = col;
-      ctx.fillRect(bx + 10, y + 20, (bw - 20) * pct, 4);
+      ctx.fillText(s.state === "error" ? "!" : (s.state === "done" ? "✓" : String(i + 1)), bx, cy + 1);
+      ctx.textBaseline = "alphabetic";
 
+      // 名字 + 耗时/步数
+      ctx.textAlign = "left";
+      ctx.font = "700 13px " + FONT;
+      ctx.fillStyle = "#1e293b";
+      ctx.fillText(fitText(ctx, String(s.name || "子智能体"), W - bx - 110), bx + 20, cy - 1);
+      ctx.textAlign = "right";
+      ctx.font = "11px " + FONT;
+      ctx.fillStyle = "#64748b";
       var stps = s.steps || [];
-      var dotY = y + 32;
-      var maxDots = Math.min(stps.length, Math.max(1, Math.floor((bw - 20) / 12)));
-      for (var d = 0; d < maxDots; d++) {
-        var q = stps[d];
+      ctx.fillText((s.ms ? (s.ms / 1000).toFixed(1) + "s · " : "") + stps.length + " 步", W - 16, cy - 1);
+
+      // 进度条
+      var pct = (s.state === "done" || s.state === "error") ? 1 : Math.min(0.92, 0.06 + stps.length * 0.14);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(bx + 20, cy + 5, W - 16 - (bx + 20), 4);
+      ctx.fillStyle = col;
+      ctx.fillRect(bx + 20, cy + 5, (W - 16 - (bx + 20)) * pct, 4);
+
+      // 分步链：每个步骤一个圆点，沿横线排开
+      var chainY = cy + 26;
+      var x0 = bx + 20;
+      var xEnd = W - 16;
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x0, chainY);
+      ctx.lineTo(xEnd, chainY);
+      ctx.stroke();
+      var stepW = 15;
+      var maxDots = Math.max(1, Math.floor((xEnd - x0 - 10) / stepW));
+      var nd = Math.min(stps.length, maxDots);
+      for (j = 0; j < nd; j++) {
+        var q = stps[j];
+        var dx = x0 + 8 + j * stepW;
+        var isCur = (j === stps.length - 1 && s.state === "run");
+        if (q.state === "error") ctx.fillStyle = "#dc2626";
+        else if (isCur) ctx.fillStyle = "#6366f1";
+        else if (s.state === "done") ctx.fillStyle = "#16a34a";
+        else ctx.fillStyle = "#94a3b8";
         ctx.beginPath();
-        ctx.arc(bx + 14 + d * 12, dotY, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = q.state === "error" ? "#dc2626" : (d === stps.length - 1 && s.state === "run" ? "#6366f1" : "#94a3b8");
+        ctx.arc(dx, chainY, isCur ? 4.5 : 3.5, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.textAlign = "left";
-      ctx.font = "11.5px 'Microsoft YaHei',system-ui,sans-serif";
-      ctx.fillStyle = "#475569";
+      if (stps.length > nd) {
+        ctx.textAlign = "left";
+        ctx.font = "10.5px " + FONT;
+        ctx.fillStyle = "#64748b";
+        ctx.fillText("+" + (stps.length - nd), x0 + 8 + nd * stepW, chainY + 3);
+      }
+
+      // 当前步骤文字
       var cur = stps.length ? String(stps[stps.length - 1].text || "") : "等待开始…";
       if (s.state === "done" && s.answer) cur = String(s.answer).replace(/\s+/g, " ");
       if (s.state === "error") cur = s.error || cur;
-      ctx.fillText(fitText(ctx, cur, bw - 20), bx + 10, dotY + 14);
+      ctx.textAlign = "left";
+      ctx.font = "11.5px " + FONT;
+      ctx.fillStyle = s.state === "error" ? "#dc2626" : "#475569";
+      ctx.fillText(fitText(ctx, cur, W - 16 - x0), x0, chainY + 17);
     }
     if (subs.length > maxN) {
       ctx.textAlign = "left";
-      ctx.font = "11px 'Microsoft YaHei',system-ui,sans-serif";
+      ctx.font = "11px " + FONT;
       ctx.fillStyle = "#64748b";
-      ctx.fillText("+" + (subs.length - maxN) + " 个子智能体", bx + 10, top + maxN * rowH + 12);
+      ctx.fillText("+" + (subs.length - maxN) + " 个子智能体（在列表里查看全部）", bx - 20,
+        Math.min(H - 6, top + maxN * rowH + 8));
+    }
+  }
+
+  // ★ 2026-12-20：小画布（mini）里子智能体的状态条：⑂ N 个子智能体 + 每个一个状态点
+  function drawMiniSubs(ctx, tl) {
+    var subs = tl.subs || [];
+    var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+    var i;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = "600 11px " + FONT;
+    ctx.fillStyle = "#64748b";
+    ctx.fillText("⑂ " + subs.length + " 个子智能体", 8, 14);
+    var x = 8 + ctx.measureText("⑂ " + subs.length + " 个子智能体").width + 8;
+    for (i = 0; i < subs.length && i < 10; i++) {
+      var s = subs[i];
+      ctx.beginPath();
+      ctx.arc(x, 10, 4, 0, Math.PI * 2);
+      ctx.fillStyle = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : "#6366f1");
+      ctx.fill();
+      x += 12;
     }
   }
 
@@ -397,7 +544,7 @@
 
     // 内容少时整体垂直居中（full 模式）；mini 模式按画布宽度把节点铺开
     var yBase = 84;
-    if (mode === "full") yBase = Math.max(84, Math.round((H - n * 96) / 2) - 24);
+    if (mode === "full") yBase = Math.max(104, Math.round((H - n * 96) / 2) - 24);
     var gap = 58;
     if (mode === "mini") gap = clamp(Math.round((W - 88) / Math.max(n - 1, 1)), 58, 210);
 
@@ -421,16 +568,6 @@
           ctx.beginPath(); ctx.arc(gx, gy, 1, 0, Math.PI * 2); ctx.fill();
         }
       }
-    }
-
-    if (mode === "full") {
-      // 左上角标题（固定不随内容滚动）
-      ctx.textAlign = "left";
-      ctx.textBaseline = "alphabetic";
-      ctx.font = "600 15px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
-      ctx.fillStyle = "#94a3b8";
-      var ttl = "🎬 沙箱画布" + (tl && tl.prompt ? " · " + String(tl.prompt).replace(/\s+/g, " ").slice(0, 36) : "");
-      ctx.fillText(ttl, 26, 34);
     }
 
     if (!n) {
@@ -486,19 +623,32 @@
     }
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
     ctx.restore();
-    if (hasSubs) drawBranches(ctx, W, H, tl, clock, st, xf, yBase);
 
     if (mode === "full") {
-      // 左上：有标红步骤时给一个醒目的红字计数
+      // ★ 2026-12-20：顶部固定信息条 —— 先把滚动上来的内容盖住再写标题，
+      //   否则「标红 N 步」会和滚到上面的步骤文字叠在一起（看着很乱）。
+      ctx.fillStyle = "#fbf9f3";
+      ctx.fillRect(0, 0, W, 74);
+      ctx.fillStyle = "rgba(15,23,42,.08)";
+      ctx.fillRect(0, 73, W, 1);
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = "600 15px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      var ttl = "🎬 沙箱画布" + (tl && tl.prompt ? " · " + String(tl.prompt).replace(/\s+/g, " ").slice(0, 36) : "");
+      ctx.fillText(fitText(ctx, ttl, W - 260), 26, 32);
       var redN = 0;
       for (i = 0; i < n; i++) if (steps[i].red && prog[i] > 0) redN++;
       if (redN) {
-        ctx.textAlign = "left";
-        ctx.textBaseline = "alphabetic";
         ctx.font = "700 15px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
         ctx.fillStyle = "#dc2626";
-        ctx.fillText("⚠ 标红 " + redN + " 步（模型在这一步犯了错）", 26, 58);
+        ctx.fillText("⚠ 标红 " + redN + " 步（模型在这一步犯了错）", 26, 56);
       }
+    }
+    if (hasSubs) drawBranches(ctx, W, H, tl, clock, st, xf, yBase);
+    if (mode === "mini" && tl && tl.subs && tl.subs.length) drawMiniSubs(ctx, tl);
+
+    if (mode === "full") {
       // 右下角：步数（淡淡的，压住留白）
       ctx.textAlign = "right";
       ctx.textBaseline = "alphabetic";
@@ -608,8 +758,8 @@
             '<option value="4">4×</option>' +
           '</select>' +
           '<button class="sbx-btn" data-a="size" type="button" title="卡片 / 全屏">▭ 卡片</button>' +
-          '<label class="sbx-btn sbx-chk" title="任务进行时边跑边录，结束后可直接导出"><input type="checkbox" data-a="rec"> ⏺ 自动录像</label>' +
-          '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出录像</button>' +
+           '<label class="sbx-btn sbx-chk" title="自动录像：任务进行时边跑边录，结束后可直接导出"><input type="checkbox" data-a="rec"> ⏺ 录像</label>' +
+           '<button class="sbx-btn" data-a="export" type="button" title="导出过程录像（webm）">⬇ 导出</button>' +
           '<button class="sbx-btn sbx-x" data-a="close" type="button">✕ 退出</button>' +
         '</div>' +
         '<div class="sbx-subs" hidden></div>' +
@@ -622,6 +772,7 @@
     var cv = mask.querySelector(".sbx-cv");
     S.ov = {
       mask: mask,
+      panel: mask.querySelector(".sbx-panel"),
       cv: cv,
       ctx: cv.getContext("2d"),
       sub: mask.querySelector(".sbx-sub"),
@@ -662,6 +813,21 @@
       } else if (a === "export") {
         exportVideo();
       }
+    });
+    // ★ 2026-12-20：点子智能体列表里的一行 → 展开/收起详情 + 画布上高亮那条分支
+    S.ov.subs.addEventListener("click", function (e) {
+      var row = (e.target && e.target.closest) ? e.target.closest(".sbx-srow") : null;
+      if (!row) return;
+      var id = row.getAttribute("data-sid");
+      var tl = S.ovTl;
+      if (!tl || !tl.subs) return;
+      var found = null, i;
+      for (i = 0; i < tl.subs.length; i++) if (tl.subs[i].id === id) { found = tl.subs[i]; break; }
+      if (!found) return;
+      found._open = !found._open;
+      S.selSub = found._open ? id : null;
+      renderSubs(tl);
+      kick();
     });
     S.ov.selSpeed.addEventListener("change", function () {
       if (S.ovState) S.ovState.speed = parseFloat(this.value) || 1;
@@ -711,6 +877,9 @@
     var t = tl || S.tl || loadLast();
     if (!t) { toast("还没有沙箱过程 —— 先让 AI 干点活吧"); return; }
     S.ovTl = t;
+    S.selSub = null;
+    // 每次打开浮层，子智能体列表都从「收起」开始
+    if (t.subs) for (var si2 = 0; si2 < t.subs.length; si2++) t.subs[si2]._open = false;
     S.ovState = { replay: !t.live, clock: 0, playing: true, speed: 1, scroll: 0 };
     S.ov.mask.hidden = false;
     _prevKey = "";
@@ -1082,35 +1251,59 @@
     kick();
   }
 
+  // ★ 2026-12-20：子智能体「列表」—— 一行一个（状态 / 名字 / 进度条 / 步数·耗时 / ▸），
+  //   点一行展开它的全部步骤 + 结论 + 错误（详情），同时画布上高亮对应分支（S.selSub）。
   function renderSubs(tl) {
     var ov = S.ov;
     if (!ov || !ov.subs) return;
     var subs = (tl && tl.subs) || [];
     if (!subs.length) { ov.subs.hidden = true; ov.subs.innerHTML = ""; return; }
     ov.subs.hidden = false;
-    var h = "";
-    for (var i = 0; i < subs.length; i++) {
+    var run = 0, ok = 0, err = 0, i, j;
+    for (i = 0; i < subs.length; i++) {
+      if (subs[i].state === "error") err++;
+      else if (subs[i].state === "done") ok++;
+      else run++;
+    }
+    var sum = [];
+    if (run) sum.push("进行中 " + run);
+    if (ok) sum.push("完成 " + ok);
+    if (err) sum.push("失败 " + err);
+    var h = '<div class="sbx-slhd">🧩 子智能体 ' + subs.length + ' 个' +
+            '<span class="sbx-slst">' + sum.join(" · ") + '</span>' +
+            '<span class="sbx-sltip">点一行展开详情</span></div>';
+    for (i = 0; i < subs.length; i++) {
       var s = subs[i];
       var cls = s.state === "error" ? "err" : (s.state === "done" ? "ok" : "run");
       var ico = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
       var stps = s.steps || [];
-      // 进度：完成/失败 100%；运行中按已走步骤估算（没有总数，给到 92% 封顶）
       var pct = (cls === "ok" || cls === "err") ? 100 : Math.min(92, 8 + stps.length * 14);
-      var sh = "";
-      var from = Math.max(0, stps.length - 8);
-      for (var j = from; j < stps.length; j++) {
-        var q = stps[j];
-        var sc = q.state === "error" ? "err" : (j === stps.length - 1 && cls === "run" ? "cur" : "ok");
-        sh += '<div class="sbx-step ' + sc + '">' + sbxEsc(q.text) + "</div>";
+      var open = !!s._open;
+      h += '<div class="sbx-srow ' + cls + (open ? " open" : "") + '" data-sid="' + sbxEsc(s.id) + '">' +
+             '<span class="sbx-sic">' + ico + '</span>' +
+             '<span class="sbx-sname">' + sbxEsc(s.name || "子智能体") + '</span>' +
+             '<span class="sbx-spbar"><i class="' + cls + '" style="width:' + pct + '%"></i></span>' +
+             '<span class="sbx-smeta">' + stps.length + ' 步' + (s.ms ? ' · ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</span>' +
+             '<span class="sbx-scar">' + (open ? "▾" : "▸") + '</span>' +
+           '</div>';
+      if (open) {
+        var stt = cls === "err" ? "失败" : (cls === "ok" ? "已完成" : "进行中");
+        h += '<div class="sbx-sdet">' +
+             '<div class="sbx-sdmeta">状态：' + stt + ' · 步骤 ' + stps.length +
+               (s.ms ? ' · 耗时 ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</div>';
+        if (stps.length) {
+          for (j = 0; j < stps.length; j++) {
+            var q = stps[j];
+            h += '<div class="sbx-sdstep' + (q.state === "error" ? " err" : "") + '"><b>' + (j + 1) + '.</b>' +
+                 sbxEsc(q.text) + '</div>';
+          }
+        } else {
+          h += '<div class="sbx-sdstep">还没有步骤…</div>';
+        }
+        if (s.answer) h += '<div class="sbx-sdans"><b>结论</b>' + sbxEsc(s.answer) + '</div>';
+        if (s.error) h += '<div class="sbx-sderr"><b>错误</b>' + sbxEsc(s.error) + '</div>';
+        h += '</div>';
       }
-      var t = s.state === "error" ? (s.error || s.text)
-        : (s.state === "done" ? (s.answer || s.text) : (s.text || "…"));
-      h += '<div class="sbx-subcard ' + cls + '">' +
-           '<div class="sbx-sn">' + ico + " " + sbxEsc(s.name) +
-           "<span>" + (s.ms ? (s.ms / 1000).toFixed(1) + "s" : "") + "</span></div>" +
-           '<div class="sbx-pbar"><i class="' + cls + '" style="width:' + pct + '%"></i></div>' +
-           '<div class="sbx-steps">' + (sh || '<div class="sbx-step cur">等待开始…</div>') + "</div>" +
-           '<div class="sbx-st">' + sbxEsc(String(t || "").slice(0, 120)) + "</div></div>";
     }
     ov.subs.innerHTML = h;
   }
@@ -1134,13 +1327,13 @@
   var _docTimer = 0, _docLastHtml = "";
   function stopDocTimer() { if (_docTimer) { clearInterval(_docTimer); _docTimer = 0; } }
 
-  // ★ 2026-12-20：Word 真实界面预览 —— docx → 后端渲染成 HTML → iframe（像 Word 里那样一张白纸）。
-  //   任务进行中每 1.2 秒重拉一次：文档一改，预览跟着变（实时）。
-  function showWordPrev(ov, a, tl) {
+  // ★ 2026-12-20：成品真实界面预览 —— docx / pptx / xlsx → 后端渲染成 HTML → iframe。
+  //   任务进行中每 1.2 秒重拉一次：文件一改，预览跟着变（实时）。
+  function showDocPrev(ov, a, tl) {
     stopDocTimer();
     var fr = document.createElement("iframe");
     fr.className = "sbx-word";
-    fr.setAttribute("title", a.title || "Word 预览");
+    fr.setAttribute("title", a.title || "成品预览");
     ov.prev.appendChild(fr);
     _docLastHtml = "";
     var rel = a.path;
@@ -1158,24 +1351,48 @@
     if (tl && tl.live) _docTimer = setInterval(load, 1200);
   }
 
+  // ★ 2026-12-20：成品优先 —— Word / PPT / Excel / 图片 才算「成品」；
+  //   代码只是过程产物，只有没有别的成品时才显示它。
+  function pickArt(arts) {
+    for (var i = arts.length - 1; i >= 0; i--) {
+      var x = arts[i];
+      if (x && x.type !== "code" && x.type !== "map") return x;
+    }
+    return arts.length ? arts[arts.length - 1] : null;
+  }
+
+  function docKind(path) {
+    if (/\.docx$/i.test(path || "")) return "Word";
+    if (/\.pptx$/i.test(path || "")) return "PPT";
+    if (/\.xlsx$/i.test(path || "")) return "Excel";
+    return "";
+  }
+
   function renderPrev(tl) {
     var ov = S.ov;
     if (!ov || !ov.prev || ov.mask.hidden) return;
     var arts = (tl && tl.artifacts) || [];
-    var a = arts[arts.length - 1];
-    if (!a) { ov.prev.hidden = true; _prevKey = ""; stopDocTimer(); return; }
+    var a = pickArt(arts);
+    if (!a) {
+      ov.prev.hidden = true; _prevKey = ""; stopDocTimer();
+      if (ov.panel) ov.panel.classList.remove("has-prev");
+      return;
+    }
     var key = (a.type || "") + "|" + (a.title || "") + "|" + (a.path || "") + "|" + (a.thumb || "");
     if (key === _prevKey && !ov.prev.hidden) return;
     _prevKey = key;
     stopDocTimer();
     ov.prev.hidden = false;
+    if (ov.panel) ov.panel.classList.add("has-prev");
     ov.prev.innerHTML = "";
+    var kind = docKind(a.path);
     var hd = document.createElement("div");
     hd.className = "sbx-prev-t";
-    hd.textContent = "🧩 成品预览 · " + (a.title || a.path || a.type || "");
+    hd.textContent = "🧩 成品预览" + (kind ? " · " + kind : (a.type === "code" ? " · 代码" : ""))
+      + " · " + (a.title || a.path || a.type || "");
     ov.prev.appendChild(hd);
-    if ((a.type === "doc" || /\.docx$/i.test(a.path || "")) && a.path) {
-      showWordPrev(ov, a, tl);
+    if (kind) {
+      showDocPrev(ov, a, tl);
       return;
     }
     if (a.thumb) {

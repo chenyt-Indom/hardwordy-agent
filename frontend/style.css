@@ -2875,7 +2875,9 @@ select.pill-select option {
   color: #9a9aa2;
   flex: 1;
   min-width: 0;
-  word-break: break-all;
+  /* 2026-12-20：break-all 会把 SQLite 拆成 S + QLite —— 改成只在放不下时才断词 */
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 .st-hint {
   color: #f0b34a;
@@ -3814,6 +3816,8 @@ html[data-theme="light"] body {
    侧栏里一直展开会把下方内容顶到很远处。改成点标题折叠、默认收起；
    收起时标题右侧仍显示「N 条 · 最近 04:37:35 全绿」，信息不丢。 */
 .st-cache-head { display: flex; align-items: center; gap: 6px; }
+/* 2026-12-20：.dl-mini 带 flex:1，在侧栏里被挤窄 → 「清空」被拆成竖排两行 */
+#stCacheClear { flex: none; white-space: nowrap; }
 .st-cache-title {
   flex: 1 1 auto;
   display: flex;
