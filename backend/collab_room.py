@@ -361,15 +361,31 @@ def triage(text: str) -> dict:
     return {"need": False, "reason": "单一问题，主智能体直接处理即可"}
 
 
+_HANDLED_LOCK = threading.Lock()
+_LAST_HANDLED = {"text": "", "t": 0.0, "tr": None}
+
+
 def on_user_task(text: str, mid: bool = False) -> dict | None:
     """用户发来一条任务：写「老板」消息 + 主智能体分诊结论。同一条 15 秒内不重复记。
 
     ★ 2026-12-23（用户要求）：mid=True = 用户是在**上一轮还没做完时**发来的调整指令 ——
       不重洗在岗名单（员工继续干）、不清记忆，主智能体按新要求调整任务。
+
+    ★ 2026-12-20（修 bug）：同一条老板消息会被调用两次 —— 协作室 /room/send（带 mid）
+      一次、主对话入口（不带 mid）又一次。第二次会重走「延续判定」，实测把刚在岗的
+      员工误清空（「@主智能体 其他智能体怎么不见了？」那次）。这里做成幂等：
+      同一条消息 30 秒内只处理一次，第二次直接返回上次的分诊结果。
     """
     t = _clip(text, 300)
     if not t:
         return None
+    _now0 = time.time()
+    with _HANDLED_LOCK:
+        if _LAST_HANDLED.get("text") == t and _now0 - float(_LAST_HANDLED.get("t") or 0) < 30:
+            return _LAST_HANDLED.get("tr")
+        _LAST_HANDLED["text"] = t
+        _LAST_HANDLED["t"] = _now0
+        _LAST_HANDLED["tr"] = None
     try:
         # 去重：协作室输入框刚发过同一条（前端已写），就别再写一遍「老板」消息
         dup = False
@@ -439,6 +455,9 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
                 ack_mentions(t, _ms or None)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room ack_mentions 失败", exc_info=True)
+        with _HANDLED_LOCK:
+            if _LAST_HANDLED.get("text") == t:
+                _LAST_HANDLED["tr"] = tr
         return tr
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room on_user_task 失败", exc_info=True)
@@ -814,6 +833,10 @@ def looks_new_task(t: str) -> bool:
         return False
     if len(s) < 6 and ("继续" in s or "下一步" in s or "再来" in s):
         return False
+    # ★ 2026-12-20：@主智能体 的疑问句（如「@主智能体 其他智能体怎么不见了？」）是提问，
+    #   不是新任务 —— 绝不能因此把在岗员工清空。
+    if s.startswith("@主智能体") and (s.endswith("？") or s.endswith("?")):
+        return False
     return True
 
 
@@ -835,15 +858,43 @@ _CONT_COV_MIN = 0.34      # 词面覆盖率 ≥ 这个值 → 算延续（embedd
 
 
 def _last_boss_text(cur: str) -> str:
-    """上一条老板消息（排除当前这条）—— 判断本轮是不是上一轮延续的基准。"""
+    """上一条老板消息（排除当前这条）—— 判断本轮是不是上一轮延续的基准。
+
+    ★ 2026-12-20（修 bug）：不能只看 recent(limit=80) —— 主智能体干活时的 work/patch
+      流式消息动辄上百条，会把上一条老板消息挤出窗口（实测它在倒数第 107 条），
+      于是误判「没有上一轮记录 → 按新任务处理」把在岗员工清空。
+      改成从 room.jsonl 尾部倒着读，直到找到上一条 user 消息（最多回看 4MB）。
+    """
     try:
         c = str(cur or "").strip()
-        for m in reversed(recent(limit=80)):
-            if m.get("kind") != "user":
-                continue
-            t = str(m.get("text") or "").strip()
-            if t and t != c:
-                return t
+        p = room_path()
+        if not os.path.exists(p):
+            return ""
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            for chunk in (262144, 1048576, 4194304):
+                n = min(size, chunk)
+                f.seek(size - n)
+                raw = f.read().decode("utf-8", "ignore")
+                lines = raw.splitlines()
+                if n < size and lines:
+                    lines = lines[1:]          # 第一行可能被截断，丢掉
+                for ln in reversed(lines):
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    try:
+                        o = json.loads(ln)
+                    except Exception:                   # noqa: BLE001
+                        continue
+                    if o.get("kind") != "user":
+                        continue
+                    t = str(o.get("text") or "").strip()
+                    if t and t != c:
+                        return t
+                if n >= size:
+                    break
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 取上一条老板消息失败", exc_info=True)
     return ""
