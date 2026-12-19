@@ -48,6 +48,10 @@ _SIMPLE = (
 
 
 def _data_dir() -> str:
+    # 测试 / 模拟可以设 HARWORDY_SANDBOX_DATA 指向临时目录，避免污染真实协作室数据
+    _env = os.environ.get("HARWORDY_SANDBOX_DATA", "").strip()
+    if _env:
+        return _env
     try:
         from . import config
         return str(config.data("data"))
