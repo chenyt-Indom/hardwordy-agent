@@ -232,18 +232,50 @@ def _add_runs(p, text, size, color, font, bold=False, italic=False):
 
 
 def _bullets_of(items):
-    """把要点规整成 [(层级, 文本)]。层级靠前导缩进 / 短横线判断。"""
+    """把要点规整成 [(层级, 文本)]。层级靠前导缩进 / 短横线判断。
+
+    ⚠️ 2026-12-20 修（用户报「Word 排版全乱了」）：`items` 可能是**一整段
+    字符串**（模型把 text 塞进 items，或把整段话当列表传）。以前直接
+    `for it in items` 会**按字符遍历** —— 一份 4 天行程被拆成 1600+ 个
+    「• 字」的单字段落，排版全毁。字符串一律按**行**拆；万一收到的已经是
+    「被按字符拆开的列表」（绝大多数元素只有 1 个字），先合并回整段再按行拆。
+    """
+    if isinstance(items, dict):
+        items = [items]
+    if isinstance(items, str):
+        items = re.split(r"\r?\n", items)
+    elif not isinstance(items, (list, tuple)):
+        items = [items] if items else []
+    # 兜底：["2","0",":","0","0",...] 这种被拆碎的单字列表 → 合并回整段
+    _vals = [it for it in items if it not in (None, "")]
+    if len(_vals) >= 8:
+        _lens = [len(str(it.get("text") if isinstance(it, dict) else it).strip())
+                 for it in _vals]
+        # 1 字碎片（80% 以上）或 2 字碎片（80% 以上）都算「被按字符拆开」——
+        # 后者是 ordered 列表的常见形态：["第一","天上","午小",…]。
+        if sum(1 for L in _lens if L <= 2) >= max(8, int(len(_lens) * 0.8)):
+            items = ["".join(str(it.get("text") if isinstance(it, dict) else it)
+                             for it in _vals)]
     out = []
     for it in items or []:
         if isinstance(it, dict):
-            txt, lvl = str(it.get("text") or ""), int(it.get("level") or 0)
+            lvl = int(it.get("level") or 0)
+            lines = re.split(r"\r?\n", str(it.get("text") or ""))
         else:
-            raw = str(it or "")
-            lvl = 1 if re.match(r"^\s{2,}|^\s*[-–—•]\s", raw) else 0
-            txt = re.sub(r"^\s{2,}|^\s*[-–—•]\s", "", raw)
-        txt = txt.strip()
-        if txt:
-            out.append((min(lvl, 2), txt))
+            lvl = 0
+            lines = re.split(r"\r?\n", str(it or ""))
+        for ln in lines:
+            lv = lvl or (1 if re.match(r"^\s{2,}|^\s*[-–—•]\s", ln) else 0)
+            # ⚠️ 循环剥离：模型常写「  - 上午：抵达」这种「缩进 + 短横线 + 编号」叠加，
+            #    只剥一层会残留 "- " 直接印进正文（子智能体实测复现）。
+            txt = ln.strip()
+            while True:
+                new = re.sub(r"^(?:[-–—•]\s*|\d+[.、)）]\s*)", "", txt).strip()
+                if new == txt:
+                    break
+                txt = new
+            if txt:
+                out.append((min(lv, 2), txt))
     return out
 
 
@@ -276,6 +308,12 @@ def _render_heading(doc, b, ctx, level):
     color = st.get("color") or (ctx["th"]["head"] if level <= 2 else ctx["th"]["text"])
     p = doc.add_paragraph()
     _spacing(p, before=16 if level == 1 else 12, after=7, line=1.25)
+    # ⚠️ 标题和下一段绑在同一页（keepNext）—— 否则会出现「标题孤零零落在页末、
+    #    正文全被推到下一页」（子智能体逐页看图时在 P3 抓到）。
+    try:
+        p.paragraph_format.keep_with_next = True
+    except Exception:
+        logger.debug("silent-except", exc_info=True)
     if st.get("align"):
         p.alignment = _ALIGN.get(st["align"], WD_ALIGN_PARAGRAPH.LEFT)
     _add_runs(p, text, size, color, ctx["head_font"], bold=True)
@@ -434,6 +472,72 @@ def _render_table(doc, b, ctx):
                       ctx["th"]["text"], ctx["body_font"])
             if ri % 2 == 1:
                 _shade(c._tc.get_or_add_tcPr(), st.get("zebra") or "F7F9FB")
+    # ── 表格排版打磨（子智能体逐页看图提的 3 条）──────────────────────────
+    # ① 列宽按内容分配（以前 python-docx 默认**均分**：「当天主线」这种长列被
+    #    挤成 2~3 行，日期列反而空着）
+    # ② 首行设 tblHeader → 表格跨页时表头自动重复
+    # ③ 整列都是数字的列右对齐
+    try:
+        all_rows = ([header] if header else []) + rows
+        needs = []
+        for i in range(ncol):
+            # 每列「装得下最长一行」需要多宽（cm）：中文 0.37 / 英文数字 0.20 + 内边距
+            need = 0.0
+            for r in all_rows:
+                if i >= len(r):
+                    continue
+                s = str(r[i])
+                cjk = sum(1 for ch in s if ord(ch) > 0x2E7F)
+                need = max(need, cjk * 0.37 + (len(s) - cjk) * 0.20 + 0.25)
+            needs.append(max(1.5, need))
+        tot_w = 16.0                      # 版心宽 cm
+        if sum(needs) > tot_w:
+            # ⚠️ 装不下时**只从最宽那列里扣**（那列文字最长、最经得起折行），
+            #    不能等比缩 —— 等比缩会把「日期」「住哪儿」这种短列也压窄，
+            #    出现「12/31 周四 / 夜」「（第 1 / 晚）」这种孤字折行。
+            widths = list(needs)
+            while sum(widths) > tot_w:
+                i = max(range(len(widths)), key=lambda j: widths[j])
+                cut = min(sum(widths) - tot_w, widths[i] - 1.5)
+                if cut <= 0:
+                    break
+                widths[i] -= cut
+        else:                             # 有富余 → 等比放大（列间仍成比例）
+            k = tot_w / sum(needs)
+            widths = [n * k for n in needs]
+        for i, w in enumerate(widths):
+            t.columns[i].width = Cm(w)
+        for r_i, row in enumerate(t.rows):
+            for c_i, c in enumerate(row.cells):
+                if c_i < len(widths):
+                    c.width = Cm(widths[c_i])
+            # 行内不跨页断开（避免一行被拆成两半）
+            try:
+                trPr = row._tr.get_or_add_trPr()
+                if trPr.find(qn("w:cantSplit")) is None:
+                    trPr.append(OxmlElement("w:cantSplit"))
+            except Exception:
+                logger.debug("silent-except", exc_info=True)
+        if header and t.rows:
+            try:
+                trPr = t.rows[0]._tr.get_or_add_trPr()
+                if trPr.find(qn("w:tblHeader")) is None:
+                    trPr.append(OxmlElement("w:tblHeader"))
+            except Exception:
+                logger.debug("silent-except", exc_info=True)
+        # 数字列右对齐（该列 ≥70% 的非空值是数字 / 区间 / 金额就算 ——
+        # 以前要求 100%，只要混进一个「未核实」「（估算）」整列就失效）
+        _NUMCOL = re.compile(r"^[\s\d.,%％–—\-~～+＋/／()（）×xX元万亿]*$")
+        for c_i in range(ncol):
+            vals = [str(r[c_i]).strip() for r in rows if c_i < len(r) and str(r[c_i]).strip()]
+            if len(vals) >= 2:
+                hit = sum(1 for v in vals if _NUMCOL.match(v) and any(ch.isdigit() for ch in v))
+                if hit >= max(2, int(len(vals) * 0.7)):
+                    for row in t.rows[1:]:
+                        for pr in row.cells[c_i].paragraphs:
+                            pr.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    except Exception:
+        logger.debug("silent-except", exc_info=True)
     p = doc.add_paragraph()
     _spacing(p, before=0, after=8, line=1.0)
 
@@ -915,6 +1019,134 @@ def expand_text_blocks(blocks):
     return out
 
 
+def check_docx_layout(path):
+    """生成后**回读成品**做排版体检（用户 2026-12-20：成品必须自己看过再交付）。
+
+    返回 {'ok': bool, 'issues': [{'level','code','msg'}], 'stats': {...}}。
+    ok=False 表示有硬伤（交付前必须修）；warn 只提示不拦。
+    """
+    issues = []
+    stats = {}
+    try:
+        doc = Document(str(path))
+    except Exception as e:                                   # noqa: BLE001
+        return {"ok": False, "stats": {},
+                "issues": [{"level": "error", "code": "open",
+                            "msg": "打不开文档：%s" % e}]}
+    sec = doc.sections[0] if doc.sections else None
+    usable = 16.0
+    if sec is not None:
+        try:
+            usable = float(sec.page_width - sec.left_margin - sec.right_margin) / 360000.0
+        except Exception:                                    # noqa: BLE001
+            logger.debug("silent-except", exc_info=True)
+    paras = doc.paragraphs
+    n_par = len(paras)
+    stats["paragraphs"] = n_par
+    stats["tables"] = len(doc.tables)
+
+    # 1) 列表被按字符拆开（最严重：整篇变成「• 字」）
+    # ⚠️ 2026-12-20 补（子智能体实测抓到漏检）：ordered 列表拆碎后是
+    #    「1. 第」「2. 天」「3. 上」这种 **编号 + 1~2 字**，以前只认「• 」「– 」
+    #    前缀，整类坏文档直接放过。这里把编号前缀一起统计。
+    short_bullets = [p for p in paras
+                     if p.text.strip().startswith(("• ", "– "))
+                     and len(p.text.strip()) <= 4]
+    _ORD = re.compile(r"^\d+[.、)）]\s*\S")
+    short_ordered = [p for p in paras
+                     if _ORD.match(p.text.strip()) and len(p.text.strip()) <= 5]
+    stats["char_bullets"] = len(short_bullets)
+    stats["char_ordered"] = len(short_ordered)
+    if len(short_bullets) >= 10 and len(short_bullets) >= max(10, n_par * 0.05):
+        issues.append({"level": "error", "code": "char_split",
+                       "msg": "有 %d 个「• 单字」段落 —— 列表被按字符拆开，排版已毁"
+                              % len(short_bullets)})
+    if len(short_ordered) >= 10 and len(short_ordered) >= max(10, n_par * 0.05):
+        issues.append({"level": "error", "code": "char_split_ordered",
+                       "msg": "有 %d 个「1. 字」编号段落 —— 编号列表被按字符拆开"
+                              % len(short_ordered)})
+
+    # 2) 连续空段落
+    run = max_run = 0
+    for p in paras:
+        run = run + 1 if not p.text.strip() else 0
+        max_run = max(max_run, run)
+    stats["max_blank_run"] = max_run
+    if max_run > 6:
+        issues.append({"level": "warn", "code": "blank_run",
+                       "msg": "有连续 %d 个空段落，留白过大" % max_run})
+
+    # 3) Markdown / HTML 残留
+    residue = []
+    for p in paras:
+        t = p.text.strip()
+        if re.search(r"\*\*[^*]+\*\*", t) or re.match(r"^#{1,4}\s", t) \
+                or (t.startswith("|") and t.endswith("|") and t.count("|") >= 3) \
+                or re.search(r"&(?:nbsp|gt|lt|amp);", t):
+            residue.append(t[:30])
+    if residue:
+        issues.append({"level": "warn", "code": "md_residue",
+                       "msg": "有 %d 段残留 Markdown/HTML 标记，例：%s"
+                              % (len(residue), residue[0])})
+
+    # 4) 表格：总宽超版心 / 行内单元格数不齐 / 只有表头
+    for ti, t in enumerate(doc.tables):
+        try:
+            grid = t._tbl.tblGrid
+            cols = [int(c.get(qn("w:w")) or 0) / 567.0
+                    for c in grid.findall(qn("w:gridCol"))] if grid is not None else []
+            tw = sum(cols)
+            if tw > usable + 0.3:
+                issues.append({"level": "error", "code": "table_overflow",
+                               "msg": "第 %d 张表宽 %.1fcm 超过版心 %.1fcm"
+                                      % (ti + 1, tw, usable)})
+            ncol = len(t.columns)
+            bad = [ri for ri, row in enumerate(t.rows) if len(row.cells) != ncol]
+            if bad:
+                issues.append({"level": "error", "code": "table_ragged",
+                               "msg": "第 %d 张表有 %d 行列数不齐（如第 %d 行）"
+                                      % (ti + 1, len(bad), bad[0] + 1)})
+            if len(t.rows) < 2:
+                issues.append({"level": "warn", "code": "table_empty",
+                               "msg": "第 %d 张表只有表头没有数据" % (ti + 1)})
+        except Exception:                                    # noqa: BLE001
+            logger.debug("silent-except", exc_info=True)
+
+    # 5) 图片超宽
+    try:
+        for si, sh in enumerate(doc.inline_shapes):
+            w_cm = float(sh.width) / 360000.0 if sh.width else 0
+            if w_cm > usable + 0.2:
+                issues.append({"level": "error", "code": "image_overflow",
+                               "msg": "第 %d 张图宽 %.1fcm 超过版心 %.1fcm"
+                                      % (si + 1, w_cm, usable)})
+    except Exception:                                        # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
+
+    # 6) 超长段落
+    long_par = [p for p in paras if len(p.text.strip()) > 1200]
+    if long_par:
+        issues.append({"level": "warn", "code": "long_para",
+                       "msg": "有 %d 段超过 1200 字，建议拆段" % len(long_par)})
+
+    # 7) 标题层级（目录 / 导航靠它）
+    heads = 0
+    for p in paras:
+        try:
+            pPr = p._p.pPr
+            if pPr is not None and pPr.find(qn("w:outlineLvl")) is not None:
+                heads += 1
+        except Exception:                                    # noqa: BLE001
+            logger.debug("silent-except", exc_info=True)
+    stats["headings"] = heads
+    if n_par >= 8 and heads == 0:
+        issues.append({"level": "warn", "code": "no_heading",
+                       "msg": "全文没有标题层级（目录会抓不到）"})
+
+    ok = not any(i["level"] == "error" for i in issues)
+    return {"ok": ok, "issues": issues, "stats": stats}
+
+
 def build_docx_text(path, title, text, **kw):
     """把一个 Markdown 风格文本文件**排成正经 Word 文档**（export_docx 用）。"""
     return build_docx(path, title, markdown_blocks(text), **kw)
@@ -981,8 +1213,11 @@ def build_docx(path, title, blocks, subtitle="", author="", date_text="",
             out += ".docx"
         os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         doc.save(out)
+        # ⚠️ 生成后立刻**回读成品**体检（用户 2026-12-20：排版不复查就交付，
+        #    结果整篇变成「• 字」单字段落）。体检结果随返回值一起交出去。
+        chk = check_docx_layout(out)
         return {"ok": True, "path": out, "blocks": n, "warnings": warnings,
-                "error": ""}
+                "check": chk, "error": ""}
     except Exception as e:
         return {"ok": False, "path": "", "blocks": 0, "warnings": warnings,
                 "error": "%s: %s" % (type(e).__name__, e)}

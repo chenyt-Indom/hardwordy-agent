@@ -7719,6 +7719,22 @@ def _do_make_docx(arguments=None, ui_events=None) -> str:
     if not r.get("ok"):
         return "生成文档失败：%s" % r.get("error")
 
+    # ⚠️ 排版体检：生成后**回读成品**，有硬伤就不落盘、退回去重排。
+    #    （2026-12-20 用户报：Word 没复查排版，整篇变成「• 字」单字段落。）
+    _chk = r.get("check") or {}
+    _errs = [i for i in (_chk.get("issues") or []) if i.get("level") == "error"]
+    if _errs:
+        try:
+            os.remove(tmp)
+        except Exception:
+            logger.debug("silent-except", exc_info=True)
+        return ("❌ 排版体检未通过，文档**没有保存**：%s。\n"
+                "请修正 blocks 后重新调用 make_docx。常见原因："
+                "① 把整段文字当成字符串塞进 items / text（会被拆成单字段落，"
+                "应传 [\"要点1\",\"要点2\"] 这样的数组）；"
+                "② 表格每行列数不齐；③ 表格总宽超过 16cm；④ 图片过宽。"
+                % "；".join(i["msg"] for i in _errs[:4]))
+
     try:
         with open(tmp, "rb") as f:
             data = f.read()
@@ -7741,6 +7757,15 @@ def _do_make_docx(arguments=None, ui_events=None) -> str:
     tip = ""
     if r.get("warnings"):
         tip = "\n（提示：%s）" % "；".join(r["warnings"][:3])
+    # 排版体检结论（必须随结果一起报，模型/用户都能看到）
+    _chk = r.get("check") or {}
+    _st = _chk.get("stats") or {}
+    _warns = [i["msg"] for i in (_chk.get("issues") or []) if i.get("level") != "error"]
+    if _chk:
+        tip += ("\n✅ 排版体检通过：%d 段 / %d 张表 / %d 个标题%s"
+                % (_st.get("paragraphs", 0), _st.get("tables", 0),
+                   _st.get("headings", 0),
+                   ("；提示：" + "；".join(_warns[:2])) if _warns else ""))
     return ("已生成文档《%s》——共 %d 个内容块，%.0f KB。\n"
             "下载链接（**直接点就能存下来，原样给用户**）：\n"
             "/api/doclib/download?rel=%s\n"
