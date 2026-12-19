@@ -3764,7 +3764,9 @@ def api_sandbox_room(limit: int = 300, since: int = 0):
     from . import collab_room
     items = collab_room.recent(limit=limit, since=since)
     return {"ok": True, "items": items, "last": (items[-1].get("id") if items else since),
-            "roster": collab_room.roster()}
+            "roster": collab_room.roster(),
+            # ★ 2026-12-22：本轮在岗名单（新任务清零，只留主智能体；按需招人）
+            "active": collab_room.active_members()}
 
 
 @app.post("/api/sandbox/room/send")
@@ -3780,8 +3782,11 @@ def api_sandbox_room_send(payload: dict = Body(...)):
     mentions = collab_room.mention_names(text)
     rec = collab_room.post("老板", "老板", text[:600], kind="user",
                            meta=({"mentions": mentions} if mentions else None))
-    acks = collab_room.ack_mentions(text, mentions or None)
-    return {"ok": True, "item": rec, "mentions": mentions, "acks": acks}
+    # ★ 2026-12-22（用户要求）：走「主智能体先思考有没有关 → 按需招人 → 相关者才回收到」，
+    #   不再无条件全员回「收到！」（on_user_task 内部 15 秒去重，主对话入口再调也不会重复）
+    tr = collab_room.on_user_task(text)
+    return {"ok": True, "item": rec, "mentions": mentions, "triage": tr,
+            "active": collab_room.active_members()}
 
 
 @app.get("/api/delivery/checklist")

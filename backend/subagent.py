@@ -360,6 +360,8 @@ def run(arguments, context, ui_events=None) -> str:
                 task=clip_text(sp["task"], 160),
                 deliverable=sp.get("deliverable") or "")
             sp["color"] = str(_m.get("color") or "")
+            # ★ 2026-12-22（用户要求）：主智能体「按需招人」—— 派到谁就把谁加进本轮在岗名单
+            _cr_ro.add_active(sp["name"])
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 名册登记失败", exc_info=True)
 
@@ -444,9 +446,89 @@ def run(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写入失败", exc_info=True)
 
+    # ★ 2026-12-22（用户要求）：开会**自动触发**（不需要用户指示）——
+    #   一开工主智能体就主持一场「开工会议」：员工各说一句自己的想法，主智能体当场裁决
+    #   （采纳 / 修正 / 授权），会议内容**流式**写进协作室（kind=meeting / meeting_say / meeting_end），
+    #   前端把同一场会折叠成一张卡片，点开就能看详细发言。
+    def _auto_meeting():
+        try:
+            from . import collab_room as _cr
+            _topic = clip_text(shared_text or specs[0]["task"], 50)
+            _parts = [sp["name"] for sp in specs[:6]]
+            _mid = _cr.meeting_start(_topic, _parts)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 开会失败", exc_info=True)
+            return
+        try:
+            for _sp in specs[:6]:
+                _cr.meeting_say(
+                    _mid, _sp["name"], _sp.get("role") or "成员",
+                    "我的想法：%s%s" % (
+                        clip_text(_sp["task"], 70),
+                        ("（交付：%s）" % clip_text(_sp["deliverable"], 40))
+                        if _sp.get("deliverable") else ""))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 员工会议发言失败", exc_info=True)
+        try:
+            from . import deepseek_client as _ds
+            _ls = ["· %s（%s）：%s" % (sp["name"], sp.get("role") or "成员",
+                                      clip_text(sp["task"], 120)) for sp in specs[:6]]
+            _sys = ("你是主智能体，正在主持开工会议。员工已经各说了一句自己的想法。"
+                    "请你逐条点评员工的想法并当场裁决（采纳 / 修正 / 补充约束），最后给一句授权结论。"
+                    "每行发言用「名字：内容」格式，名字用员工名或「主智能体」，"
+                    "每行不超过 60 字，共 2~4 行，不要用 Markdown。")
+            _ut = "【总任务】%s\n【分工】\n%s" % (
+                clip_text(shared_text or specs[0]["task"], 300), "\n".join(_ls))
+            _buf = {"s": ""}
+
+            def _say_line(ln):
+                ln = " ".join(str(ln or "").split()).strip(" -*·0123456789.")
+                if not ln:
+                    return
+                sep = "：" if "：" in ln else (":" if ":" in ln else "")
+                if not sep:
+                    _cr.meeting_say(_mid, "主智能体", "主持人", ln)
+                    return
+                who, txt = ln.split(sep, 1)
+                who = clip_text(who, 20)
+                txt = clip_text(txt, 200)
+                if not txt:
+                    return
+                _m = next((x for x in specs if x["name"] == who), None)
+                if _m:
+                    _cr.meeting_say(_mid, who, _m.get("role") or "成员", txt)
+                else:
+                    _cr.meeting_say(_mid, "主智能体", "主持人", txt)
+
+            for _kind, _val in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": _ut}], _DEFAULT_MODEL, api_key, [],
+                    lambda _n, _a: "（开工会议不需要调用工具）",
+                    max_rounds=1, temperature=0.3, max_tokens=500, thinking=False,
+                    system_prompt=_sys,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if _kind == "content" and _val:
+                    _buf["s"] += str(_val)
+                    while "\n" in _buf["s"]:
+                        _ln, _buf["s"] = _buf["s"].split("\n", 1)
+                        _say_line(_ln)
+            if _buf["s"].strip():
+                _say_line(_buf["s"])
+            _cr.meeting_end(_mid, "按上面的裁决授权执行；执行中如有偏差，质量监督员会叫停纠正。")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 开工会议流式裁决失败", exc_info=True)
+            try:
+                _cr.meeting_end(_mid, "按分工执行，执行中随时同步。")
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 会议收尾失败", exc_info=True)
+
+    try:
+        _auto_meeting()
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 自动开会失败", exc_info=True)
+
     for _sp in specs:
         _room(_sp["name"], _sp.get("role") or "成员",
-              "接到任务：" + clip_text(_sp["task"], 120), kind="task",
+              "开始执行：" + clip_text(_sp["task"], 120), kind="task",
               color=_sp.get("color") or "")
 
     # ★ 2026-12-21：主智能体先亮出「作战方案」（谁并行 / 谁等谁 / 谁把结论交给谁 / 谁验收）

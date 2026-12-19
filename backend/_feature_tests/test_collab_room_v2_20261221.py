@@ -31,12 +31,14 @@ _ll.hint = lambda *a, **k: ""
 
 def _reset():
     """每个用例前清空名册和群消息（同一进程里跑，避免互相干扰）。"""
-    for p in (collab_room.roster_path(), collab_room.room_path()):
+    for p in (collab_room.roster_path(), collab_room.room_path(),
+              collab_room.active_path()):
         try:
             if os.path.exists(p):
                 os.remove(p)
         except Exception:                                   # noqa: BLE001
             pass
+    collab_room.session_reset()
     collab_room._SEQ["loaded"] = False
     collab_room._SEQ["id"] = 0
     collab_room._LAST_ACK["text"] = ""
@@ -85,9 +87,15 @@ def test_respond_mentions_and_relevant():
     acks2 = [m for m in collab_room.recent(limit=500)[n0:] if m["kind"] == "ack"]
     assert [m["sender"] for m in acks2] == ["张三"], acks2
 
-    # 3) 没 @ 人，且谁都对不上 → 当作全体通知，在岗员工都回
+    # 3) 没 @ 人，且谁都对不上 → ★ 2026-12-22：不再拉全体，由主智能体自己接（无关员工不介入）
     got3 = collab_room.respond("今天下午三点开个短会")
-    assert sorted(got3) == sorted(["张三", "张四", "李五"]), got3
+    assert got3 == ["主智能体"], got3
+
+    # 4) ★ 2026-12-22：新任务开始 → 在岗清零（只留主智能体），不在岗的旧员工不介入
+    collab_room.session_reset()
+    assert collab_room.active_members() == ["主智能体"]
+    got4 = collab_room.respond("请把查景点这件事再确认一下")
+    assert got4 == ["主智能体"], got4
 
 
 def test_ack_dedupe():

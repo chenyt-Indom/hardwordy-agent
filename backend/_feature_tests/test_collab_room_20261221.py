@@ -50,14 +50,17 @@ def test_on_user_task():
     tr = collab_room.on_user_task("帮我写一份旅行计划，要有路线和预算")
     assert tr and tr["need"] is True
     items = collab_room.recent(limit=20)
-    assert items[-2]["sender"] == "老板" and items[-1]["kind"] == "triage"
+    # ★ 2026-12-22：老板 → 主智能体思考（先想有没有关）→ 分诊 → 相关者收到
+    kinds = [x["kind"] for x in items[-6:]]
+    assert "think" in kinds and "triage" in kinds, kinds
+    assert any(x["sender"] == "老板" for x in items[-6:])
     n0 = len(collab_room.recent(limit=500))
     collab_room.on_user_task("帮我写一份旅行计划，要有路线和预算")   # 15 秒内同一条：不重复写老板消息
     items2 = collab_room.recent(limit=500)
     bosses = [x for x in items2
               if x["sender"] == "老板" and x["text"] == "帮我写一份旅行计划，要有路线和预算"]
     assert len(bosses) == 1, bosses
-    assert len(items2) == n0 + 1, (n0, len(items2))    # 只多了一条分诊
+    assert len(items2) - n0 <= 4, (n0, len(items2))    # 思考 / 分诊 / 收到（不刷屏）
 
 
 def _nm(sysp):

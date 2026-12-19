@@ -171,17 +171,35 @@ def on_user_task(text: str) -> dict | None:
         if not dup:
             post("老板", "老板", t, kind="user")
         tr = triage(t)
-        if tr.get("need"):
-            line = "分诊：建议派子智能体分工 —— " + tr["reason"]
+        # ★ 2026-12-22（用户要求）：**一开始只有主智能体** —— 新任务开始时在岗名单清零
+        #   （只留主智能体），员工由主智能体按需一个个招进来；名册/记忆跨轮保留。
+        if looks_new_task(t):
+            session_reset()
+            post("主智能体", "协调",
+                 "新一轮开始：在岗名单清零，只留我（主智能体）；员工名册与记忆保留，按需再招人。",
+                 kind="session")
+        # ★ 2026-12-22（用户要求）：**先思考有没有关，再决定谁收到** ——
+        #   主智能体先判断这条指令跟名册里哪些员工有关；无关的一个都不叫（不介入、不回收到）。
+        picked = pick_members(t, tr)
+        for _pm in picked:
+            add_active(_pm)
+        if picked:
+            think = ("思考：这条和 %s 有关 → 叫他们进来；其余员工无关，不打扰。%s"
+                     % ("、".join(picked), tr["reason"]))
+        elif tr.get("need"):
+            think = ("思考：需要分工（%s），但名册里没有对口的员工 —— 我先自己拆解，"
+                     "拆完再按需招人。" % tr["reason"])
         else:
-            line = "分诊：不需要派子智能体，主智能体直接做 —— " + tr["reason"]
-        post("主智能体", "协调", line, kind="triage", meta=tr)
+            think = "思考：不需要派员工（%s）—— 我自己处理，不打扰任何人。" % tr["reason"]
+        post("主智能体", "协调", think, kind="think",
+             meta={"need": bool(tr.get("need")), "picked": picked})
+        post("主智能体", "协调", "分诊：" + tr["reason"], kind="triage", meta=tr)
         # ★ 2026-12-21（用户要求）：老板在协作室直接发话（没 @ 人）→ 有关员工回「收到！」；
         #   无关的不回。@ 了谁就只回给被 @ 的人（可以同时 @ 多个）。
         #   ⚠️ 只在「是任务」或「@ 了人」时才回 —— 闲聊 / 追问（「你好」「继续」）不刷屏。
         try:
             _ms = mention_names(t)
-            if tr.get("need") or _ms:
+            if tr.get("need") or _ms or picked:
                 ack_mentions(t, _ms or None)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room ack_mentions 失败", exc_info=True)
@@ -351,30 +369,45 @@ def relevant_members(text: str) -> list:
                                m.get("deliverable") or ""]))
         if tt & mt:
             hit.append(nm)
-    if not hit:
-        return [m.get("name") for m in items if m.get("name")]
+    # ★ 2026-12-22（用户要求）：一个都没命中 → **不再当作全体通知**（那会让无关员工也介入）。
+    #   这种情况返回空，由 respond 兜底成「主智能体自己回收到」。
     return hit
 
 
 def respond(text: str, mentions=None) -> list:
-    """老板在群里发话 → 让相关员工回一句「收到！」。返回响应者名单。
+    """老板在群里发话 → 让**在岗且相关**的员工回一句「收到！」。返回响应者名单。
 
-    · @ 了谁 → 只有被 @ 的人回（可以同时 @ 多个）；
-    · 没 @ 任何人 → 所有「有关」的员工回；无关的不回；
-    · 谁都对不上 → 当作全体通知，在岗员工都回。
+    2026-12-22（用户要求）：
+    · 一开始只有主智能体；没在岗的旧员工不介入、不回「收到！」；
+    · @ 了谁 → 只有被 @ 的人回（可同时 @ 多个；被 @ 的临时招进在岗名单）；
+    · 没 @ → 只让「本轮在岗」的员工里跟这条指令有关的回；
+    · 一个都没有 → 主智能体自己回「收到！」，代表接下这条指令。
     """
     names = [str(x).strip() for x in (mentions or []) if str(x).strip()]
-    if not names:
-        names = relevant_members(text)
     known = {m.get("name") for m in roster() if m.get("name")}
-    out = []
-    for nm in names:
-        if known and nm not in known:
-            continue
-        if nm in out:
-            continue
-        out.append(nm)
+    act = active_members()
+    if names:
+        out = []
+        for nm in names:
+            if nm == "主智能体":
+                if nm not in out:
+                    out.append(nm)
+                continue
+            if known and nm not in known:
+                continue
+            add_active(nm)                      # 被老板点名 → 招进来
+            if nm not in out:
+                out.append(nm)
+    else:
+        # 只在「在岗员工」里挑相关的；不在岗的旧员工不打扰
+        rel = relevant_members(text)
+        out = [n for n in rel if n in act]
+    if not out:
+        out = ["主智能体"]
     for nm in out:
+        if nm == "主智能体":
+            post("主智能体", "协调", "收到！这条我接下。", kind="ack", to="老板")
+            continue
         m = next((x for x in roster() if x.get("name") == nm), {}) or {}
         post(nm, m.get("role") or "员工", "收到！", kind="ack", to="老板",
              color=str(m.get("color") or ""))
@@ -427,3 +460,140 @@ def memory_text(max_msgs: int = 8, max_chars: int = 900) -> str:
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room memory_text 读教训失败", exc_info=True)
     return out[:max_chars] if max_chars else out
+
+
+# =====================================================================
+# 2026-12-22 协作室升级（用户要求）：
+#   · 一开始只有主智能体：新任务开始时「在岗名单」清零，员工按需一个个招进来
+#     （员工名册 roster + 协作室记忆跨轮保留，招回来还是同一个人、记得以前的事）
+#   · 先思考有没有关 → 再决定谁收到：无关员工不介入、不回「收到！」
+#   · 开会：自动触发（主智能体主持开工会议，员工发言，主智能体裁决授权）
+# =====================================================================
+
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_DEFAULT = ["主智能体"]
+
+_ACK_LIKE = re.compile(r"^(继续|接着|好|好的|可以|行|嗯|谢谢|收到|ok|okay)[!！。.~～\s]*$", re.I)
+
+
+def active_path() -> str:
+    return os.path.join(_data_dir(), "sandbox", "room_active.json")
+
+
+def active_members() -> list:
+    """本轮在岗名单（默认只有主智能体）。"""
+    try:
+        p = active_path()
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, list) and d:
+                return [str(x) for x in d if str(x).strip()]
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 读在岗名单失败", exc_info=True)
+    return list(_ACTIVE_DEFAULT)
+
+
+def _save_active(items: list) -> None:
+    try:
+        p = active_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 写在岗名单失败", exc_info=True)
+
+
+def session_reset() -> list:
+    """新任务开始：在岗名单清零 —— 只留主智能体（名册 / 记忆保留，按需再招人）。"""
+    with _ACTIVE_LOCK:
+        items = list(_ACTIVE_DEFAULT)
+        _save_active(items)
+    return items
+
+
+def add_active(name: str) -> list:
+    """主智能体招人：把员工加入本轮在岗名单。"""
+    nm = _clip(name, 40)
+    with _ACTIVE_LOCK:
+        items = active_members()
+        if nm and nm not in items:
+            items.append(nm)
+            _save_active(items)
+    return items
+
+
+def looks_new_task(t: str) -> bool:
+    """这句话算不算「新任务」：是 → 在岗名单清零重来；追问 / 确认 → 保持当前在岗。"""
+    s = " ".join(str(t or "").split())
+    if not s:
+        return False
+    if _ACK_LIKE.match(s):
+        return False
+    if len(s) < 6 and ("继续" in s or "下一步" in s or "再来" in s):
+        return False
+    return True
+
+
+def _member_score(text: str, m: dict) -> int:
+    """一条指令和一个员工有多「有关」：名字出现=10，关键词（role/task/交付物）重合每条 1 分。"""
+    t = str(text or "")
+    sc = 0
+    nm = str(m.get("name") or "")
+    if nm and nm in t:
+        sc += 10
+    tt = _tokens(t)
+    mt = _tokens(" ".join([m.get("role") or "", m.get("task") or "",
+                           m.get("deliverable") or ""]))
+    sc += len(tt & mt)
+    return sc
+
+
+def pick_members(text: str, tr: dict | None = None) -> list:
+    """主智能体「先思考有没有关」：这条指令跟名册里哪些员工有关？
+
+    · 不需要分工（triage.need=False）→ 一个都不叫；
+    · 需要分工 → 只挑关键词真对得上的（分数 ≥ 2），最多 4 个；无关的一个都不叫。
+    """
+    tr = tr if isinstance(tr, dict) else triage(text)
+    scored = []
+    for m in roster():
+        nm = m.get("name") or ""
+        if not nm or nm == "主智能体":
+            continue
+        s = _member_score(text, m)
+        if s >= 2:
+            scored.append((s, nm))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [nm for _s, nm in scored[:4]]
+
+
+# ---------------- 开会（自动触发） ----------------
+
+def meeting_start(topic: str, participants=None, host: str = "主智能体") -> str:
+    """开一场会：返回 meeting_id。群消息 kind=meeting（前端渲染成可折叠会议卡片）。"""
+    mid = "mt%d" % int(time.time() * 1000)
+    ps = [str(x) for x in (participants or []) if str(x).strip()]
+    post(host, "主持人", "🗣 开会：「%s」—— %s"
+         % (_clip(topic, 60), " × ".join([host] + ps[:6])),
+         kind="meeting", meta={"meeting_id": mid, "topic": _clip(topic, 120),
+                               "participants": ps, "state": "open"})
+    return mid
+
+
+def meeting_say(mid: str, speaker: str, role: str, text: str) -> None:
+    """会议发言（流式逐条追加）。"""
+    if not mid or not str(text or "").strip():
+        return
+    post(speaker, role or "员工", str(text), kind="meeting_say",
+         meta={"meeting_id": mid})
+
+
+def meeting_end(mid: str, text: str) -> None:
+    """会议结论（主智能体裁决 / 授权）。"""
+    if not mid:
+        return
+    post("主智能体", "主持人", "会议结论：" + _clip(text, 300), kind="meeting_end",
+         meta={"meeting_id": mid})

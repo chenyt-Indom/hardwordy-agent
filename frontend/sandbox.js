@@ -297,7 +297,21 @@
          ".sbx-rm-msg.k-plan .sbx-rm-bub{background:#eef2ff}",
          ".sbx-rm-msg.k-done .sbx-rm-bub{background:#f0fdf4}",
          ".sbx-rm-msg.k-error .sbx-rm-bub{background:#fef2f2;color:#991b1b}",
-         ".sbx-rm-msg.k-review .sbx-rm-bub{background:#fffbeb}",
+          ".sbx-rm-msg.k-review .sbx-rm-bub{background:#fffbeb}",
+          ".sbx-rm-msg.k-think .sbx-rm-bub{background:#f5f3ff;color:#4c1d95;font-style:italic}",
+          ".sbx-rm-msg.k-session .sbx-rm-bub{background:#f8fafc;color:#475569;font-size:11px}",
+          /* ★ 2026-12-22：开会卡片 —— 可折叠，点开看详细发言（流式追加） */
+          ".sbx-meet{margin:6px 0 10px;border:1px solid #c7d2fe;border-radius:10px;background:#f5f7ff;overflow:hidden}",
+          ".sbx-meet-sum{cursor:pointer;list-style:none;padding:7px 10px;font-size:12px;font-weight:700;color:#3730a3;display:flex;flex-wrap:wrap;gap:6px;align-items:center}",
+          ".sbx-meet-sum::-webkit-details-marker{display:none}",
+          ".sbx-meet-sum:before{content:'▸';font-size:11px;color:#6366f1;transition:transform .15s}",
+          ".sbx-meet[open] .sbx-meet-sum:before{transform:rotate(90deg)}",
+          ".sbx-meet-n{font-weight:400;font-size:10.5px;color:#818cf8}",
+          ".sbx-meet-body{padding:4px 10px 8px;border-top:1px dashed #c7d2fe;max-height:260px;overflow:auto}",
+          ".sbx-meet-say{display:flex;gap:6px;margin:6px 0;align-items:flex-start;font-size:12px}",
+          ".sbx-meet-say b{color:#1e293b;font-size:11.5px}",
+          ".sbx-meet-tx{color:#334155;line-height:1.6;white-space:pre-wrap;word-break:break-word}",
+          ".sbx-meet-say.end{background:#eef2ff;border-radius:6px;padding:4px 6px}",
          /* ★ 2026-12-21：点成员头像 @ 员工（可多选）+ @高亮 + 质检严谨度（多字体/多颜色） */
          ".sbx-rm-atbtn{border:1px solid #e2e8f0;cursor:pointer;font-family:inherit}",
          ".sbx-rm-atbtn:hover{background:#e0e7ff;border-color:#a5b4fc}",
@@ -2361,6 +2375,15 @@
       inp: host.querySelector(".sbx-room-inp"),
       btn: host.querySelector(".sbx-room-send")
     };
+    // ★ 2026-12-22：记住每场会「是展开还是收起」—— 轮询刷新时不会把用户点开的会议又合上
+    e.msgs.addEventListener("toggle", function (ev) {
+      var d = ev.target;
+      if (!d || !d.classList || !d.classList.contains("sbx-meet")) return;
+      var mid = d.getAttribute("data-mid") || "";
+      if (!mid) return;
+      host._meetOpen = host._meetOpen || {};
+      host._meetOpen[mid] = !!d.open;
+    }, true);
     var send = function () {
       var t = String(e.inp.value || "").trim();
       if (!t) return;
@@ -2400,6 +2423,7 @@
     fetch("/api/sandbox/room?limit=200").then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) return;
       host._roomRoster = d.roster || [];
+      host._roomActive = d.active || ["主智能体"];
       _roomRender(host, d.items || []);
     }).catch(function () {});
   }
@@ -2418,32 +2442,69 @@
     host._roomSig = sig;
     var atBottom = (e.msgs.scrollHeight - e.msgs.scrollTop - e.msgs.clientHeight) < 40;
     var seen = {}, colors = {}, mh = "";
-    // 成员条 = 员工名册（跨轮保留）+ 消息里出现过但不在名册的成员；
-    // 点头像就能 @ 他，可连点多个同时 @ 多个员工。
+    // 名册里的颜色（跨轮保留）
     for (i = 0; i < roster.length; i++) {
-      var rm = roster[i] || {}, rn = rm.name || "";
-      if (!rn || seen[rn] || rn === "老板" || rn === "主智能体") continue;
-      seen[rn] = 1;
-      if (rm.color) colors[rn] = rm.color;
-      mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(rn) + '" title="点一下 @' + sbxEsc(rn) + '（可连点多个同时 @）">' +
-              '<span class="sbx-rm-ava" style="background:' + sbxEsc(rm.color || "#6366f1") + '">' + sbxEsc(String(rn).slice(0, 1)) + '</span>' + sbxEsc(rn) +
-            '</button>';
+      var rm0 = roster[i] || {};
+      if (rm0.name && rm0.color) colors[rm0.name] = rm0.color;
     }
-    for (i = 0; i < items.length; i++) {
-      var s = items[i].sender || "成员";
-      if (seen[s] || s === "老板") continue;
-      seen[s] = 1;
-      var c0 = items[i].color || "";
-      if (c0) colors[s] = c0;
-      mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(s) + '" title="点一下 @' + sbxEsc(s) + '">' +
-              '<span class="sbx-rm-ava"' + (c0 ? ' style="background:' + sbxEsc(c0) + '"' : '') + '>' + sbxEsc(String(s).slice(0, 1)) + '</span>' + sbxEsc(s) +
+    // ★ 2026-12-22（用户要求）：成员条只显示「本轮在岗」—— 一开始只有主智能体，
+    //   主智能体按需招人后才慢慢多起来（名册/记忆仍保留，不丢人）。
+    var act = host._roomActive || ["主智能体"];
+    for (i = 0; i < act.length; i++) {
+      var an = act[i] || "";
+      if (!an || seen[an] || an === "老板") continue;
+      seen[an] = 1;
+      var ac = colors[an] || (an === "主智能体" ? "#7c3aed" : "#6366f1");
+      mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(an) + '" title="点一下 @' + sbxEsc(an) + '（可连点多个同时 @）">' +
+              '<span class="sbx-rm-ava" style="background:' + sbxEsc(ac) + '">' + sbxEsc(String(an).slice(0, 1)) + '</span>' + sbxEsc(an) +
             '</button>';
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
     var h = "";
-    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 " };
+    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 " };
+    // ★ 2026-12-22（用户要求）：开会 —— 同一场会（meta.meeting_id）折叠成一张卡片，
+    //   点开就能看详细发言；会议发言是流式追加的（轮询 1.5s 会刷进来）。
+    var groups = {}, seq = [];
     for (i = 0; i < items.length; i++) {
-      var m = items[i], mine = (m.sender === "老板");
+      var mi = items[i];
+      var gid = (mi.meta && mi.meta.meeting_id) || "";
+      if (gid && (mi.kind === "meeting" || mi.kind === "meeting_say" || mi.kind === "meeting_end")) {
+        if (!groups[gid]) { groups[gid] = { head: null, items: [] }; seq.push({ gid: gid }); }
+        if (mi.kind === "meeting") groups[gid].head = mi;
+        groups[gid].items.push(mi);
+      } else {
+        seq.push({ msg: mi });
+      }
+    }
+    var mopen = host._meetOpen || (host._meetOpen = {});
+    for (i = 0; i < seq.length; i++) {
+      if (seq[i].gid) {
+        var g = groups[seq[i].gid], gs = (g.head && g.head.sender) || "主智能体";
+        var gm = (g.head && g.head.meta) || {};
+        var gps = (gm.participants || []).slice(0, 6);
+        var gtitle = "🗣 开会：" + sbxEsc(gm.topic || "（议题）") + " —— " + sbxEsc(gs) +
+          (gps.length ? " × " + sbxEsc(gps.join(" × ")) : "");
+        var gbody = "";
+        for (var gi = 0; gi < g.items.length; gi++) {
+          var it2 = g.items[gi];
+          if (it2.kind === "meeting") continue;
+          var ic2 = it2.color || colors[it2.sender] || "";
+          gbody += '<div class="sbx-meet-say' + (it2.kind === "meeting_end" ? ' end' : '') + '">' +
+                     '<span class="sbx-rm-ava"' + (ic2 ? ' style="background:' + sbxEsc(ic2) + '"' : '') + '>' + sbxEsc(String(it2.sender || "员").slice(0, 1)) + '</span>' +
+                     '<div><b>' + sbxEsc(it2.sender || "") + '</b>' +
+                       (it2.role ? ' <span class="sbx-rm-role">' + sbxEsc(it2.role) + '</span>' : '') +
+                       '<span class="sbx-rm-ts"> ' + sbxEsc(it2.ts || "") + '</span>' +
+                       '<div class="sbx-meet-tx">' + (it2.kind === "meeting_end" ? "📌 " : "") + _roomAt(it2.text || "") + '</div></div>' +
+                   '</div>';
+        }
+        h += '<details class="sbx-meet" data-mid="' + sbxEsc(seq[i].gid) + '"' + (mopen[seq[i].gid] ? ' open' : '') + '>' +
+               '<summary class="sbx-meet-sum">' + gtitle +
+                 '<span class="sbx-meet-n">' + g.items.length + ' 条发言 · 点开看详情</span></summary>' +
+               '<div class="sbx-meet-body">' + (gbody || '<span class="sbx-rm-m">会议刚开始…</span>') + '</div>' +
+             '</details>';
+        continue;
+      }
+      var m = seq[i].msg, mine = (m.sender === "老板");
       var mc = m.color || colors[m.sender] || "";
       h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '">' +
              '<span class="sbx-rm-ava"' + (mc ? ' style="background:' + sbxEsc(mc) + '"' : '') + '>' + sbxEsc(String(m.sender || "员").slice(0, 1)) + '</span>' +
