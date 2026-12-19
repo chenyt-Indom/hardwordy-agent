@@ -50,9 +50,14 @@ _REVIEW_SYS = (
     "根据下面交上来的子智能体结论，判断：\n"
     "① 是否满足共同约束（shared）；② 是否达到各自的交付物要求（deliverable）；"
     "③ 彼此之间有没有矛盾、遗漏、明显错误。\n"
+    "★ 严谨要求：只凭交上来的材料判断，**没法核实的东西必须明说**，不许硬判通过。\n"
+    "   · confidence：你对这次判断有多大把握，0~1 的小数（没把握就给低分）；\n"
+    "   · cannot_verify：你**没法检验 / 无法核实**的项（数组，如「没有原始数据，数字无法验证」）；\n"
+    "   · rigor：一句话说明这次质检的严谨程度（查了什么、没查什么）。\n"
     "只输出一个 JSON，不要 markdown 代码块，不要任何解释文字：\n"
-    '{"pass": true, "score": 8, "issues": [{"who": "子智能体名字", '
-    '"problem": "问题", "fix": "怎么改"}]}\n'
+    '{"pass": true, "score": 8, "confidence": 0.8, '
+    '"cannot_verify": ["…"], "rigor": "…", '
+    '"issues": [{"who": "子智能体名字", "problem": "问题", "fix": "怎么改"}]}\n'
     "通过 → pass=true、issues=[]；不通过 → pass=false，并在 issues 里指明是谁的问题"
     "（who 填上面出现的子智能体名字，也可以填它的角色）。score 是 0~10 的整数。"
 )
@@ -345,6 +350,19 @@ def run(arguments, context, ui_events=None) -> str:
             cnt[nm] = 1
         sp["key"] = sp["name"]
 
+    # ★ 2026-12-21（用户要求）：员工名册跨轮保留 —— 同名 = 同一个人（颜色 / 角色 / 分工
+    #   不因换一轮任务就重新分配、丢掉记忆）；同首字的不同员工按入职顺序取不同颜色。
+    try:
+        from . import collab_room as _cr_ro
+        for sp in specs:
+            _m = _cr_ro.upsert_member(
+                sp["name"], role=sp.get("role") or "",
+                task=clip_text(sp["task"], 160),
+                deliverable=sp.get("deliverable") or "")
+            sp["color"] = str(_m.get("color") or "")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 名册登记失败", exc_info=True)
+
     notes = []
     for sp in specs:
         deps = []
@@ -419,16 +437,17 @@ def run(arguments, context, ui_events=None) -> str:
 
     # ★ 2026-12-21（用户要求）：协作室（类似微信群）—— 派活 / 接到任务 / 交差 / 传话 /
     #   质检 / 收尾 全部写成群消息（data/sandbox/room.jsonl），前端「💬 协作室」页签实时显示。
-    def _room(sender, role, text, kind="msg", to=""):
+    def _room(sender, role, text, kind="msg", to="", color=""):
         try:
             from . import collab_room as _cr
-            _cr.post(sender, role, text, kind=kind, to=to)
+            _cr.post(sender, role, text, kind=kind, to=to, color=color)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写入失败", exc_info=True)
 
     for _sp in specs:
         _room(_sp["name"], _sp.get("role") or "成员",
-              "接到任务：" + clip_text(_sp["task"], 120), kind="task")
+              "接到任务：" + clip_text(_sp["task"], 120), kind="task",
+              color=_sp.get("color") or "")
 
     # ★ 2026-12-21：主智能体先亮出「作战方案」（谁并行 / 谁等谁 / 谁把结论交给谁 / 谁验收）
     try:
@@ -467,6 +486,48 @@ def run(arguments, context, ui_events=None) -> str:
     # 定向消息收件箱：{目标 key: [{from, text, t}]}
     inboxes = {}
 
+    # ★ 2026-12-21（用户要求）：质量监督员**及时**质检 —— 员工每完成一步就异步看一眼，
+    #   发现跑偏立刻叫停并纠正（纠正意见塞进该员工的收件箱，下一步它就会读到）。
+    #   员工**不等待**质检（这里是后台线程，不阻塞它继续干活）。
+    def _mid_check(spec, step_text):
+        try:
+            from . import deepseek_client as _ds
+            sys = ("你是「质量监督员」，正在中途巡检。下面是一个子智能体刚完成的一步，"
+                   "请快速判断它有没有跑偏（偏离任务目标 / 方法用错 / 明显编造数据 / 明显错误）。\n"
+                   "只输出 JSON：{\"ok\": true/false, \"issue\": \"问题\", \"fix\": \"怎么改\"}\n"
+                   "没把握就 ok=true（别乱拦）。")
+            ut = ("【子任务】%s\n【角色】%s\n【交付物要求】%s\n【刚完成的一步】%s"
+                  % (clip_text(spec["task"], 400), spec.get("role") or "-",
+                     spec.get("deliverable") or "-", clip_text(step_text, 600)))
+            acc = []
+            for kind, val in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": ut}], _DEFAULT_MODEL, api_key, [],
+                    lambda _n, _a: "（质量监督员不需要工具）", max_rounds=1, temperature=0.1,
+                    max_tokens=400, thinking=False, system_prompt=sys,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if kind == "content" and val:
+                    acc.append(str(val))
+            data = _parse_json_obj("".join(acc))
+            if not isinstance(data, dict) or data.get("ok", True):
+                return
+            issue = clip_text(data.get("issue") or "", 160)
+            fix = clip_text(data.get("fix") or "", 160)
+            if not issue and not fix:
+                return
+            with lock:
+                inboxes.setdefault(spec["key"], []).append({
+                    "from": "质量监督员（中途叫停）",
+                    "text": "你刚才这一步有问题：%s。请立刻纠正：%s" % (issue or "-", fix or "-"),
+                    "t": time.time()})
+            _room("质量监督员", "审核员",
+                  "中途叫停：「%s」这一步跑偏了 —— %s → %s"
+                  % (spec["name"], issue or "-", fix or "-"), kind="review")
+            _emit({"type": "subagent", "id": "rv-mid-" + spec["id"],
+                   "name": "质量监督员 · 中途", "role": "审核员", "state": "error",
+                   "text": "叫停「%s」：%s → %s" % (spec["name"], issue or "-", fix or "-")})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 中途质检失败", exc_info=True)
+
     def _attempt(spec, extra="", attempt_no=1):
         """跑一次（不重试）。返回 result dict。"""
         sid, name = spec["id"], spec["name"]
@@ -495,6 +556,10 @@ def run(arguments, context, ui_events=None) -> str:
                    "text": clip_text(text, 300), "ms": int((time.time() - t0) * 1000)}
             if role:
                 msg["role"] = role
+            if spec.get("color"):
+                msg["color"] = spec["color"]
+            if spec.get("deliverable"):
+                msg["deliverable"] = clip_text(spec["deliverable"], 200)
             if spec["deps"]:
                 msg["deps"] = list(spec["deps"])
             if spec["send_to"]:
@@ -511,9 +576,11 @@ def run(arguments, context, ui_events=None) -> str:
                 msg["model"] = kw["model"]
             _emit(msg)
             if state == "done":
-                _room(name, role or "成员", "交差：" + clip_text(text, 300), kind="done")
+                _room(name, role or "成员", "交差：" + clip_text(text, 300), kind="done",
+                      color=spec.get("color") or "")
             elif state == "error":
-                _room(name, role or "成员", "失败：" + clip_text(text, 200), kind="error")
+                _room(name, role or "成员", "失败：" + clip_text(text, 200), kind="error",
+                      color=spec.get("color") or "")
 
         sub_ctx = dict(ctx)
         sub_ctx["subagent"] = {"id": sid, "name": name}
@@ -535,6 +602,8 @@ def run(arguments, context, ui_events=None) -> str:
             new = items[seen_inbox["n"]:]
             seen_inbox["n"] = len(items)
             return new
+
+        mid_n = {"n": 0}
 
         def _exec(tname, targs):
             if tname in _BLOCKED:
@@ -558,6 +627,23 @@ def run(arguments, context, ui_events=None) -> str:
                     e2.setdefault("subagent_id", sid)
                     e2.setdefault("subagent_name", name)
                     _emit(e2)
+            # ★ 2026-12-21（用户要求）：每完成一步就**及时交差**（不能等全部做完才交差）——
+            #   在协作室里发一条「完成一步」；同时后台让质量监督员巡检这一步（不阻塞员工）。
+            try:
+                _st = " ".join(str(res or "").split())
+                for _cut in ("【并行进度板", "【同伴定向", "【子智能体"):
+                    _i = _st.find(_cut)
+                    if _i > 0:
+                        _st = _st[:_i].strip()
+                _step = "%s → %s" % (tname, clip_text(_st, 140) or "完成")
+                _room(name, role or "成员", "完成一步：" + clip_text(_step, 200),
+                      kind="step", color=spec.get("color") or "")
+                if mid_n["n"] < 4 and len(_st) >= 60:
+                    mid_n["n"] += 1
+                    threading.Thread(target=_mid_check, args=(spec, _step),
+                                     daemon=True).start()
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 分步交差失败", exc_info=True)
             # ★ 2026-12-20（调度规则②）：每次调完工具，把**最新的进度板**附在结果后面
             try:
                 snap = board_text(board, lock)
@@ -604,6 +690,14 @@ def run(arguments, context, ui_events=None) -> str:
             sys_prompt += ("\n【同伴定向发给你的结论】\n%s\n"
                            % "\n".join("· %s：%s" % (x["from"], x["text"][:700])
                                        for x in inbox_items))
+        # ★ 2026-12-21（用户要求）：协作室记忆 + 账本教训（栽过的坑要能借鉴）
+        try:
+            from . import collab_room as _cr_mem
+            _mem = _cr_mem.memory_text()
+            if _mem:
+                sys_prompt += "\n\n" + _mem
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 协作室记忆注入失败", exc_info=True)
 
         utxt = ("【子任务】%s\n\n（只做这一件事；完成后直接给结论。当前时间：%s）"
                 % (task_text, time.strftime("%Y-%m-%d %H:%M")))
@@ -781,6 +875,7 @@ def run(arguments, context, ui_events=None) -> str:
         txt = "".join(acc).strip()
         data = _parse_json_obj(txt)
         out = {"round": rnd, "pass": True, "score": None, "issues": [],
+               "confidence": None, "cannot_verify": [], "rigor": "",
                "note": "", "raw": txt[:1200]}
         if err:
             out["note"] = "审核员调用失败：" + clip_text(err, 200)
@@ -792,6 +887,20 @@ def run(arguments, context, ui_events=None) -> str:
                 out["score"] = int(data.get("score"))
             except Exception:                               # noqa: BLE001
                 out["score"] = None
+            # ★ 2026-12-21（用户要求）：质检的严谨程度要明说 —— 把握多少、哪些没法核实
+            try:
+                _c = data.get("confidence")
+                out["confidence"] = (round(max(0.0, min(1.0, float(_c))), 2)
+                                     if _c is not None else None)
+            except Exception:                               # noqa: BLE001
+                out["confidence"] = None
+            _cv = data.get("cannot_verify")
+            if isinstance(_cv, str):
+                _cv = [_cv]
+            if isinstance(_cv, list):
+                out["cannot_verify"] = [clip_text(x, 160) for x in _cv[:8]
+                                        if clip_text(x, 160)]
+            out["rigor"] = clip_text(data.get("rigor") or "", 200)
             iss = data.get("issues")
             if isinstance(iss, list):
                 for it in iss[:12]:
@@ -807,23 +916,36 @@ def run(arguments, context, ui_events=None) -> str:
             "不通过：%d 处问题" % len(out["issues"]))
         if out["note"]:
             ans += "｜" + out["note"]
+        if out.get("confidence") is not None:
+            ans += "｜把握 %d%%" % int(round(out["confidence"] * 100))
+        if out.get("cannot_verify"):
+            ans += "｜无法核实 %d 项" % len(out["cannot_verify"])
         _emit({"type": "subagent", "id": rid, "name": rname, "role": "审核员",
                "state": "done" if out["pass"] else "error",
                "text": ans[:200], "answer": ans,
-               # ★ 2026-12-21：把审核明细（谁 / 问题 / 建议）一起发给前端，
+               # ★ 2026-12-21：把审核明细（谁 / 问题 / 建议 + 严谨度）一起发给前端，
                #   质检不通过时用户能在沙箱列表里逐条看到到底哪里有问题
                "review": {"round": rnd, "pass": bool(out["pass"]),
                           "score": out["score"], "note": out["note"],
+                          "confidence": out.get("confidence"),
+                          "cannot_verify": list(out.get("cannot_verify") or []),
+                          "rigor": out.get("rigor") or "",
                           "issues": list(out["issues"])}})
         try:
+            _extra = ""
+            if out.get("rigor"):
+                _extra += "｜严谨度说明：" + clip_text(out["rigor"], 120)
+            if out.get("cannot_verify"):
+                _extra += "｜无法核实：" + "；".join(out["cannot_verify"][:3])
             if out["pass"]:
-                _room("质量监督员", "审核员", "审核：" + ans, kind="review")
+                _room("质量监督员", "审核员", "审核：" + ans + _extra, kind="review")
             else:
                 _iss = "；".join("[%s] %s → %s"
                                 % (x.get("who") or "?", x.get("problem") or "-",
                                    x.get("fix") or "-")
                                 for x in (out.get("issues") or [])[:4])
-                _room("质量监督员", "审核员", "审核：%s｜%s" % (ans, _iss), kind="review")
+                _room("质量监督员", "审核员", "审核：%s｜%s%s" % (ans, _iss, _extra),
+                      kind="review")
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 审核消息失败", exc_info=True)
         return out

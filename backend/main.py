@@ -3763,18 +3763,25 @@ def api_sandbox_room(limit: int = 300, since: int = 0):
     """协作室（类似微信群）消息：主智能体 / 子智能体 / 质量监督员 / 老板 都在同一个群里。"""
     from . import collab_room
     items = collab_room.recent(limit=limit, since=since)
-    return {"ok": True, "items": items, "last": (items[-1].get("id") if items else since)}
+    return {"ok": True, "items": items, "last": (items[-1].get("id") if items else since),
+            "roster": collab_room.roster()}
 
 
 @app.post("/api/sandbox/room/send")
 def api_sandbox_room_send(payload: dict = Body(...)):
-    """用户在协作室里发话（安排任务）→ 写进群聊；前端随后把它作为主对话消息发给主智能体。"""
+    """用户在协作室里发话（安排任务）→ 写进群聊；前端随后把它作为主对话消息发给主智能体。
+
+    ★ 2026-12-21：支持 @ 员工（可同时 @ 多个）；没 @ 任何人 → 所有「有关」的员工回「收到！」。
+    """
     from . import collab_room
     text = str((payload or {}).get("text") or "").strip()
     if not text:
         return {"ok": False, "error": "消息不能为空"}
-    rec = collab_room.post("老板", "老板", text[:600], kind="user")
-    return {"ok": True, "item": rec}
+    mentions = collab_room.mention_names(text)
+    rec = collab_room.post("老板", "老板", text[:600], kind="user",
+                           meta=({"mentions": mentions} if mentions else None))
+    acks = collab_room.ack_mentions(text, mentions or None)
+    return {"ok": True, "item": rec, "mentions": mentions, "acks": acks}
 
 
 @app.get("/api/delivery/checklist")
@@ -8482,6 +8489,14 @@ class _SystemPrompt:
         except Exception:
             _lesson_ctx = ""
             logger.warning("取历史教训失败（不影响对话）", exc_info=True)
+        # ★ 2026-12-21（用户要求）：协作室记忆（跨轮协作记录 + 账本教训）一起注入
+        try:
+            from . import collab_room as _cr_ctx
+            _cm = _cr_ctx.memory_text()
+            if _cm:
+                _lesson_ctx = ((_lesson_ctx + "\n\n" + _cm) if _lesson_ctx else _cm)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("协作室记忆注入失败", exc_info=True)
         # ⚠️⚠️ 2026-11-24（用户要求）：教训涉及反思机制，必须放在**约束力高**的位置。
         #   分工：
         #     · 教训**正文**仍挂在最后一条用户消息末尾（`_attach_live_ctx` 的
