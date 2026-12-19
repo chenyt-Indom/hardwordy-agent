@@ -41,6 +41,68 @@ TOOL_NAME = "spawn_subagents"
 #   · ask_user        —— 它要弹框等用户点，会把并行线程卡死
 _BLOCKED = {"spawn_subagents", "ask_user"}
 
+# =====================================================================
+# 2026-12-22（用户要求）：员工「偷听」用户中途指令 + 员工主动找主智能体对话
+#   · 用户随时可以发话 —— 正在跑的子智能体下一次调完工具就能「偷听」到最新要求；
+#   · 子智能体有想法/拿不准 → 调 tell_main 跟主智能体说，主智能体当场回复（授权/修正）。
+# =====================================================================
+_WHISPERS = []
+_WHISPER_LOCK = threading.Lock()
+_RUNS = {"active": 0}
+
+# 虚拟工具：子智能体 → 主智能体（不经过 tools.dispatch，由 subagent._exec 直接处理）
+_TELL_MAIN_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "tell_main",
+        "description": ("主动跟主智能体说话（多轮对话）：说出你的想法 / 请示 / 提议改做法，"
+                        "主智能体会当场思考并回复（授权 / 修正 / 补充约束），你按它的回复执行。"
+                        "拿不准或想偏离原分工时先问一句。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string",
+                            "description": "你想对主智能体说的话（想法 / 请示 / 提醒），一两句话"}
+            },
+            "required": ["message"],
+        },
+    },
+}
+
+
+def whisper(text: str) -> dict:
+    """用户中途发来一句话：记下来（在岗员工会「偷听」到），并在协作室广播一条。"""
+    t = clip_text(text, 400)
+    if not t:
+        return {}
+    rec = {"t": time.time(), "text": t}
+    with _WHISPER_LOCK:
+        _WHISPERS.append(rec)
+        del _WHISPERS[:-20]          # 只留最近 20 条，别无限长
+    try:
+        if int(_RUNS.get("active") or 0) > 0:
+            from . import collab_room as _cr
+            _cr.post("主智能体", "协调",
+                     "👂 转达用户中途指令（在岗员工已偷听）：" + t[:200], kind="whisper")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent whisper 广播失败", exc_info=True)
+    return rec
+
+
+def whispers_since(t0: float) -> list:
+    """t0 之后用户说的话（员工「偷听」用）。"""
+    try:
+        with _WHISPER_LOCK:
+            return [w for w in _WHISPERS if float(w.get("t") or 0) > float(t0 or 0)]
+    except Exception:                                       # noqa: BLE001
+        return []
+
+
+def active_runs() -> int:
+    """当前正在跑的子智能体批次数量（>0 说明有员工在岗）。"""
+    return int(_RUNS.get("active") or 0)
+
+
 _DEFAULT_MODEL = "deepseek-flash"
 _MAX_TASKS = 40          # 纯技术护栏（不写进工具描述，用户要求不设上限）
 _SUB_MAX_ROUNDS = 16     # 单个子智能体最多几轮工具调用
@@ -278,7 +340,16 @@ def _parse_json_obj(text):
 
 
 def run(arguments, context, ui_events=None) -> str:
-    """主智能体调用 spawn_subagents 的入口：按依赖图调度 N 个子智能体，返回汇总文本。"""
+    """主智能体调用 spawn_subagents 的入口（外层：维护「在岗员工批次」计数）。"""
+    _RUNS["active"] = int(_RUNS.get("active") or 0) + 1
+    try:
+        return _run_impl(arguments, context, ui_events)
+    finally:
+        _RUNS["active"] = max(0, int(_RUNS.get("active") or 0) - 1)
+
+
+def _run_impl(arguments, context, ui_events=None) -> str:
+    """按依赖图调度 N 个子智能体，返回汇总文本。"""
     from . import tools as _tools
 
     args = arguments if isinstance(arguments, dict) else {}
@@ -338,6 +409,9 @@ def run(arguments, context, ui_events=None) -> str:
                 "请主智能体**自己直接调用工具**完成这件事。\n"
                 "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
                 "会自动按依赖顺序排。）" % len(specs))
+
+    # ★ 2026-12-22（用户要求）：员工只「偷听」这一批开工之后用户说的话
+    run_t0 = time.time()
 
     # ---- 名字唯一化（deps / send_to 都按名字引用）----
     cnt = {}
@@ -445,6 +519,52 @@ def run(arguments, context, ui_events=None) -> str:
             _cr.post(sender, role, text, kind=kind, to=to, color=color)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写入失败", exc_info=True)
+
+    # ★ 2026-12-22（用户要求）：子智能体**主动找主智能体对话**（多轮）——
+    #   员工有想法 / 拿不准 / 想改做法时调 tell_main 说一句，主智能体当场思考并回复
+    #   （授权 / 修正 / 补充约束），员工按主智能体的回复继续执行（最终执行听主智能体的）。
+    def _tell_main(spec, msg):
+        t = clip_text(msg, 400)
+        if not t:
+            return "（tell_main：没有给 message）"
+        try:
+            _room(spec["name"], spec.get("role") or "成员",
+                  "→ 对主智能体说：" + clip_text(t, 300), kind="dm", to="主智能体",
+                  color=spec.get("color") or "")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("tell_main 写群消息失败", exc_info=True)
+        reply = ""
+        try:
+            from . import deepseek_client as _ds
+            _sys = ("你是主智能体（项目负责人），手下员工「%s」（%s）主动来跟你说话。"
+                    "请当场回复：认可 / 修正 / 补充约束 / 授权继续，语气干脆，"
+                    "不超过 80 字，不要 Markdown。" % (spec["name"], spec.get("role") or "成员"))
+            _ut = ("【总任务】%s\n【他的分工】%s（交付：%s）\n【他跟你说的】%s\n请回复他。"
+                   % (clip_text(shared_text or specs[0]["task"], 200),
+                      clip_text(spec["task"], 160),
+                      clip_text(spec.get("deliverable") or "-", 80), t))
+            _acc = []
+            for _k, _v in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": _ut}], _DEFAULT_MODEL, api_key, [],
+                    lambda _n, _a: "（主智能体回复员工不需要调用工具）",
+                    max_rounds=1, temperature=0.3, max_tokens=300, thinking=False,
+                    system_prompt=_sys,
+                    should_stop=stop_cb if callable(stop_cb) else None):
+                if _k == "content" and _v:
+                    _acc.append(str(_v))
+            reply = clip_text("".join(_acc), 300)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("tell_main 主智能体回复失败", exc_info=True)
+        if not reply:
+            reply = "（主智能体没回上，按你当前的理解继续；做完在结论里说明。）"
+        try:
+            _room("主智能体", "协调", "→ 对「%s」说：%s" % (spec["name"], clip_text(reply, 300)),
+                  kind="dm", to=spec["name"])
+            _coord("员工「%s」来跟我说话，我回复：%s" % (spec["name"], clip_text(reply, 120)),
+                   state="run")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("tell_main 回写失败", exc_info=True)
+        return "【主智能体的回复（授权 / 修正 —— 按它执行）】" + reply
 
     # ★ 2026-12-22（用户要求）：开会**自动触发**（不需要用户指示）——
     #   一开工主智能体就主持一场「开工会议」：员工各说一句自己的想法，主智能体当场裁决
@@ -672,6 +792,8 @@ def run(arguments, context, ui_events=None) -> str:
         sub_ctx["ask"] = lambda *_a, **_k: []
         _last_board = {"snap": ""}
         seen_inbox = {"n": 0}
+        # ★ 2026-12-22：这一轮员工「偷听」到哪儿了（用户中途说的话，下一次调完工具就附上）
+        w_seen = {"t": run_t0}
 
         def _inbox_all():
             with lock:
@@ -688,6 +810,11 @@ def run(arguments, context, ui_events=None) -> str:
         mid_n = {"n": 0}
 
         def _exec(tname, targs):
+            # ★ 2026-12-22：子智能体 → 主智能体的主动对话（虚拟工具，不走 tools.dispatch）
+            if tname == "tell_main":
+                _ta = targs if isinstance(targs, dict) else {}
+                return _tell_main(spec, _ta.get("message") or _ta.get("text")
+                                  or _ta.get("say") or "")
             if tname in _BLOCKED:
                 return "子智能体不能调用 %s（需要和用户交互 / 不允许嵌套调度）。" % tname
             if spec["allow"] is not None and tname not in spec["allow"]:
@@ -744,6 +871,17 @@ def run(arguments, context, ui_events=None) -> str:
                               "\n".join("· %s：%s" % (x["from"], x["text"][:700]) for x in new)))
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 收件箱附加失败", exc_info=True)
+            # ★ 2026-12-22（用户要求）：员工**偷听**用户中途指令 —— 用户随时发话，
+            #   员工下一次调完工具就能看到最新要求，按用户的最新说法调整做法。
+            try:
+                _ws = whispers_since(w_seen["t"])
+                if _ws:
+                    w_seen["t"] = max(float(x.get("t") or 0) for x in _ws)
+                    res = ("%s\n\n【用户刚说的（你偷听到了 —— 以用户最新要求为准，"
+                           "必要时调整做法并在结论里说明）】\n%s"
+                           % (str(res), "\n".join("· " + x["text"] for x in _ws[-3:])))
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 偷听附加失败", exc_info=True)
             return res
 
         inbox_items = _inbox_all()
@@ -765,6 +903,11 @@ def run(arguments, context, ui_events=None) -> str:
             pl.append("· 你完成后，结论会自动交给：%s。" % "、".join(spec["send_to"]))
         pl.append("· 多个子任务有共同约束（shared）时以它为准；同伴的进展/结论见下面的进度板，"
                   "每次调完工具后会刷新 —— 避免和同伴重复干活或结论打架。")
+        pl.append("· 你有自己的想法 / 拿不准 / 想改做法 → 调 tell_main 跟主智能体说一句，"
+                  "主智能体会当场回复（授权 / 修正 / 补充约束），你按它的回复执行 ——"
+                  "最终执行听主智能体的，但你可以主动提想法。")
+        pl.append("· 用户可能中途发新指令：你每次调完工具后若看到「用户刚说的（你偷听到了）」，"
+                  "以用户最新要求为准调整做法，并在结论里说明你改了什么。")
         sys_prompt = "\n".join(pl) + (
             "\n\n【并行进度板（其他子智能体的状态与已有结论，可参考）】\n%s\n"
             % board_text(board, lock))
@@ -785,6 +928,15 @@ def run(arguments, context, ui_events=None) -> str:
                 % (task_text, time.strftime("%Y-%m-%d %H:%M")))
         if extra:
             utxt += "\n\n" + extra
+        # ★ 2026-12-22（用户要求）：开跑前若用户已经中途发过话 → 先让它「偷听」到
+        try:
+            _ws0 = whispers_since(w_seen["t"])
+            if _ws0:
+                w_seen["t"] = max(float(x.get("t") or 0) for x in _ws0)
+                utxt += ("\n\n【用户刚说的（你偷听到了 —— 以用户最新要求为准）】\n"
+                         + "\n".join("· " + x["text"] for x in _ws0[-3:]))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 开工偷听附加失败", exc_info=True)
         msgs = history + [{"role": "user", "content": utxt}]
 
         _ev("start", clip_text(task_text, 120), task=task_text[:400], model=spec["model"])
@@ -807,7 +959,7 @@ def run(arguments, context, ui_events=None) -> str:
             from . import deepseek_client as _ds
             for kind, val in _ds.chat_stream_with_tools(
                     msgs, spec["model"], api_key,
-                    schemas_for(tool_schemas, spec["allow"]), _exec,
+                    schemas_for(tool_schemas, spec["allow"]) + [_TELL_MAIN_SCHEMA], _exec,
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
                     max_tokens=4096, thinking=True,
                     system_prompt=sys_prompt,

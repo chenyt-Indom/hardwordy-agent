@@ -8832,6 +8832,12 @@ async def chat(req: ChatRequest,
                          if str(m.get("role") or "") == "user"), "")
         if _ut_room:
             _cr_room.on_user_task(_ut_room)
+            # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到（下一次调完工具就看到）
+            try:
+                from . import subagent as _sa_wh
+                _sa_wh.whisper(_ut_room)
+            except Exception:
+                logger.debug("subagent whisper 失败", exc_info=True)
     except Exception:
         logger.debug("collab_room on_user_task 失败", exc_info=True)
     cfg = config.load_config()
@@ -12334,6 +12340,12 @@ async def chat_deepseek(req: ChatRequest,
                          if str(m.get("role") or "") == "user"), "")
         if _ut_room:
             _cr_room.on_user_task(_ut_room)
+            # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到
+            try:
+                from . import subagent as _sa_wh
+                _sa_wh.whisper(_ut_room)
+            except Exception:
+                logger.debug("subagent whisper 失败", exc_info=True)
     except Exception:
         logger.debug("collab_room on_user_task 失败", exc_info=True)
     x_deepseek_key = _ds_key(x_deepseek_key)      # 没带 Key 就用服务器环境变量

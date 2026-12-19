@@ -299,7 +299,9 @@
          ".sbx-rm-msg.k-error .sbx-rm-bub{background:#fef2f2;color:#991b1b}",
           ".sbx-rm-msg.k-review .sbx-rm-bub{background:#fffbeb}",
           ".sbx-rm-msg.k-think .sbx-rm-bub{background:#f5f3ff;color:#4c1d95;font-style:italic}",
-          ".sbx-rm-msg.k-session .sbx-rm-bub{background:#f8fafc;color:#475569;font-size:11px}",
+           ".sbx-rm-msg.k-session .sbx-rm-bub{background:#f8fafc;color:#475569;font-size:11px}",
+           /* ★ 2026-12-22：用户中途指令（在岗员工已偷听） */
+           ".sbx-rm-msg.k-whisper .sbx-rm-bub{background:#ecfeff;color:#0e7490;font-weight:600}",
           /* ★ 2026-12-22：开会卡片 —— 可折叠，点开看详细发言（流式追加） */
           ".sbx-meet{margin:6px 0 10px;border:1px solid #c7d2fe;border-radius:10px;background:#f5f7ff;overflow:hidden}",
           ".sbx-meet-sum{cursor:pointer;list-style:none;padding:7px 10px;font-size:12px;font-weight:700;color:#3730a3;display:flex;flex-wrap:wrap;gap:6px;align-items:center}",
@@ -2461,7 +2463,7 @@
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
     var h = "";
-    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 " };
+    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 " };
     // ★ 2026-12-22（用户要求）：开会 —— 同一场会（meta.meeting_id）折叠成一张卡片，
     //   点开就能看详细发言；会议发言是流式追加的（轮询 1.5s 会刷进来）。
     var groups = {}, seq = [];
