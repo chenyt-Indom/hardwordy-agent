@@ -221,6 +221,15 @@
     return text.slice(0, lo) + "…";
   }
 
+  // 分支里的文字来自子智能体（常带 markdown 记号），画布上要清掉 ** / ` / # 之类
+  function cleanSubText(t) {
+    return String(t == null ? "" : t)
+      .replace(/\*\*|__|`{1,3}/g, "")
+      .replace(/^\s*#{1,6}\s*/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   // 第 i 步的几何位置（mini：横向珠链；full：纵向蜿蜒）
   function geo(mode, W, H, i, yBase, gap, xf) {
     if (mode === "mini") {
@@ -345,11 +354,14 @@
     var bx = Math.round(W * 0.40);        // 分支节点所在列
     var spineX = bx - 30;                 // 树干（竖线）
     var tiny = H < 260;                   // 画布被压得很矮时（卡片模式 + 预览同时开着）省掉标题、贴着顶画
+    var ROW_MIN = 70;                     // 一行分支的最小高度：名字(20)+进度条(26)+圆点链(42)+文字(60)
     var top = tiny ? 8 : 84;
-    var availH = Math.max(64, H - top - 14);
-    var rowH = Math.max(64, Math.min(112, Math.floor(availH / subs.length)));
-    var maxN = Math.min(subs.length, Math.max(1, Math.floor(availH / 64)));
-    var y0 = top + 20, y1 = top + (maxN - 1) * rowH + 20;
+    var maxN = Math.min(subs.length, Math.max(1, Math.floor((H - top - 8) / ROW_MIN)));
+    var hasMore = subs.length > maxN;
+    if (hasMore) maxN = Math.max(1, Math.floor((H - top - 26) / ROW_MIN));   // 底部要给「+N」留一行
+    var availH = Math.max(ROW_MIN, H - top - (hasMore ? 26 : 8));
+    var rowH = Math.max(ROW_MIN, Math.min(104, Math.floor(availH / maxN)));
+    var y0 = top + 22, y1 = top + (maxN - 1) * rowH + 22;
 
     // 分叉点 = spawn_subagents 那一步
     var si = -1;
@@ -404,16 +416,16 @@
     for (i = 0; i < maxN; i++) {
       var s = subs[i];
       var y = top + i * rowH;
-      var cy = y + 20;
+      var cy = y + 22;
       var col = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : "#6366f1");
       var sel = S.selSub === s.id;
 
-      // 选中的分支：整行浅底高亮
+      // 选中的分支：整行浅底高亮（名字 / 进度条 / 圆点链 / 文字都包进来）
       if (sel) {
         ctx.fillStyle = "rgba(99,102,241,.09)";
         ctx.strokeStyle = "rgba(99,102,241,.45)";
         ctx.lineWidth = 1.5;
-        rrect(ctx, bx - 20, y - 4, W - (bx - 20) - 8, rowH - 4, 10);
+        rrect(ctx, bx - 20, y - 2, W - (bx - 20) - 16, rowH - 6, 10);
         ctx.fill();
         ctx.stroke();
       }
@@ -443,28 +455,31 @@
       ctx.fillText(s.state === "error" ? "!" : (s.state === "done" ? "✓" : String(i + 1)), bx, cy + 1);
       ctx.textBaseline = "alphabetic";
 
-      // 名字 + 耗时/步数
+      // 名字（左）+ 耗时/步数（右）—— 先量右侧宽度，名字按剩余宽度截断，不会和右侧文字叠上
+      var stps = s.steps || [];
+      var x0 = bx + 20;
+      var xEnd = W - 22;
+      var meta = (s.ms ? (s.ms / 1000).toFixed(1) + "s · " : "") + stps.length + " 步";
+      ctx.font = "11px " + FONT;
+      var metaW = ctx.measureText(meta).width;
       ctx.textAlign = "left";
       ctx.font = "700 13px " + FONT;
       ctx.fillStyle = "#1e293b";
-      ctx.fillText(fitText(ctx, String(s.name || "子智能体"), W - bx - 110), bx + 20, cy - 1);
+      ctx.fillText(fitText(ctx, cleanSubText(s.name || "子智能体"), xEnd - x0 - metaW - 10), x0, y + 20);
       ctx.textAlign = "right";
       ctx.font = "11px " + FONT;
       ctx.fillStyle = "#64748b";
-      var stps = s.steps || [];
-      ctx.fillText((s.ms ? (s.ms / 1000).toFixed(1) + "s · " : "") + stps.length + " 步", W - 16, cy - 1);
+      ctx.fillText(meta, xEnd, y + 20);
 
       // 进度条
       var pct = (s.state === "done" || s.state === "error") ? 1 : Math.min(0.92, 0.06 + stps.length * 0.14);
       ctx.fillStyle = "#e2e8f0";
-      ctx.fillRect(bx + 20, cy + 5, W - 16 - (bx + 20), 4);
+      ctx.fillRect(x0, y + 26, xEnd - x0, 3);
       ctx.fillStyle = col;
-      ctx.fillRect(bx + 20, cy + 5, (W - 16 - (bx + 20)) * pct, 4);
+      ctx.fillRect(x0, y + 26, (xEnd - x0) * pct, 3);
 
       // 分步链：每个步骤一个圆点，沿横线排开
-      var chainY = cy + 26;
-      var x0 = bx + 20;
-      var xEnd = W - 16;
+      var chainY = y + 42;
       ctx.strokeStyle = "#cbd5e1";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -500,14 +515,14 @@
       ctx.textAlign = "left";
       ctx.font = "11.5px " + FONT;
       ctx.fillStyle = s.state === "error" ? "#dc2626" : "#475569";
-      ctx.fillText(fitText(ctx, cur, W - 16 - x0), x0, chainY + 17);
+      ctx.fillText(fitText(ctx, cleanSubText(cur), xEnd - x0), x0, y + 58);
     }
-    if (subs.length > maxN) {
+    if (hasMore) {
       ctx.textAlign = "left";
       ctx.font = "11px " + FONT;
       ctx.fillStyle = "#64748b";
       ctx.fillText("+" + (subs.length - maxN) + " 个子智能体（在列表里查看全部）", bx - 20,
-        Math.min(H - 6, top + maxN * rowH + 8));
+        Math.min(H - 6, top + maxN * rowH + 14));
     }
   }
 
@@ -650,8 +665,9 @@
     if (pen) drawPen(ctx, pen.x, pen.y, pen.c, mode === "mini" ? 1 : 1.5);
     ctx.restore();
 
-    if (mode === "full") {
+    if (mode === "full" && H >= 260) {
       // ★ 2026-12-20：顶部固定信息条 —— 先把滚动上来的内容盖住再写标题，
+      //   （画布很矮时不画：74px 的条会把画布吃掉一半，和分支叠成一团）
       //   否则「标红 N 步」会和滚到上面的步骤文字叠在一起（看着很乱）。
       ctx.fillStyle = "#fbf9f3";
       ctx.fillRect(0, 0, W, 74);
@@ -674,8 +690,8 @@
     if (hasSubs) drawBranches(ctx, W, H, tl, clock, st, xf, yBase);
     if (mode === "mini" && tl && tl.subs && tl.subs.length) drawMiniSubs(ctx, tl);
 
-    if (mode === "full") {
-      // 右下角：步数（淡淡的，压住留白）
+    if (mode === "full" && !hasSubs) {
+      // 右下角：步数（淡淡的，压住留白）—— 有子智能体分支时让位，免得和分支文字叠
       ctx.textAlign = "right";
       ctx.textBaseline = "alphabetic";
       ctx.font = "700 46px 'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
