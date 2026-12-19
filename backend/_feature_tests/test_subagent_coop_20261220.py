@@ -21,9 +21,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from backend import subagent, sandbox_ledger  # noqa: E402
 from backend import deepseek_client as ds  # noqa: E402
+from backend import collab_room  # noqa: E402
 
 _TMP = tempfile.mkdtemp()
 sandbox_ledger._data_dir = lambda: _TMP
+collab_room._data_dir = lambda: _TMP       # 测试别写进真实协作室
 from backend import self_iterate as _si, lessonloop as _ll  # noqa: E402
 _si._actlog = lambda e: None
 _ll.record = lambda *a, **k: {"ok": True}

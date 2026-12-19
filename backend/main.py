@@ -3758,6 +3758,25 @@ def api_sandbox_tasks(limit: int = 20):
     return {"ok": True, "items": sandbox_ledger.recent_tasks(limit)}
 
 
+@app.get("/api/sandbox/room")
+def api_sandbox_room(limit: int = 300, since: int = 0):
+    """协作室（类似微信群）消息：主智能体 / 子智能体 / 质量监督员 / 老板 都在同一个群里。"""
+    from . import collab_room
+    items = collab_room.recent(limit=limit, since=since)
+    return {"ok": True, "items": items, "last": (items[-1].get("id") if items else since)}
+
+
+@app.post("/api/sandbox/room/send")
+def api_sandbox_room_send(payload: dict = Body(...)):
+    """用户在协作室里发话（安排任务）→ 写进群聊；前端随后把它作为主对话消息发给主智能体。"""
+    from . import collab_room
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        return {"ok": False, "error": "消息不能为空"}
+    rec = collab_room.post("老板", "老板", text[:600], kind="user")
+    return {"ok": True, "item": rec}
+
+
 @app.get("/api/delivery/checklist")
 def api_delivery_checklist(session_id: str = "", since: int = 0):
     """本轮交付清单（已交付 / 未交付 / 下一步），只读 actlog。
@@ -8190,15 +8209,21 @@ class _SystemPrompt:
             "——**讲清一个知识点时首选这个**\n"
             "⚠️ JSON 必须合法：双引号、无注释、无尾逗号；数值写数字别加引号；一个 viz 块只画一个图。"
              "**寒暄、短回答、纯文字结论不要画图**，别为了炫技硬塞图表。\n"
-             # ★ 2026-12-20 用户要求：「安排子智能体这些工作需要能够自动触发，
-             #   不需要用户要求才触发」→ 写进稳定前缀，主智能体自己判断该派就派。
-             "\n【子智能体自动触发 —— 不用等用户开口】\n"
-             "遇到下面这些情况，**你自己直接调 spawn_subagents 派子智能体并行干**，不要等用户说「派子智能体」：\n"
-             "· 任务能拆成 2 个以上可并行的子任务（比如同时查几路资料、几个人各写一部分）；\n"
-             "· 要产出一份正经成品（Word / PPT / Excel / 报告）且内容需要多路来源或分块撰写；\n"
-             "· 有先后的活（先调研 → 再写稿 → 再核对）→ 用 depends_on 串起来。\n"
-             "· 简单的单一问答、查一个数、改一句话 → **不要派**，你自己直接做（派子智能体有额外开销）。\n"
-             "· 子智能体用哪个模型已由用户在前端「🧠 模型」面板里定好，**不要自己改**（别给 model 传值）。\n",
+              # ★ 2026-12-20 用户要求：「安排子智能体这些工作需要能够自动触发，
+              #   不需要用户要求才触发」→ 写进稳定前缀，主智能体自己判断该派就派。
+              # ★ 2026-12-21 用户要求：尽可能把任务交给子智能体；但每件任务开始前先分诊
+              #   （不需要派就不派）；协作室（群聊）里各司其职。
+              "\n【任务分诊 + 子智能体协作 —— 每件任务开始前必做】\n"
+              "每件任务**动手前先花一秒分诊**，决定「派子智能体」还是「自己做」：\n"
+              "· **能拆成 2 个以上子任务 / 多步骤 / 要多路来源 / 要出成品（Word·PPT·Excel·报告·代码）** → "
+              "**优先派** spawn_subagents，不要等用户开口；能交给子智能体做的尽量交出去。\n"
+              "· 有先后的活（先调研 → 再写稿 → 再核对）→ 用 depends_on 串起来；共同前提写进 shared；"
+              "谁把结论交给谁用 send_to；有成品就开 review.criteria。\n"
+              "· 单一事实问答（几点、算个数、查天气）、改一句话、寒暄 → **不派**，你自己直接做。\n"
+              "· 分诊结论用一行说清（例：「分诊：需要派 3 个子智能体——分查资料/写稿/核对」或「分诊：不需要派，直接答」）。\n"
+              "· 子智能体用哪个模型已由用户在前端「🧠 模型」面板里定好，**不要自己改**（别给 model 传值）。\n"
+              "· 主智能体是「老板 + 协调员」：派活、盯进度、质检打回后决定谁重做、最后汇总；"
+              "每个子智能体的每一步都会进协作室（群聊），用户随时能看。\n",
              # 告诉模型时间去哪儿找（这句本身是稳定的，不会破坏缓存）
             "需要知道「现在几点/今天几号」时，看**用户消息末尾附的「当前时间」**，"
             "或调用 get_time 工具；不要凭训练数据猜日期。",
@@ -8779,6 +8804,16 @@ async def chat(req: ChatRequest,
     # 新一轮对话 → 清掉上一轮的"自动确认"，避免跨任务生效
     _AUTO_OK["on"] = False
     _AUTO_OK["hits"] = 0
+    # ★ 2026-12-21（用户要求）：协作室 —— 用户发来的任务先记「老板」消息 + 主智能体分诊结论
+    #   （要不要拆成 ≥2 个子任务派子智能体；结论写进 data/sandbox/room.jsonl，前端协作室可见）
+    try:
+        from . import collab_room as _cr_room
+        _ut_room = next((str(m.get("content") or "") for m in reversed(req.messages or [])
+                         if str(m.get("role") or "") == "user"), "")
+        if _ut_room:
+            _cr_room.on_user_task(_ut_room)
+    except Exception:
+        logger.debug("collab_room on_user_task 失败", exc_info=True)
     cfg = config.load_config()
     # ★ 性能档位/上下文在这里落到本次请求（用户要求：参数量不低于此，且可无极调）
     try:
@@ -12272,6 +12307,15 @@ async def chat_deepseek(req: ChatRequest,
     """
     _AUTO_OK["on"] = False          # 同上：云通道也一轮一清
     _AUTO_OK["hits"] = 0
+    # ★ 2026-12-21（用户要求）：协作室 —— 用户发来的任务先记「老板」消息 + 主智能体分诊结论
+    try:
+        from . import collab_room as _cr_room
+        _ut_room = next((str(m.get("content") or "") for m in reversed(req.messages or [])
+                         if str(m.get("role") or "") == "user"), "")
+        if _ut_room:
+            _cr_room.on_user_task(_ut_room)
+    except Exception:
+        logger.debug("collab_room on_user_task 失败", exc_info=True)
     x_deepseek_key = _ds_key(x_deepseek_key)      # 没带 Key 就用服务器环境变量
     model = req.model or "deepseek-flash"
     messages = req.messages or []

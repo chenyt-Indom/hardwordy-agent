@@ -14,6 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from backend import subagent  # noqa: E402
 from backend import deepseek_client as ds  # noqa: E402
+import tempfile  # noqa: E402
+from backend import collab_room, sandbox_ledger  # noqa: E402
+_TMP = tempfile.mkdtemp()
+collab_room._data_dir = lambda: _TMP      # 测试别写进真实协作室
+sandbox_ledger._data_dir = lambda: _TMP
 
 
 def _fake(messages, model, api_key, tool_sch, tool_executor, **kw):

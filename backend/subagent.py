@@ -417,6 +417,19 @@ def run(arguments, context, ui_events=None) -> str:
             ev["plan"] = clip_text(plan, 1200)
         _emit(ev)
 
+    # ★ 2026-12-21（用户要求）：协作室（类似微信群）—— 派活 / 接到任务 / 交差 / 传话 /
+    #   质检 / 收尾 全部写成群消息（data/sandbox/room.jsonl），前端「💬 协作室」页签实时显示。
+    def _room(sender, role, text, kind="msg", to=""):
+        try:
+            from . import collab_room as _cr
+            _cr.post(sender, role, text, kind=kind, to=to)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 写入失败", exc_info=True)
+
+    for _sp in specs:
+        _room(_sp["name"], _sp.get("role") or "成员",
+              "接到任务：" + clip_text(_sp["task"], 120), kind="task")
+
     # ★ 2026-12-21：主智能体先亮出「作战方案」（谁并行 / 谁等谁 / 谁把结论交给谁 / 谁验收）
     try:
         _plan = []
@@ -440,6 +453,16 @@ def run(arguments, context, ui_events=None) -> str:
                state="run", plan="\n".join(_plan))
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 方案事件发送失败", exc_info=True)
+    try:
+        _room("主智能体", "协调",
+              "派活：共 %d 个子任务 —— %s%s"
+              % (len(specs),
+                 "、".join("%s（%s）" % (sp["name"], sp.get("role") or "成员")
+                          for sp in specs[:8]),
+                 "｜质量监督员：开" if (review_on and len(specs) >= 2) else ""),
+              kind="plan")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 派活消息失败", exc_info=True)
 
     # 定向消息收件箱：{目标 key: [{from, text, t}]}
     inboxes = {}
@@ -487,6 +510,10 @@ def run(arguments, context, ui_events=None) -> str:
             if kw.get("model"):
                 msg["model"] = kw["model"]
             _emit(msg)
+            if state == "done":
+                _room(name, role or "成员", "交差：" + clip_text(text, 300), kind="done")
+            elif state == "error":
+                _room(name, role or "成员", "失败：" + clip_text(text, 200), kind="error")
 
         sub_ctx = dict(ctx)
         sub_ctx["subagent"] = {"id": sid, "name": name}
@@ -703,6 +730,11 @@ def run(arguments, context, ui_events=None) -> str:
                             inboxes.setdefault(tgt, []).append({
                                 "from": sp["name"], "text": res.get("answer") or "",
                                 "t": time.time()})
+                    for tgt in sp["send_to"]:
+                        _tn = (spec_by_key.get(tgt) or {}).get("name") or tgt
+                        _room(sp["name"], sp.get("role") or "成员",
+                              "→ 给「%s」的结论：%s" % (_tn, clip_text(res.get("answer") or "", 200)),
+                              kind="dm", to=_tn)
     finally:
         try:
             pool.shutdown(wait=True)
@@ -783,6 +815,17 @@ def run(arguments, context, ui_events=None) -> str:
                "review": {"round": rnd, "pass": bool(out["pass"]),
                           "score": out["score"], "note": out["note"],
                           "issues": list(out["issues"])}})
+        try:
+            if out["pass"]:
+                _room("质量监督员", "审核员", "审核：" + ans, kind="review")
+            else:
+                _iss = "；".join("[%s] %s → %s"
+                                % (x.get("who") or "?", x.get("problem") or "-",
+                                   x.get("fix") or "-")
+                                for x in (out.get("issues") or [])[:4])
+                _room("质量监督员", "审核员", "审核：%s｜%s" % (ans, _iss), kind="review")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 审核消息失败", exc_info=True)
         return out
 
     if review_on and len(specs) >= 2:
@@ -811,6 +854,14 @@ def run(arguments, context, ui_events=None) -> str:
                        state="run")
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 打回协调事件发送失败", exc_info=True)
+            try:
+                _room("主智能体", "协调",
+                      "打回重做：质量监督员不通过（%d 处问题）→ %s"
+                      % (len(rvres.get("issues") or []),
+                         "、".join(spec_by_key[k]["name"] for k in hit if k in spec_by_key)),
+                      kind="plan")
+            except Exception:                               # noqa: BLE001
+                logger.debug("collab_room 打回消息失败", exc_info=True)
             grew = True
             while grew:
                 grew = False
@@ -930,6 +981,15 @@ def run(arguments, context, ui_events=None) -> str:
                state="done" if not n_err else "error")
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 收尾协调事件发送失败", exc_info=True)
+    try:
+        _room("主智能体", "协调",
+              "收尾：成功 %d / 失败 %d，用时 %.1fs%s"
+              % (n_ok, n_err, dur_ms / 1000.0,
+                 ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
+                                       else "未通过")) if review_log else ""),
+              kind="summary")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 收尾消息失败", exc_info=True)
     parts.append("\n（以上是各子智能体的结论 + 审核意见，请综合后回复用户；"
                  "需要文件/成品时以子智能体实际产出的为准；"
                  "若审核未通过或有人失败，你可以按意见再派一轮或自己补做。）")

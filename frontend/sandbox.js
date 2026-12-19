@@ -274,8 +274,33 @@
         ".sbx-dstep.think{border-color:#ddd6fe;background:#faf9ff}",
         ".sbx-dstep.err{border-color:#fecaca;background:#fff8f8}",
         ".sbx-dstep.tool{border-color:#c7d2fe}",
-        ".sbx-ov.card .sbx-dockbody{padding:6px 8px}",
-      "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
+         ".sbx-ov.card .sbx-dockbody{padding:6px 8px}",
+         /* ★ 2026-12-21：协作室（群聊）—— 成员条 + 气泡消息 + 底部输入 */
+         ".sbx-room{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box}",
+         ".sbx-room-mem{display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 8px;border-bottom:1px dashed #e2e8f0;flex:none}",
+         ".sbx-rm-m{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 8px 2px 2px}",
+         ".sbx-rm-ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#6366f1;color:#fff;font-size:11px;font-weight:700;flex:none}",
+         ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
+         ".sbx-rm-msg{display:flex;gap:6px;margin-bottom:8px;align-items:flex-start}",
+         ".sbx-rm-msg.me{flex-direction:row-reverse}",
+         ".sbx-rm-msg.me .sbx-rm-hd{flex-direction:row-reverse}",
+         ".sbx-rm-body{max-width:84%;min-width:0}",
+         ".sbx-rm-hd{display:flex;align-items:center;gap:5px;font-size:11px;color:#64748b;margin-bottom:2px}",
+         ".sbx-rm-hd b{color:#1e293b;font-size:11.5px}",
+         ".sbx-rm-role{font-size:10px;color:#6366f1;background:#eef2ff;border-radius:5px;padding:0 5px}",
+         ".sbx-rm-ts{color:#94a3b8;font-size:10px}",
+         ".sbx-rm-bub{background:#f1f5f9;border-radius:4px 12px 12px 12px;padding:6px 9px;font-size:12px;line-height:1.65;color:#1e293b;white-space:pre-wrap;word-break:break-word}",
+         ".sbx-rm-msg.me .sbx-rm-bub{background:#d9fdd3;border-radius:12px 4px 12px 12px}",
+         ".sbx-rm-msg.k-plan .sbx-rm-bub{background:#eef2ff}",
+         ".sbx-rm-msg.k-done .sbx-rm-bub{background:#f0fdf4}",
+         ".sbx-rm-msg.k-error .sbx-rm-bub{background:#fef2f2;color:#991b1b}",
+         ".sbx-rm-msg.k-review .sbx-rm-bub{background:#fffbeb}",
+         ".sbx-room-in{display:flex;gap:6px;padding-top:6px;border-top:1px solid #e2e8f0;flex:none}",
+         ".sbx-room-inp{flex:1 1 auto;min-width:0;border:1px solid #cbd5e1;border-radius:8px;padding:6px 9px;font-size:12.5px;outline:none}",
+         ".sbx-room-inp:focus{border-color:#818cf8;box-shadow:0 0 0 2px rgba(99,102,241,.15)}",
+         ".sbx-room-send{border:0;background:#4f46e5;color:#fff;border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer;flex:none}",
+         ".sbx-room-send:hover{background:#4338ca}",
+       "@media (max-width:640px){.sbx-sub{display:none}.sbx-hd{padding:6px 8px;gap:4px}.sbx-btn{padding:2px 6px;font-size:11px}}"
     ].join("\n");
     (document.head || document.documentElement).appendChild(st);
   })();
@@ -2017,6 +2042,7 @@
     bar.innerHTML =
       '<button class="sbx-dtab" data-dt="art" type="button">🧩 产物</button>' +
       '<button class="sbx-dtab" data-dt="subs" type="button">👥 智能体</button>' +
+      '<button class="sbx-dtab" data-dt="room" type="button">💬 协作室</button>' +
       '<button class="sbx-dtab-close" data-dt="close" type="button" title="收起右侧半屏（随时可以再点顶栏「◧ 侧栏」展开）">› 收起</button>';
     bar.addEventListener("click", function (e) {
       var b = e.target && e.target.closest ? e.target.closest("[data-dt]") : null;
@@ -2046,7 +2072,7 @@
     var arts = (tl && tl.artifacts) || [];
     var subs = (tl && tl.subs) || [];
     if (!S.dock.open) {
-      ov.prev.hidden = true; _prevKey = ""; stopDocTimer();
+      ov.prev.hidden = true; _prevKey = ""; stopDocTimer(); stopRoomTimer();
       if (ov.panel) ov.panel.classList.remove("has-prev");
       return;
     }
@@ -2056,10 +2082,112 @@
     var body = ensureDockBody(ov);
     var ta = tabs.querySelector('[data-dt="art"]');
     var ts = tabs.querySelector('[data-dt="subs"]');
+    var tr = tabs.querySelector('[data-dt="room"]');
     if (ta) { ta.textContent = "🧩 产物" + (arts.length ? " (" + arts.length + ")" : ""); ta.classList.toggle("on", S.dock.tab === "art"); }
     if (ts) { ts.textContent = "👥 智能体" + (subs.length ? " (" + subs.length + ")" : ""); ts.classList.toggle("on", S.dock.tab === "subs"); }
-    if (S.dock.tab === "subs") { stopDocTimer(); renderSubsDock(tl, body); }
-    else renderArtDock(tl, body);
+    if (tr) { tr.classList.toggle("on", S.dock.tab === "room"); }
+    if (S.dock.tab === "room") { stopDocTimer(); body.style.overflow = "hidden"; renderRoomDock(tl, body); }
+    else if (S.dock.tab === "subs") { stopDocTimer(); body.style.overflow = ""; renderSubsDock(tl, body); }
+    else { body.style.overflow = ""; renderArtDock(tl, body); }
+  }
+
+  // ★ 2026-12-21（用户要求）：半屏「协作室」页 —— 类似微信群：主智能体 / 子智能体 /
+  //   质量监督员 / 老板（用户）都在同一个群里各司其职；底部输入框可直接在群里安排任务。
+  var _roomTimer = 0, _roomPullAt = 0;
+  function stopRoomTimer() { if (_roomTimer) { clearInterval(_roomTimer); _roomTimer = 0; } }
+  function _roomEls(host) {
+    if (host._roomEls) return host._roomEls;
+    host.innerHTML =
+      '<div class="sbx-room">' +
+        '<div class="sbx-room-mem"></div>' +
+        '<div class="sbx-room-msgs"></div>' +
+        '<div class="sbx-room-in">' +
+          '<input class="sbx-room-inp" type="text" placeholder="在群里说句话 / 安排任务（回车发送）">' +
+          '<button class="sbx-room-send" type="button">发送</button>' +
+        '</div>' +
+      '</div>';
+    var e = {
+      mem: host.querySelector(".sbx-room-mem"),
+      msgs: host.querySelector(".sbx-room-msgs"),
+      inp: host.querySelector(".sbx-room-inp"),
+      btn: host.querySelector(".sbx-room-send")
+    };
+    var send = function () {
+      var t = String(e.inp.value || "").trim();
+      if (!t) return;
+      e.inp.value = "";
+      fetch("/api/sandbox/room/send", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: t })
+      }).then(function (r) { return r.json(); }).then(function () {
+        _roomPull(host, true);
+        if (typeof window.__sendChatText === "function") window.__sendChatText(t);
+        else toast("已发到协作室；请回到对话输入框发出这条任务");
+      }).catch(function () { toast("协作室发送失败"); });
+    };
+    e.btn.addEventListener("click", send);
+    e.inp.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); send(); }
+    });
+    host._roomEls = e;
+    return e;
+  }
+  function _roomPull(host, force) {
+    var now = Date.now();
+    if (!force && (now - _roomPullAt) < 800) return;
+    _roomPullAt = now;
+    fetch("/api/sandbox/room?limit=200").then(function (r) { return r.json(); }).then(function (d) {
+      if (!d || !d.ok) return;
+      _roomRender(host, d.items || []);
+    }).catch(function () {});
+  }
+  function _roomRender(host, items) {
+    var e = _roomEls(host);
+    var sig = "", i;
+    for (i = 0; i < items.length; i++) sig += items[i].id + ",";
+    if (host._roomSig === sig) return;
+    host._roomSig = sig;
+    var atBottom = (e.msgs.scrollHeight - e.msgs.scrollTop - e.msgs.clientHeight) < 40;
+    var seen = {}, mh = "";
+    for (i = 0; i < items.length; i++) {
+      var s = items[i].sender || "成员";
+      if (seen[s]) continue;
+      seen[s] = 1;
+      mh += '<span class="sbx-rm-m"><span class="sbx-rm-ava">' + sbxEsc(String(s).slice(0, 1)) + '</span>' + sbxEsc(s) + '</span>';
+    }
+    e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
+    var h = "";
+    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 " };
+    for (i = 0; i < items.length; i++) {
+      var m = items[i], mine = (m.sender === "老板");
+      h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '">' +
+             '<span class="sbx-rm-ava">' + sbxEsc(String(m.sender || "员").slice(0, 1)) + '</span>' +
+             '<div class="sbx-rm-body">' +
+               '<div class="sbx-rm-hd"><b>' + sbxEsc(m.sender || "") + '</b>' +
+                 (m.role && m.role !== "老板" ? '<span class="sbx-rm-role">' + sbxEsc(m.role) + '</span>' : '') +
+                 '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span></div>' +
+               '<div class="sbx-rm-bub">' + (kico[m.kind] || "") + sbxEsc(m.text || "") + '</div>' +
+             '</div>' +
+           '</div>';
+    }
+    e.msgs.innerHTML = h || '<div class="sbx-empty">💬 协作室还没消息<br>在下面说句话，或让主智能体派个活试试。</div>';
+    if (atBottom) e.msgs.scrollTop = e.msgs.scrollHeight;
+  }
+  function renderRoomDock(tl, host) {
+    if (host.getAttribute("data-k") !== "room") {
+      host.setAttribute("data-k", "room");
+      host._roomEls = null;
+      host._roomSig = "";
+    }
+    _roomEls(host);
+    _roomPull(host);
+    if (!_roomTimer) {
+      _roomTimer = setInterval(function () {
+        var ov = S.ov;
+        if (!ov || !S.dock.open || S.dock.tab !== "room" || ov.mask.hidden) { stopRoomTimer(); return; }
+        _roomPull(host);
+      }, 1500);
+    }
   }
   function renderPrev(tl) { renderDock(tl); }
 

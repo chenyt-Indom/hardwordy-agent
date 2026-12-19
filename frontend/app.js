@@ -7916,6 +7916,15 @@
     return data;
   }
 
+  // ★ 2026-12-21（用户要求）：协作室（沙箱半屏里的群聊）里「安排任务」→ 把这句话送进主对话
+  window.__sendChatText = function (text) {
+    try {
+      inputEl.value = String(text || "");
+      if (typeof autoGrow === "function") autoGrow();
+      send();
+      return true;
+    } catch (e) { return false; }
+  };
   async function send() {
     // ★ 2026-11-23：用户直接发新消息 → 上一次的「暂停断点」就作废了（按钮一并收起）
     if (pendingResume) {
