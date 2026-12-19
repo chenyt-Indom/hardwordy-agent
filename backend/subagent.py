@@ -548,6 +548,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写入失败", exc_info=True)
 
+    # ★ 2026-12-22（用户要求）：协作室**实时流式** —— 思考过程边想边写，同一条消息实时变长
+    def _room_stream(sender, role, text, kind="think", color="", scope=""):
+        if not _alive():
+            return
+        try:
+            from . import collab_room as _cr
+            _cr.stream_chunk(sender, role, text, kind=kind, color=color, scope=scope)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 流式写入失败", exc_info=True)
+
     # ★ 2026-12-22（用户要求）：子智能体**主动找主智能体对话**（多轮）——
     #   员工有想法 / 拿不准 / 想改做法时调 tell_main 说一句，主智能体当场思考并回复
     #   （授权 / 修正 / 补充约束），员工按主智能体的回复继续执行（最终执行听主智能体的）。
@@ -715,6 +725,25 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 派活消息失败", exc_info=True)
 
+    # ★ 2026-12-22（用户要求）：主智能体下达的**完整指令**也要进协作室
+    #   （全文 + 交付物 + 依赖 + 结论交给谁 + 可用工具，一条指令一条消息）
+    try:
+        for sp in specs:
+            _od = ["【完整指令 → %s】" % sp["name"],
+                   "角色：%s" % (sp.get("role") or "成员"),
+                   "任务：%s" % sp["task"]]
+            if sp.get("deliverable"):
+                _od.append("交付物：%s" % sp["deliverable"])
+            if sp["deps"]:
+                _od.append("依赖：等 %s 完成" % "、".join(sp["deps"]))
+            if sp["send_to"]:
+                _od.append("结论交给：%s" % "、".join(sp["send_to"]))
+            if sp.get("allow") is not None:
+                _od.append("可用工具：%s" % "、".join(sp["allow"][:20]))
+            _room("主智能体", "协调", "\n".join(_od), kind="order", to=sp["name"])
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 完整指令消息失败", exc_info=True)
+
     # 定向消息收件箱：{目标 key: [{from, text, t}]}
     inboxes = {}
 
@@ -722,6 +751,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   发现跑偏立刻叫停并纠正（纠正意见塞进该员工的收件箱，下一步它就会读到）。
     #   员工**不等待**质检（这里是后台线程，不阻塞它继续干活）。
     def _mid_check(spec, step_text):
+        try:
+            # ★ 2026-12-22（用户要求）：质量监督员的**实时监控**也要进协作室（巡检中 → 通过 / 叫停）
+            _room("质量监督员", "审核员",
+                  "🛡 巡检中：正在看「%s」刚完成的这一步 …（%s）"
+                  % (spec["name"], clip_text(step_text, 100)), kind="monitor")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 巡检开始消息失败", exc_info=True)
         try:
             from . import deepseek_client as _ds
             sys = ("你是「质量监督员」，正在中途巡检。下面是一个子智能体刚完成的一步，"
@@ -741,6 +777,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     acc.append(str(val))
             data = _parse_json_obj("".join(acc))
             if not isinstance(data, dict) or data.get("ok", True):
+                _room("质量监督员", "审核员",
+                      "🛡 巡检通过：「%s」这一步没发现问题（%s）"
+                      % (spec["name"], clip_text(step_text, 100)), kind="monitor")
                 return
             issue = clip_text(data.get("issue") or "", 160)
             fix = clip_text(data.get("fix") or "", 160)
@@ -807,6 +846,15 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             if kw.get("model"):
                 msg["model"] = kw["model"]
             _emit(msg)
+            # ★ 2026-12-22（用户要求）：实时工作 —— 开始调工具就写一条（带第几步）
+            if state == "tool":
+                try:
+                    _room(name, role or "成员",
+                          "🔧 第 %d 步：正在调用 %s（最多 %d 轮）…"
+                          % (len(used) + 1, text, _SUB_MAX_ROUNDS),
+                          kind="work", color=spec.get("color") or "")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("collab_room 实时工作消息失败", exc_info=True)
             if state == "done":
                 _room(name, role or "成员", "交差：" + clip_text(text, 300), kind="done",
                       color=spec.get("color") or "")
@@ -984,6 +1032,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _thk["last"] = now
             _thk["buf"] = ""
             _ev("think", clip_text(t, 300))
+            # ★ 2026-12-22（用户要求）：思考过程**实时流式**写进协作室（同一条消息变长）
+            _room_stream(name, role or "成员", t, kind="think",
+                         color=spec.get("color") or "", scope=sid)
 
         try:
             from . import deepseek_client as _ds
@@ -1111,6 +1162,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         _emit({"type": "subagent", "id": rid, "name": rname, "state": "run",
                "role": "审核员",
                "text": "正在审查 %d 个子智能体的交付物…" % len(specs)})
+        # ★ 2026-12-22（用户要求）：质量监督员审核的实时情况也进协作室
+        try:
+            _room("质量监督员", "审核员",
+                  "🛡 开始审核（第 %d 轮）：正在核对 %d 份交付物 …" % (rnd, len(specs)),
+                  kind="monitor")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 审核开始消息失败", exc_info=True)
         lines = []
         if shared_text:
             lines.append("【共同约束】" + shared_text)

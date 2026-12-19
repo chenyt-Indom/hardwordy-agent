@@ -302,6 +302,12 @@
            ".sbx-rm-msg.k-session .sbx-rm-bub{background:#f8fafc;color:#475569;font-size:11px}",
            /* ★ 2026-12-22：用户中途指令（在岗员工已偷听） */
            ".sbx-rm-msg.k-whisper .sbx-rm-bub{background:#ecfeff;color:#0e7490;font-weight:600}",
+           /* ★ 2026-12-22：协作室实时流式 —— 完整指令 / 实时工作 / 实时监控 + 流式光标 */
+           ".sbx-rm-msg.k-order .sbx-rm-bub{background:#eef2ff;border-left:3px solid #6366f1}",
+           ".sbx-rm-msg.k-work .sbx-rm-bub{background:#f8fafc;color:#334155;font-family:'Consolas','Courier New',monospace;font-size:11.5px}",
+           ".sbx-rm-msg.k-monitor .sbx-rm-bub{background:#f0f9ff;color:#075985;border:1px dashed #7dd3fc}",
+           ".sbx-rm-msg.stream .sbx-rm-bub::after{content:'▍';margin-left:2px;color:#7c3aed;animation:sbxBlink 1s steps(2,start) infinite}",
+           "@keyframes sbxBlink{to{visibility:hidden}}",
           /* ★ 2026-12-22：开会卡片 —— 可折叠，点开看详细发言（流式追加） */
           ".sbx-meet{margin:6px 0 10px;border:1px solid #c7d2fe;border-radius:10px;background:#f5f7ff;overflow:hidden}",
           ".sbx-meet-sum{cursor:pointer;list-style:none;padding:7px 10px;font-size:12px;font-weight:700;color:#3730a3;display:flex;flex-wrap:wrap;gap:6px;align-items:center}",
@@ -2437,7 +2443,8 @@
   function _roomRender(host, items) {
     var e = _roomEls(host);
     var sig = "", i;
-    for (i = 0; i < items.length; i++) sig += items[i].id + ",";
+    // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
+    for (i = 0; i < items.length; i++) sig += items[i].id + "." + String(items[i].text || "").length + ",";
     var roster = host._roomRoster || [];
     for (i = 0; i < roster.length; i++) sig += "|" + (roster[i].name || "") + (roster[i].color || "");
     // ★ 2026-12-22：在岗名单也要算进签名 —— 新任务清零后成员条要立刻只剩主智能体
@@ -2466,7 +2473,7 @@
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
     var h = "";
-    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 " };
+    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 ", order: "📨 ", work: "🔧 ", monitor: "🛡 " };
     // ★ 2026-12-22（用户要求）：开会 —— 同一场会（meta.meeting_id）折叠成一张卡片，
     //   点开就能看详细发言；会议发言是流式追加的（轮询 1.5s 会刷进来）。
     var groups = {}, seq = [];
@@ -2482,6 +2489,9 @@
       }
     }
     var mopen = host._meetOpen || (host._meetOpen = {});
+    // ★ 2026-12-22：每个成员最后一条消息（流式思考还在变长时给它加闪烁光标）
+    var lastByS = {};
+    for (i = 0; i < items.length; i++) lastByS[items[i].sender || ""] = items[i].id;
     for (i = 0; i < seq.length; i++) {
       if (seq[i].gid) {
         var g = groups[seq[i].gid], gs = (g.head && g.head.sender) || "主智能体";
@@ -2511,7 +2521,8 @@
       }
       var m = seq[i].msg, mine = (m.sender === "老板");
       var mc = m.color || colors[m.sender] || "";
-      h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '">' +
+      var mstream = !!(m.meta && m.meta.stream) && lastByS[m.sender || ""] === m.id;
+      h += '<div class="sbx-rm-msg' + (mine ? ' me' : '') + (mstream ? ' stream' : '') + ' k-' + sbxEsc(m.kind || 'msg') + '">' +
              '<span class="sbx-rm-ava"' + (mc ? ' style="background:' + sbxEsc(mc) + '"' : '') + '>' + sbxEsc(String(m.sender || "员").slice(0, 1)) + '</span>' +
              '<div class="sbx-rm-body">' +
                '<div class="sbx-rm-hd"><b>' + sbxEsc(m.sender || "") + '</b>' +

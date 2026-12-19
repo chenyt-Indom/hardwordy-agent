@@ -9890,6 +9890,12 @@ async def chat(req: ChatRequest,
                     final_thinking += m["thinking"]
                     # 实时透出思考增量（即使在折叠状态下也要持续刷新进度）
                     yield json.dumps({"message": {"thinking": m["thinking"]}}, ensure_ascii=False) + "\n"
+                    # ★ 2026-12-22（用户要求）：主智能体的思考过程**实时流式**写进协作室
+                    try:
+                        from . import collab_room as _cr_th
+                        _cr_th.main_think(m["thinking"])
+                    except Exception:                       # noqa: BLE001
+                        logger.debug("collab_room 主智能体思考流失败", exc_info=True)
                     # —— 思考打转（复读）检测 ——
                     # 每多出 240 字查一次"有没有哪段话重复了 3 遍以上"。
                     # 采样参数能大幅减少打转，但压不干净；真发生时至少要让
@@ -10349,6 +10355,13 @@ async def chat(req: ChatRequest,
                 name, args = _map_text_tool_args(name, args)
                 calls.append((name, args))
                 yield json.dumps({"tool_start": {"name": name, "args": args}}) + "\n"
+                # ★ 2026-12-22（用户要求）：主智能体的实时工作（正在调哪个工具）写进协作室
+                try:
+                    from . import collab_room as _cr_w
+                    _cr_w.post("主智能体", "协调", "🔧 主智能体正在调用工具：%s …" % name,
+                               kind="work")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("collab_room 主智能体工具消息失败", exc_info=True)
 
             # ---------- 并行执行本轮工具 ----------
             # 模型经常一轮里同时要好几样东西（查知识库 + 联网搜索 + 看时间…）。
@@ -12790,15 +12803,34 @@ async def chat_deepseek(req: ChatRequest,
                 yield json.dumps({"ping": 1}) + "\n"
                 continue
             if kind == "__done__":
+                # ★ 2026-12-22：本轮思考结束 → 把缓冲刷完并关流（下一轮另起一条）
+                try:
+                    from . import collab_room as _cr_th
+                    _cr_th.main_think_done()
+                except Exception:                           # noqa: BLE001
+                    logger.debug("collab_room 主智能体思考收尾失败", exc_info=True)
                 break
             if kind == "content":
                 _ACC.append(val)                     # 全量正文，收尾时回填给前端
                 yield json.dumps({"message": {"content": val}}) + "\n"
             elif kind == "thinking":
                 yield json.dumps({"message": {"thinking": val}}) + "\n"
+                # ★ 2026-12-22（用户要求）：主智能体的思考过程**实时流式**写进协作室
+                try:
+                    from . import collab_room as _cr_th
+                    _cr_th.main_think(val)
+                except Exception:                           # noqa: BLE001
+                    logger.debug("collab_room 主智能体思考流失败", exc_info=True)
             elif kind == "tool_start":
                 # 前端据此弹工具卡片
                 yield json.dumps({"tool_start": {"name": val}}) + "\n"
+                # ★ 2026-12-22（用户要求）：主智能体的实时工作（正在调哪个工具）写进协作室
+                try:
+                    from . import collab_room as _cr_w
+                    _cr_w.post("主智能体", "协调", "🔧 主智能体正在调用工具：%s …" % val,
+                               kind="work")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("collab_room 主智能体工具消息失败", exc_info=True)
             elif kind == "tool_result":
                 # 结果交给模型总结，前端不需要原文；但收尾时要用它判断
                 # 「本轮验证到底过没过」，所以留一份（2026-11-15 接上结论卡片）。

@@ -63,6 +63,65 @@ def _clip(v, n: int) -> str:
     return " ".join(str(v if v is not None else "").split())[:n]
 
 
+def _file_max_id() -> int:
+    """读 room.jsonl 尾部的最大 id（跨进程防重号用；只读末尾 8KB）。"""
+    try:
+        p = room_path()
+        if not os.path.exists(p):
+            return 0
+        sz = os.path.getsize(p)
+        with open(p, "rb") as f:
+            f.seek(max(0, sz - 8192))
+            tail = f.read().decode("utf-8", "ignore")
+        mx = 0
+        for line in tail.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                mx = max(mx, int(json.loads(line).get("id") or 0))
+            except Exception:               # noqa: BLE001
+                continue
+        return mx
+    except Exception:                       # noqa: BLE001
+        return 0
+
+
+def _next_id_locked() -> int:
+    """调用方必须已持有 _LOCK。返回下一个消息 id。
+
+    ★ 2026-12-22：写前对齐文件里的最大 id —— 实测两个进程同时写时 id 会重号
+      （room.jsonl 里 311~319 写了两遍、行序也乱），这里每次对齐即可避免。
+    """
+    if not _SEQ["loaded"]:
+        mx = 0
+        p0 = room_path()
+        if os.path.exists(p0):
+            with open(p0, "r", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        mx = max(mx, int(json.loads(line).get("id") or 0))
+                    except Exception:               # noqa: BLE001
+                        continue
+        _SEQ["id"] = mx
+        _SEQ["loaded"] = True
+    try:
+        last = _file_max_id()
+        if last > _SEQ["id"]:
+            _SEQ["id"] = last
+    except Exception:                       # noqa: BLE001
+        pass
+    _SEQ["id"] += 1
+    return _SEQ["id"]
+
+
+def _write_line(rec: dict) -> None:
+    p = room_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
 def post(sender: str, role: str, text: str, kind: str = "msg",
          to: str = "", meta: dict | None = None, color: str = "") -> dict:
     """往协作室写一条消息。绝不抛异常（写不进群消息不能打断主流程）。"""
@@ -72,7 +131,8 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
         "ts": time.strftime("%H:%M:%S"),
         "sender": _clip(sender or "成员", 30),
         "role": _clip(role or "", 20),
-        "text": _clip(text or "", 600),
+        # ★ 2026-12-22：完整指令（kind=order）要保留换行与全文，其余照旧压成一行
+        "text": (str(text or "").strip()[:1600] if kind == "order" else _clip(text or "", 600)),
         "kind": _clip(kind or "msg", 16),
         "to": _clip(to or "", 30),
     }
@@ -82,27 +142,113 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
         rec["meta"] = meta
     try:
         with _LOCK:
-            if not _SEQ["loaded"]:
-                mx = 0
-                p0 = room_path()
-                if os.path.exists(p0):
-                    with open(p0, "r", encoding="utf-8") as f:
-                        for line in f:
-                            try:
-                                mx = max(mx, int(json.loads(line).get("id") or 0))
-                            except Exception:               # noqa: BLE001
-                                continue
-                _SEQ["id"] = mx
-                _SEQ["loaded"] = True
-            _SEQ["id"] += 1
-            rec["id"] = _SEQ["id"]
-            p = room_path()
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            rec["id"] = _next_id_locked()
+            _write_line(rec)
     except Exception:                                       # noqa: BLE001
         logger.warning("collab_room 写入失败", exc_info=True)
     return rec
+
+
+# =====================================================================
+# ★ 2026-12-22（用户要求）：协作室「实时流式」——
+#   每个智能体（主 / 子 / 质检）的思考过程、实时工作、进度都要能一条条流式刷出来。
+#   做法：同一 (sender, kind, scope) 的连续片段合并成**同一条**群消息：
+#   第一条写正常消息（meta.stream=True），后续片段写 kind="patch" 的追加行，
+#   recent() 读取时把它们拼回那条消息 → 前端轮询时看到它「实时变长」。
+#   room.jsonl 仍是 append-only，不破坏已写的行。
+# =====================================================================
+_STREAM_LOCK = threading.Lock()
+_STREAMS = {}           # (sender, kind, scope) -> {"id": int, "n": int, "t": float}
+_STREAM_TTL = 6.0       # 同一段流超过 6 秒没新内容 → 下次另起一条
+_STREAM_MAX = 1800      # 单条流式消息最长字数（超了另起一条）
+
+
+def stream_chunk(sender: str, role: str, text: str, kind: str = "think",
+                 color: str = "", scope: str = "", max_len: int | None = None):
+    """流式写一段（合并进同一条消息）。返回写入的 rec；失败返回 None。"""
+    t = str(text or "")
+    if not t.strip():
+        return None
+    try:
+        sender = _clip(sender or "成员", 30)
+        role = _clip(role or "", 20)
+        kind = _clip(kind or "think", 16)
+        scope = _clip(scope or "", 40)
+        cap = int(max_len or _STREAM_MAX)
+        now = time.time()
+        key = (sender, kind, scope)
+        with _STREAM_LOCK:
+            st = _STREAMS.get(key)
+            if st and (now - st["t"]) < _STREAM_TTL and st["n"] < cap:
+                piece = t[:max(1, cap - st["n"])]
+                rec = {"id": 0, "t": round(now, 3), "ts": time.strftime("%H:%M:%S"),
+                       "sender": sender, "role": role, "text": piece,
+                       "kind": "patch", "to": str(st["id"])}
+                with _LOCK:
+                    rec["id"] = _next_id_locked()
+                    _write_line(rec)
+                st["n"] += len(piece)
+                st["t"] = now
+                return rec
+            rec = {"id": 0, "t": round(now, 3), "ts": time.strftime("%H:%M:%S"),
+                   "sender": sender, "role": role, "text": t[:cap], "kind": kind,
+                   "to": "", "meta": {"stream": True,
+                                      "stream_key": "%s|%s|%s" % (sender, kind, scope)}}
+            if color:
+                rec["color"] = _clip(color, 16)
+            with _LOCK:
+                rec["id"] = _next_id_locked()
+                _write_line(rec)
+            _STREAMS[key] = {"id": rec["id"], "n": min(len(t), cap), "t": now}
+            return rec
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room stream_chunk 失败", exc_info=True)
+        return None
+
+
+def stream_close(sender: str = "", kind: str = "", scope: str = "") -> None:
+    """关掉某段流（下次同 sender 的流式内容另起一条消息）。空参数 = 全部关掉。"""
+    try:
+        with _STREAM_LOCK:
+            if not sender and not kind and not scope:
+                _STREAMS.clear()
+                return
+            for k in list(_STREAMS.keys()):
+                if ((not sender or k[0] == sender) and (not kind or k[1] == kind)
+                        and (not scope or k[2] == scope)):
+                    _STREAMS.pop(k, None)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room stream_close 失败", exc_info=True)
+
+
+# 主智能体思考流（main.py 逐字吐 thinking → 这里节流合并后进协作室）
+_MAIN_TH = {"buf": "", "last": 0.0, "lock": threading.Lock()}
+
+
+def main_think(text: str, flush: bool = False) -> None:
+    """主智能体的思考流 → 协作室（节流：攒满 120 字或隔 0.8 秒推一次）。"""
+    try:
+        with _MAIN_TH["lock"]:
+            _MAIN_TH["buf"] += str(text or "")
+            now = time.time()
+            if not flush and len(_MAIN_TH["buf"]) < 120 and (now - _MAIN_TH["last"]) < 0.8:
+                return
+            buf = _MAIN_TH["buf"]
+            _MAIN_TH["buf"] = ""
+            _MAIN_TH["last"] = now
+        if buf.strip():
+            stream_chunk("主智能体", "协调", buf, kind="think", scope="main")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room main_think 失败", exc_info=True)
+
+
+def main_think_done() -> None:
+    """主智能体这一轮思考结束 → 收尾 + 关流（下一轮另起一条）。"""
+    try:
+        main_think("", flush=True)
+        stream_close("主智能体", "think", "main")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room main_think_done 失败", exc_info=True)
 
 
 def recent(limit: int = 300, since: int = 0) -> list:
@@ -121,16 +267,28 @@ def recent(limit: int = 300, since: int = 0) -> list:
                     o = json.loads(line)
                 except Exception:                           # noqa: BLE001
                     continue
-                if since and int(o.get("id") or 0) <= int(since):
-                    continue
                 out.append(o)
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 读取失败", exc_info=True)
+    # ★ 2026-12-22：把流式追加行（kind=patch）拼回它所属的那条消息
+    byid = {}
+    merged = []
+    for o in out:
+        if o.get("kind") == "patch":
+            tgt = byid.get(str(o.get("to") or ""))
+            if tgt is not None:
+                tgt["text"] = str(tgt.get("text") or "") + str(o.get("text") or "")
+                tgt["t"] = o.get("t") or tgt.get("t")
+            continue
+        byid[str(o.get("id"))] = o
+        merged.append(o)
+    if since:
+        merged = [o for o in merged if int(o.get("id") or 0) > int(since)]
     try:
         limit = max(1, min(1000, int(limit)))
     except Exception:                                       # noqa: BLE001
         limit = 300
-    return out[-limit:]
+    return merged[-limit:]
 
 
 def triage(text: str) -> dict:
