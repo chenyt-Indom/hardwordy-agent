@@ -13931,6 +13931,27 @@ def library_backup():
     return r
 
 
+@app.get("/api/doclib/history")
+def library_history(rel: str = ""):
+    """成品的历史版本（沙箱「撤回上一版」用）：列出覆盖写之前自动留的备份。"""
+    r = _resolve_doc_rel(rel)
+    items = doclib.history(r) if r else []
+    return {"ok": True, "rel": r, "count": len(items), "items": items}
+
+
+@app.post("/api/doclib/restore")
+def library_restore(body: dict = Body(...)):
+    """把成品**撤回到上一版**（不给 backup 就撤最新那份）；当前版本会先备份，不丢。"""
+    b = body or {}
+    rel = _resolve_doc_rel(str(b.get("rel") or "").strip())
+    if not rel:
+        raise HTTPException(status_code=400, detail="缺少 rel")
+    r = doclib.restore_backup(rel, str(b.get("backup") or "").strip())
+    if not r.get("ok"):
+        raise HTTPException(status_code=400, detail=r.get("error") or "撤回失败")
+    return r
+
+
 # ---------------------------------------------------------------- 地图
 @app.get("/api/map/tile/{z}/{x}/{y}.png")
 def map_tile(z: int, x: int, y: int):

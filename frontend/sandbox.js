@@ -122,6 +122,9 @@
        ".sbx-prev{flex:none;max-height:52%;overflow:auto;border-top:1px solid #e2e8f0;background:#fff;padding:8px 14px;font-size:12.5px;color:#334155}",
        ".sbx-prev[hidden]{display:none}",
        ".sbx-prev-t{font-weight:700;margin-bottom:4px;color:#0f172a}",
+       /* ★ 2026-12-20：成品「撤回上一版 / 改一改」—— 不满意能退回上一版再让 AI 改 */
+       ".sbx-prev-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 6px}",
+       ".sbx-prev-tip{font-size:11px;color:#94a3b8}",
        ".sbx-prev img{max-width:100%;max-height:180px;border-radius:8px;display:block}",
        ".sbx-prev-x{white-space:pre-wrap;font-family:Consolas,monospace;font-size:11.5px;color:#475569;max-height:110px;overflow:auto}",
        /* ★ 2026-12-20：成品真实排版预览（iframe：Word / PPT / Excel） */
@@ -1481,6 +1484,63 @@
     return "";
   }
 
+  // ★ 2026-12-20：成品不满意 → 「↩ 撤回上一版」（把文件退回上一个备份）+「✏ 改一改」（写一句发给 AI 重做）
+  function undoArtifact(a) {
+    var rel = a && a.path;
+    if (!rel) { toast("这份成品没有文件路径，撤不回来"); return; }
+    fetch("/api/doclib/history?rel=" + encodeURIComponent(rel))
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: "HTTP " + r.status }; }); })
+      .then(function (d) {
+        if (!d || !d.ok) throw new Error((d && (d.detail || d.error)) || "查历史版本失败");
+        var items = d.items || [];
+        if (!items.length) { toast("「" + (a.title || rel) + "」还没有上一版可以撤回（它是第一次生成）"); return null; }
+        return fetch("/api/doclib/restore", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rel: d.rel || rel, backup: items[0].backup })
+        })
+          .then(function (r) { return r.json().catch(function () { return { ok: false, error: "HTTP " + r.status }; }); })
+          .then(function (rr) {
+            if (!rr || !rr.ok) throw new Error((rr && (rr.detail || rr.error)) || "撤回失败");
+            var tl = S.tl;
+            if (tl && tl.live) event({ kind: "status", label: "撤回上一版", text: (a.title || rel) + " → 撤回到 " + items[0].stamp });
+            _prevKey = "";
+            renderPrev(S.ovTl || tl);
+            toast("↩ 已撤回到上一版（" + items[0].stamp + "），预览已刷新；不满意可以点「✏ 改一改」");
+          });
+      })
+      .catch(function (e) { toast("撤回失败：" + ((e && e.message) || e)); });
+  }
+
+  function editArtifact(a) {
+    var name = (a && (a.title || a.path)) || "成品";
+    var dft = "把《" + String(name).replace(/^.*[\\/]/, "") + "》改一下：";
+    var msg = window.prompt("对这份成品哪里不满意？写一句修改要求，会直接发给 AI 按这个重做：", dft);
+    if (!msg || !msg.trim() || msg.trim() === dft) return;
+    var inp = document.getElementById("input");
+    var btn = document.getElementById("sendBtn");
+    if (!inp || !btn) { toast("找不到聊天输入框，请手动把要求发给我"); return; }
+    inp.value = msg.trim();
+    try { inp.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) {}
+    closeOverlay();
+    btn.click();
+    toast("✏ 已把你的修改要求发给 AI，正在重做…");
+  }
+
+  function prevBar(ov, a, tl) {
+    var bar = document.createElement("div");
+    bar.className = "sbx-prev-bar";
+    bar.innerHTML =
+      '<button class="sbx-btn" data-pv="undo" type="button" title="把这份成品撤回到上一版（当前版会先备份，不会丢）">↩ 撤回上一版</button>' +
+      '<button class="sbx-btn" data-pv="edit" type="button" title="告诉 AI 哪里不好，让它按你的要求重做">✏ 改一改</button>' +
+      '<span class="sbx-prev-tip">不满意就撤回上一版，再写一句让它改</span>';
+    ov.prev.appendChild(bar);
+    var bu = bar.querySelector('[data-pv="undo"]');
+    var be = bar.querySelector('[data-pv="edit"]');
+    if (bu) bu.addEventListener("click", function () { undoArtifact(a); });
+    if (be) be.addEventListener("click", function () { editArtifact(a); });
+    return bar;
+  }
+
   function renderPrev(tl) {
     var ov = S.ov;
     if (!ov || !ov.prev || ov.mask.hidden) return;
@@ -1511,6 +1571,7 @@
       + " · " + (a.title || a.path || a.type || "");
     ov.prev.appendChild(hd);
     if (kind) {
+      prevBar(ov, a, tl);
       showDocPrev(ov, a, tl);
       return;
     }

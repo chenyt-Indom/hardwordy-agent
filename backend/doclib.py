@@ -164,7 +164,14 @@ def _backup(full: str, rel: str) -> str:
     if not os.path.exists(full):
         return ""
     safe = rel.replace("/", "__")
-    d = os.path.join(BACKUP_DIR, _stamp())
+    base = _stamp()
+    d = os.path.join(BACKUP_DIR, base)
+    n = 1
+    # ★ 2026-12-20：同一秒内连续写同一个文件时，原来会落进同一个时间戳目录 →
+    #   后一次备份把前一次**覆盖掉**，「撤回上一版」就退不回去了。这里保证每次备份独立成目录。
+    while os.path.exists(os.path.join(d, safe)):
+        n += 1
+        d = os.path.join(BACKUP_DIR, "%s-%d" % (base, n))
     try:
         os.makedirs(d, exist_ok=True)
         dst = os.path.join(d, safe)
@@ -274,6 +281,75 @@ def copy_file(rel: str, new_rel: str) -> dict:
     except Exception as e:
         return {"ok": False, "error": "复制失败：%s: %s" % (type(e).__name__, e)}
     return {"ok": True, "from": rel, "to": new_rel}
+
+
+def history(rel: str, limit: int = 30) -> list:
+    """列出某个文件的**历史备份**（新的在前）——「撤回上一版」用。
+
+    覆盖写之前 `_backup()` 会把旧文件拷进 `_备份/<时间戳>/<safe_rel>`，
+    这里把这些备份按时间倒序列出来，前端据此把文件撤回到上一版。
+    """
+    try:
+        rel = _safe_rel(rel)
+    except ValueError:
+        return []
+    safe = rel.replace("/", "__")
+    out = []
+    if not os.path.isdir(BACKUP_DIR):
+        return out
+    try:
+        names = sorted(os.listdir(BACKUP_DIR), reverse=True)
+    except OSError:
+        return out
+    for d in names:
+        d_full = os.path.join(BACKUP_DIR, d)
+        if not os.path.isdir(d_full):
+            continue
+        f = os.path.join(d_full, safe)
+        if not os.path.isfile(f):
+            continue
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        out.append({"backup": d + "/" + safe, "stamp": d,
+                    "mtime": st.st_mtime, "size": st.st_size})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def restore_backup(rel: str, backup: str = "") -> dict:
+    """把文件**撤回到上一版**（不给 backup 就取最新的那份备份）。
+
+    当前这一版会先备份（不会丢），再被备份文件覆盖回去。
+    """
+    try:
+        rel = _safe_rel(rel)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    safe = rel.replace("/", "__")
+    if backup:
+        stamp, _, name = str(backup).replace("\\", "/").partition("/")
+        if not stamp or not name or "/" in name or name != safe:
+            return {"ok": False, "error": "备份名不合法：%s" % backup}
+        src = os.path.join(BACKUP_DIR, stamp, name)
+        if not os.path.isfile(src):
+            return {"ok": False, "error": "这份备份已经不在了：%s" % backup}
+    else:
+        hist = history(rel, limit=1)
+        if not hist:
+            return {"ok": False, "error": "「%s」还没有上一版可以撤回（它是第一次生成）" % rel}
+        src = os.path.join(BACKUP_DIR, hist[0]["stamp"], safe)
+    full = _abs(rel)
+    try:
+        os.makedirs(os.path.dirname(full) or LIB_DIR, exist_ok=True)
+        keep = _backup(full, rel) if os.path.exists(full) else ""
+        shutil.copy2(src, full)
+    except Exception as e:
+        return {"ok": False, "error": "撤回失败：%s: %s" % (type(e).__name__, e)}
+    return {"ok": True, "rel": rel, "from": os.path.basename(os.path.dirname(src)),
+            "backup_of_current": keep, "size": os.path.getsize(full)}
 
 
 def backup_all() -> dict:
