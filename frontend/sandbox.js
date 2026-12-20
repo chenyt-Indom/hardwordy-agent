@@ -2354,7 +2354,7 @@
     //   共用同一份 team（唯一数据源）—— 这里原来直接读 tl.subs，上一轮的旧卡片也在，
     //   跟另外两处对不上（用户报：左边 7 个、右边 4 个，名字也对不上）。
     if (_teamCache) subs = _teamAlign(subs, _teamCache);
-    else _teamPull();
+    _teamPull();   // ★ 2026-12-21：每次都拉（内部 1500ms 节流）—— 原来只在没缓存时拉一次，名单永不刷新
     if (!subs.length) { ov.subs.hidden = true; ov.subs.innerHTML = ""; ov._subBox = null; return; }
     ov.subs.hidden = false;
     var B = ov._subBox;
@@ -2925,15 +2925,31 @@
     var now = Date.now();
     if (!force && (now - _roomPullAt) < 800) return;
     _roomPullAt = now;
-    fetch("/api/sandbox/room?limit=200").then(function (r) { return r.json(); }).then(function (d) {
+    fetch("/api/sandbox/room?limit=200", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) return;
       host._roomRoster = d.roster || [];
       // ★ 2026-12-20（用户要求）：协作室成员条 / 智能体清单**共用同一套名单** ——
       //   唯一数据源 = 后端 /api/sandbox/room 的 team（本轮在岗名单）。
       host._roomActive = d.team ? d.team.map(function (x) { return x.name; })
                                 : (d.active || ["主智能体"]);
-      if (d.team) { _teamCache = d.team; _teamAt = Date.now(); _teamSig = _teamSigOf(d.team); }
+      var tsg = "";
+      if (d.team) {
+        _teamCache = d.team; _teamAt = Date.now();
+        tsg = _teamSigOf(d.team);
+      }
       _roomRender(host, d.items || []);
+      // ★ 2026-12-21（用户报「名单又不一样」）：这里原来只更新 _teamCache 不重画左侧/右侧 →
+      //   协作室新、智能体清单还是旧的。team 真变了就三处一起重画（先比较再写 _teamSig）
+      if (tsg && tsg !== _teamSig) {
+        _teamSig = tsg;
+        for (var hj = 0; hj < _roomHosts.length; hj++) {
+          if (_roomHosts[hj]) _roomHosts[hj]._roomActive = host._roomActive.slice();
+        }
+        if (S.dock.open && S.dock.tab === "subs" && S.ov && !S.ov.mask.hidden) {
+          try { renderDock(S.ovTl || S.tl); } catch (e2) {}
+        }
+        try { if (S.ov && !S.ov.mask.hidden) renderSubs(S.ovTl || S.tl); } catch (e3) {}
+      }
     }).catch(function () {});
   }
   // ★ 2026-12-20（用户报：协作室 4 位、智能体清单 8 位，两处对不上）：
@@ -2974,13 +2990,24 @@
     if (_teamCache && (now - _teamAt) < 1500) return;
     if (_teamBusy) return;
     _teamBusy = 1;
-    fetch("/api/sandbox/room?limit=1").then(function (r) { return r.json(); }).then(function (d) {
+    fetch("/api/sandbox/room?limit=1", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       _teamBusy = 0;
       if (!d || !d.ok) return;
       _teamCache = d.team || []; _teamAt = Date.now();
       var sg = _teamSigOf(_teamCache);
-      if (sg === _teamSig) return;
+      var changed = (sg !== _teamSig);
       _teamSig = sg;
+      // ★ 2026-12-21（用户报「名单又不一样」）：team 一变，**三处一起刷新** ——
+      //   协作室成员条（host._roomActive）原来只在 _roomPull 里更新，这里不更新 → 协作室条会落后
+      var tnames = [];
+      for (var ti = 0; ti < _teamCache.length; ti++) tnames.push(_teamCache[ti] && _teamCache[ti].name);
+      for (var hi = 0; hi < _roomHosts.length; hi++) {
+        var hh = _roomHosts[hi];
+        if (!hh) continue;
+        hh._roomActive = tnames.slice();
+        try { _roomRender(hh, hh._roomItems || []); } catch (e4) {}
+      }
+      if (!changed) return;
       if (S.dock.open && S.dock.tab === "subs" && S.ov && !S.ov.mask.hidden) {
         try { renderDock(S.ovTl || S.tl); } catch (e2) {}
       }
@@ -3292,7 +3319,7 @@
     // ★ 2026-12-20（用户要求）：清单 = 协作室同一份名单（team）—— 不在名单里的旧卡片不显示，
     //   名单里还没卡的（质检员 / 质量监督员）补一张「在岗待机」卡。
     var subs = list || (_teamCache ? _teamAlign((tl && tl.subs) || [], _teamCache) : ((tl && tl.subs) || []));
-    if (!_teamCache) _teamPull();
+    _teamPull();
     if (!subs.length) {
       host.setAttribute("data-k", "subs-empty");
       host.innerHTML = '<div class="sbx-empty">👥 还没有子智能体<br>主智能体派活后，这里会实时显示每个子智能体的每一步和思考过程。</div>';
