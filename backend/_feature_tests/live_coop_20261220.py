@@ -3,6 +3,11 @@
 
 跑法：python backend/_feature_tests/live_coop_20261220.py
 用本机保管的 DeepSeek Key（keyvault），真实联网、真实调用工具。
+
+⚠️ 这是**手工演练**，不参与自动回归（regress: skip）。
+它真联网、真派子智能体、跑一次约 6 分钟 —— 2026-12-21 曾被 _load_dynamic() 当断言
+自动收进回归，结果每次重启后的自动评分都在沙箱里冒出 4 个「查景点/查交通」员工。
+现在 regress.is_feature_assert_file() 对 `live_` 前缀和本标记都会跳过。
 """
 import os
 import sys

@@ -100,6 +100,31 @@ def run() -> int:
     ck("真断言文件仍在用例里", any(n.startswith("feature.test_") for n in names), names[:3])
     ck("用例名不重复", len(names) == len(set(names)))
 
+    # 3.5) live_ 演练脚本不能被当成回归断言自动跑
+    #      2026-12-21 用户报：重启后沙箱里又冒出 4 个「查景点/查交通/行程规划/写Word」
+    #      子智能体 —— 根因是 live_coop_20261220.py（真联网、真派子智能体、跑一次
+    #      6 分钟的端到端演练）不以 _ 开头，被 _load_dynamic() 当断言收进回归，
+    #      每次重启后的自动评分都把它跑一遍。
+    from pathlib import Path as _Path
+    ck("live_ 演练脚本不进回归", "feature.live_coop_20261220" not in names)
+    _lv = _Path(tmp) / "live_probe_x.py"
+    _lv.write_text("# live\n", encoding="utf-8")
+    ck("is_feature_assert_file 拒绝 live_*",
+       regress.is_feature_assert_file(_lv) is False)
+    _mk = _Path(tmp) / "test_mark_skip_probe.py"
+    _mk.write_text("# regress: skip\n", encoding="utf-8")
+    ck("文件头写 regress: skip 的不进回归",
+       regress.is_feature_assert_file(_mk) is False)
+    _nm = _Path(tmp) / "test_normal_probe.py"
+    _nm.write_text("# ok\n", encoding="utf-8")
+    ck("普通 test_* 仍被当断言", regress.is_feature_assert_file(_nm) is True)
+    try:
+        from backend import selfevolve as _se
+        _sn = [t["name"] for t in _se.list_tests()]
+        ck("selfevolve 列表也不含 live_coop", "live_coop_20261220" not in _sn)
+    except Exception as _e:                             # noqa: BLE001
+        ck("selfevolve.list_tests 可调用", False, "%s: %s" % (type(_e).__name__, _e))
+
     # 4) 每条动态用例都得是可调用的
     ck("动态用例都有可调用 fn",
        all(callable(c.get("fn")) for c in regress._load_dynamic()))

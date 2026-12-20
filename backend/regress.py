@@ -604,6 +604,42 @@ def _feature_runner(p, timeout=180):
     return _run
 
 
+# ⚠️ 2026-12-21 修（用户报：重启后沙箱里又冒出「查景点 / 查交通 / 行程规划 / 写Word」4 个子智能体）
+# 根因：`live_coop_20261220.py` 是**真实端到端演练**（真连 DeepSeek、真派子智能体、
+# 真写 Word，跑一次约 6 分钟），但它不以 `_` 开头 → 被 _load_dynamic() 当断言收进来
+# → 每次重启后的自动评分（scoregate.rescore_if_stale）跑回归时都把它跑一遍，
+# 于是沙箱里凭空多出 4 个在干活儿的子智能体。
+# 规则：`live_` 开头 = 手工演练，**不自动加载**；文件头 20 行写 `# regress: skip`
+# 的也可以自行退出回归（给以后其他「不适合自动跑」的脚本留出口）。
+_LIVE_PREFIX = "live_"
+_SKIP_MARK = "regress: skip"
+
+
+def is_feature_assert_file(p):
+    """`_feature_tests/` 里这个 .py 该不该被当成**回归断言**自动加载。
+
+    False 的几种：`_` 开头（夹具/草稿）、run_all / conftest（基础设施）、
+    `live_` 开头（真实联网 + 真派子智能体的演练）、文件头带 `# regress: skip`。
+    selfevolve.list_tests() 也用这一条，保证「列出来的」和「会跑的」是同一批。
+    """
+    name = getattr(p, "name", "") or str(p)
+    stem = getattr(p, "stem", None) or os.path.splitext(name)[0]
+    if name.startswith("_") or stem.startswith("_"):
+        return False
+    if stem in ("run_all", "conftest"):
+        return False
+    if stem.startswith(_LIVE_PREFIX):
+        return False
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            head = "".join(f.readline() for _ in range(20))
+        if _SKIP_MARK in head.lower():
+            return False
+    except Exception:                                   # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
+    return True
+
+
 def _load_dynamic():
     """加载「新功能自带的断言」—— backend/_feature_tests/*.py。
 
@@ -636,12 +672,9 @@ def _load_dynamic():
         logger.debug("silent-except", exc_info=True)
         return out
     for p in files:
-        if p.name.startswith("_"):
-            continue
-        # ⚠️ 2026-11-24：run_all.py / conftest.py 是**基础设施**不是断言。
-        #   原来把它们也当用例跑：run_all.py 会把整套 30 个文件再跑一遍
-        #   （白花十几秒，而且它自己一失败就把「失败」记成一条用例）。
-        if p.stem in ("run_all", "conftest"):
+        # 筛选规则统一收在 is_feature_assert_file()：`_` 开头 / run_all / conftest /
+        # live_ 演练脚本 / 带 `# regress: skip` 的，都不进自动回归。
+        if not is_feature_assert_file(p):
             continue
         out.append({"name": "feature.%s" % p.stem, "scope": "quick",
                     "fn": _feature_runner(p)})

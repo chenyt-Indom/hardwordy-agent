@@ -789,7 +789,10 @@ def list_tests():
         if not _TEST_DIR.is_dir():
             return out
         for p in sorted(_TEST_DIR.glob("*.py")):
-            if p.name.startswith("_"):
+            # 与 regress.is_feature_assert_file() 同一套规则：`_` 开头是夹具、
+            # `live_` 开头是真实端到端演练（真联网/真派子智能体，跑一次几分钟），
+            # 都不能当回归断言自动跑 —— 否则 verify_all() 也会把它拉起来。
+            if p.name.startswith("_") or p.stem.startswith("live_"):
                 continue
             out.append({"name": p.stem,
                         "file": p.relative_to(_ROOT).as_posix(),

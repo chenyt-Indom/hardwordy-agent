@@ -8577,7 +8577,9 @@ class _SystemPrompt:
         # ★ 2026-12-21（用户要求）：协作室记忆（跨轮协作记录 + 账本教训）一起注入
         try:
             from . import collab_room as _cr_ctx
-            _cm = _cr_ctx.memory_text()
+            # with_lesson=False：教训正文上面已经用 hint() 取过了（_lesson_ctx），
+            # 这里再附一次会让同一段教训在用户消息里出现两遍（实测重复 ~500 字）。
+            _cm = _cr_ctx.memory_text(with_lesson=False)
             if _cm:
                 _lesson_ctx = ((_lesson_ctx + "\n\n" + _cm) if _lesson_ctx else _cm)
         except Exception:                                   # noqa: BLE001

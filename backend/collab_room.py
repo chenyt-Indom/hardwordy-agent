@@ -865,10 +865,17 @@ def ack_mentions(text: str, mentions=None) -> list:
         return []
 
 
-def memory_text(max_msgs: int = 8, max_chars: int = 900) -> str:
+def memory_text(max_msgs: int = 8, max_chars: int = 900,
+                with_lesson: bool = True) -> str:
     """协作室记忆：最近的派活 / 交差 / 质检结论 + 账本里的教训（栽过的坑要能借鉴）。
 
     给子智能体的系统提示用 —— 换了一轮任务也能接着上一轮的协作上下文干，不重复踩坑。
+
+    ⚠️ 2026-12-21：`with_lesson=False` 时不附「账本教训」那一段。
+    主智能体的系统提示里**已经**单独注入了 lessonloop.hint()（main.py 的
+    `_lesson_ctx`），这里再附一次就是**同一段教训进用户消息两遍** —— 实测
+    一次 build 调了 2 次 hint()，教训正文重复 ~500 字，且让
+    test_lesson_visibility 的「两段不同教训 → 两次 build 必须不同」断言挂掉。
     """
     lines = []
     try:
@@ -884,10 +891,12 @@ def memory_text(max_msgs: int = 8, max_chars: int = 900) -> str:
     if lines:
         out += "【协作室记忆（前几轮的派活 / 交差 / 质检结论）】\n" + "\n".join(lines) + "\n"
     try:
-        from . import lessonloop as _ll
-        h = _ll.hint(max_n=4, max_chars=500) or ""
-        if h.strip():
-            out += "\n【账本教训（以前栽过的坑，别再犯）】\n" + h.strip()[:500] + "\n"
+        if with_lesson:
+            from . import lessonloop as _ll
+            h = _ll.hint(max_n=4, max_chars=500) or ""
+            if h.strip():
+                out += ("\n【账本教训（以前栽过的坑，别再犯）】\n"
+                        + h.strip()[:500] + "\n")
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room memory_text 读教训失败", exc_info=True)
     return out[:max_chars] if max_chars else out
