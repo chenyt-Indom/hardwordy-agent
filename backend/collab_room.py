@@ -896,8 +896,9 @@ def prune_active(text: str) -> dict:
         if nm == "主智能体":
             continue
         m = by.get(nm) or {"name": nm}
-        # _member_score 里「名字出现在这句话里」已经是 +10 分，≥2 就留下
-        if _member_score(t, m) >= 2:
+        # ★ 2026-12-20（用户要求）：新一轮**默认保留**上一轮在岗的员工 ——
+        #   只有「确定没关系」（跟这条指令完全对不上，0 分）才撤下。
+        if _member_score(t, m) >= 1:
             kept.append(nm)
         else:
             dropped.append(nm)
