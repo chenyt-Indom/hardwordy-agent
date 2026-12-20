@@ -1971,15 +1971,28 @@
         if (sep.indexOf("|") >= 0 && /^\|?[\s:|-]*-{2,}[\s:|-]*\|?$/.test(sep)) {
           closeList();
           const cells = (s) => s.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((x) => inline(x.trim()));
+          // ★ 2026-12-21（用户报：分工报告表格最后一行被正文粘上 → 多出一列）：
+          //   某行单元格比表头多时，多出来的内容**移出表格**（放到表格后面当段落），别当第 N+1 列；
+          //   少了的补空格，保证每行列数跟表头一致。
+          const hdr = cells(t);
           let h = '<div class="md-table-wrap"><table class="md-table"><thead><tr>' +
-            cells(t).map((c) => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>";
+            hdr.map((c) => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>";
+          const extras = [];
           li += 2;
           while (li < lines.length && lines[li].trim() && lines[li].indexOf("|") >= 0) {
-            h += "<tr>" + cells(lines[li].trim()).map((c) => "<td>" + c + "</td>").join("") + "</tr>";
+            let rc = cells(lines[li].trim());
+            if (rc.length > hdr.length) {
+              const ex = rc.slice(hdr.length).join(" ").trim();
+              if (ex) extras.push(ex);
+              rc = rc.slice(0, hdr.length);
+            }
+            while (rc.length < hdr.length) rc.push("");
+            h += "<tr>" + rc.map((c) => "<td>" + c + "</td>").join("") + "</tr>";
             li++;
           }
           li--;
           out.push(h + "</tbody></table></div>");
+          for (let ei = 0; ei < extras.length; ei++) out.push('<p class="md-p">' + extras[ei] + "</p>");
           continue;
         }
       }

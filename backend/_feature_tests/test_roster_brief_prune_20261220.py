@@ -126,7 +126,7 @@ def test_hive_path_also_injects_brief():
     p = os.path.join(_ROOT, "backend", "main.py")
     with open(p, "r", encoding="utf-8") as f:
         src = f.read()
-    assert "_cr_hive.active_brief()" in src, "群聊路径没挂 active_brief"
+    assert "_cr_hive.active_brief(include_main=True)" in src, "群聊路径没挂 active_brief"
     assert "名单为空才整节删掉" in src, "分工报告的判定口径没统一（在岗名单为空才删）"
     assert "没派就整节删掉" not in src, "旧口径还在（与注入文案冲突）"
 

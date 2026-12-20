@@ -725,6 +725,10 @@
 
   function drawBranches(ctx, W, H, tl, clock, st, xf, yBase) {
     var subs = tl.subs || [];
+    // ★ 2026-12-21（用户报：画布「并行调度 · 24 个子智能体」和名单 5 人对不上）：
+    //   分支面板也按 team 对齐 —— 跟左侧「智能体名单」/ 右侧「智能体」同一份名单，数目一致。
+    _teamPull();
+    if (_teamCache) subs = _teamAlign(subs, _teamCache);
     st.bhits = [];
     st.branchToggle = null;
     st.branchHead = null;
@@ -749,7 +753,7 @@
       ctx.lineWidth = 1.2; ctx.strokeStyle = "#c7d2fe"; rrect(ctx, _cx, _cy, _cw, _ch, 13); ctx.stroke();
       ctx.textAlign = "left"; ctx.textBaseline = "middle";
       ctx.font = "600 12px " + FONT; ctx.fillStyle = "#4f46e5";
-      ctx.fillText(fitText(ctx, "⑂ 并行调度 · " + subs.length + " 个子智能体", _cw - 72),
+      ctx.fillText(fitText(ctx, "⑂ 并行调度 · " + subs.length + " 位智能体", _cw - 72),
                    _cx + 12, _cy + _ch / 2 + 1);
       ctx.textAlign = "right"; ctx.fillStyle = "#6366f1";
       ctx.fillText("▸ 展开", _cx + _cw - 10, _cy + _ch / 2 + 1);
@@ -844,7 +848,7 @@
     ctx.textAlign = "left";
     ctx.font = "600 12px " + FONT;
     ctx.fillStyle = "#4f46e5";
-    var _ht = "⑂ 并行调度 · " + subs.length + " 个子智能体";
+    var _ht = "⑂ 并行调度 · " + subs.length + " 位智能体";
     ctx.fillText(fitText(ctx, _ht, _pW - 132), _pX + 14, _py0 + _hdH / 2 + 1);
     ctx.textAlign = "right";
     if (!tiny) {
@@ -907,7 +911,7 @@
       var s = subs[i], P = pos[i];
       var x = P.x, y = P.y, w = P.w, h = P.h;
       var cy = y + 22;
-      var col = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : "#6366f1");
+      var col = s.state === "error" ? "#dc2626" : (s.state === "done" ? "#16a34a" : (s.state === "idle" ? "#94a3b8" : "#6366f1"));
       var sel = S.selSub === s.id;
       var bx = x + 24;                    // 序号圆中心
       var x0 = x + 46;                    // 文字左缘
@@ -939,7 +943,7 @@
       st.bhits.push({ id: s.id, x: bx + _off.x, y: cy + _off.y, r: 15 });
       ctx.beginPath();
       ctx.arc(bx, cy, 11, 0, Math.PI * 2);
-      ctx.fillStyle = s.state === "error" ? "#fee2e2" : (s.state === "done" ? "#dcfce7" : "#eef2ff");
+      ctx.fillStyle = s.state === "error" ? "#fee2e2" : (s.state === "done" ? "#dcfce7" : (s.state === "idle" ? "#f1f5f9" : "#eef2ff"));
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = col;
@@ -948,7 +952,7 @@
       ctx.textBaseline = "middle";
       ctx.font = "700 11px " + FONT;
       ctx.fillStyle = col;
-      ctx.fillText(s.state === "error" ? "!" : (s.state === "done" ? "✓" : String(i + 1)), bx, cy + 1);
+      ctx.fillText(s.state === "error" ? "!" : (s.state === "done" ? "✓" : (s.state === "idle" ? "·" : String(i + 1))), bx, cy + 1);
       ctx.textBaseline = "alphabetic";
 
       // 名字（左）+ 耗时 / 步数（右）
@@ -1004,6 +1008,7 @@
 
       // 当前步骤文字（按卡片宽度截断，绝不压到隔壁卡片）
       var cur = stps.length ? String(stps[stps.length - 1].text || "") : "等待开始…";
+      if (s.state === "idle") cur = s.text || "在岗待机";
       if (s.state === "done" && s.answer) cur = String(s.answer).replace(/\s+/g, " ");
       if (s.state === "error") cur = s.error || cur;
       ctx.textAlign = "left";
@@ -1063,14 +1068,16 @@
   // ★ 2026-12-20：小画布（mini）里子智能体的状态条：⑂ N 个子智能体 + 每个一个状态点
   function drawMiniSubs(ctx, tl) {
     var subs = tl.subs || [];
+    // ★ 2026-12-21：mini 画布的子智能体数也跟着名单走（与画布 / 右侧「智能体」一致）
+    if (_teamCache) subs = _teamAlign(subs, _teamCache);
     var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
     var i;
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     ctx.font = "600 11px " + FONT;
     ctx.fillStyle = "#64748b";
-    ctx.fillText("⑂ " + subs.length + " 个子智能体", 8, 14);
-    var x = 8 + ctx.measureText("⑂ " + subs.length + " 个子智能体").width + 8;
+    ctx.fillText("⑂ " + subs.length + " 位智能体", 8, 14);
+    var x = 8 + ctx.measureText("⑂ " + subs.length + " 位智能体").width + 8;
     for (i = 0; i < subs.length && i < 10; i++) {
       var s = subs[i];
       ctx.beginPath();

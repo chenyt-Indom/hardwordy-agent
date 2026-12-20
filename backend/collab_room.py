@@ -1185,7 +1185,7 @@ def active_brief(include_main: bool = False) -> str:
     lines = []
     for i, nm in enumerate(act, 1):
         m = by.get(nm) or {}
-        role = str(m.get("role") or "").strip() or "成员"
+        role = str(m.get("role") or "").strip() or ("协调员" if nm == "主智能体" else "成员")
         task = str(m.get("task") or "").strip()
         dl = str(m.get("deliverable") or "").strip()
         seg = "%d) %s%s —— 角色：%s" % (i, nm, "（待机）" if m.get("standby") else "", role)
