@@ -105,7 +105,9 @@ def test_stale_run_goes_silent():
     finally:
         ds.chat_stream_with_tools = orig
 
-    assert "已被新任务取代" in (out or ""), out
+    # ★ 2026-12-20：中止提示文案改成了「已中止（用户点了停止 / 本轮被新任务取代）」——
+    #   断言跟着对齐（行为没变：旧线程不写协作室、结论里标明被中止）
+    assert ("本轮被新任务取代" in (out or "")) or ("已中止" in (out or "")), out
     # 世代号变了之后，旧线程一个字都不许再写进协作室
     items = collab_room.recent(limit=500)
     assert len(items) == state["n_after_bump"], (len(items), state["n_after_bump"],

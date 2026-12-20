@@ -661,6 +661,19 @@ def mention_names(text: str) -> list:
     return out
 
 
+# ★ 2026-12-20（用户要求）：「只要有一点点关联就留下、完全八竿子打不着就删」——
+#   但「一份 / 结果 / 帮我」这类词**不构成任何关联**（实测：员工交付物写「一份结果」，
+#   就把「帮我写一份新能源汽车市场分析报告」判成「有关」→ 无关员工撤不掉）。
+#   只过滤纯口头/量词类 2-gram，专题词（报告/方案/代码/交通…）一律保留。
+_FILLER = {
+    "一份", "一个", "一些", "一下", "这个", "那个", "这些", "那些", "帮我", "我的", "你的",
+    "我们", "你们", "他们", "结果", "内容", "东西", "问题", "情况", "什么", "怎么", "可以",
+    "需要", "要求", "然后", "因为", "所以", "如果", "但是", "还是", "或者", "以及", "关于",
+    "进行", "包括", "比如", "例如", "就是", "不是", "没有", "已经", "现在", "今天", "明天",
+    "时候", "方面", "相关", "具体", "主要", "基本", "各种", "所有", "全部", "这次", "本次",
+}
+
+
 def _tokens(s: str) -> set:
     """把一句话切成关键词（英文/数字词 + 中文 2-gram），用来判断员工和这句话「有没有关」。"""
     s = str(s or "")
@@ -671,7 +684,7 @@ def _tokens(s: str) -> set:
             toks.add(seg)
         for i in range(len(seg) - 1):
             toks.add(seg[i:i + 2])
-    return {t for t in toks if t and t not in _STOP}
+    return {t for t in toks if t and t not in _STOP and t not in _FILLER}
 
 
 def relevant_members(text: str) -> list:
@@ -942,6 +955,78 @@ def prune_active(text: str) -> dict:
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 更新留下员工 gen 失败", exc_info=True)
     return {"kept": kept, "dropped": dropped, "active": items}
+
+
+def active_brief(include_main: bool = False) -> str:
+    """当前「协作室在岗名单」的文字版 —— 主智能体要看的子智能体清单。
+
+    ★ 2026-12-20（用户要求）：主智能体在任务开始 / 过程中要看这份清单；
+      收尾的「智能体分工报告」名单必须与协作室名单、员工卡**完全一致、不多不少**。
+    """
+    try:
+        act = [n for n in active_members() if n and n != "老板"]
+    except Exception:                                       # noqa: BLE001
+        act = list(_ACTIVE_DEFAULT)
+    if not include_main:
+        act = [n for n in act if n != "主智能体"]
+    if not act:
+        return "0 位（本轮只有主智能体自己，没有子智能体）"
+    try:
+        by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
+    except Exception:                                       # noqa: BLE001
+        by = {}
+    lines = []
+    for i, nm in enumerate(act, 1):
+        m = by.get(nm) or {}
+        role = str(m.get("role") or "").strip() or "成员"
+        task = str(m.get("task") or "").strip()
+        dl = str(m.get("deliverable") or "").strip()
+        seg = "%d) %s —— 角色：%s" % (i, nm, role)
+        if task:
+            seg += "；分工：%s" % task[:80]
+        if dl:
+            seg += "；交付物：%s" % dl[:60]
+        lines.append(seg)
+    return "共 %d 位：\n" % len(act) + "\n".join(lines)
+
+
+def prune_members(drop=None, keep=None, reason: str = "") -> dict:
+    """主智能体**亲自**清点清单：撤下跟本次任务毫无关联的员工（用户 2026-12-20 要求）。
+
+    · drop：要从在岗名单里删掉的名字（只删「完全八竿子打不着」的）；
+    · keep：明确要留下的（哪怕这次用不到，只要跟任务有一点点关系就留）；
+    · 主智能体永远保留；删掉的只从在岗名单移除（名册保留，以后还能再招）。
+    """
+    drop = [str(x).strip() for x in (drop or []) if str(x).strip()]
+    keep = [str(x).strip() for x in (keep or []) if str(x).strip()]
+    keep_set = set(keep) | {"主智能体"}
+    dropped = []
+    with _ACTIVE_LOCK:
+        items = active_members()
+        new_items = []
+        for nm in items:
+            if nm in keep_set:
+                new_items.append(nm)
+            elif nm in drop and nm not in ("主智能体", "老板"):
+                dropped.append(nm)
+            else:
+                new_items.append(nm)
+        if "主智能体" not in new_items:
+            new_items.insert(0, "主智能体")
+        _save_active(new_items)
+    if dropped:
+        try:
+            post("主智能体", "协调",
+                 "清点子智能体清单：撤下跟本次任务毫无关联的 %s%s；其余 %s 只要跟任务有一点点关系就留下"
+                 "（哪怕这次用不到）。" % (
+                     "、".join(dropped), ("（%s）" % reason) if reason else "",
+                     "、".join([n for n in new_items if n != "主智能体"]) or "无"),
+                 kind="session", meta={"pruned": dropped})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room post prune 失败", exc_info=True)
+    return {"dropped": dropped,
+            "kept": [n for n in new_items if n != "主智能体"],
+            "active": new_items, "brief": active_brief()}
 
 
 def _bump_gen() -> int:

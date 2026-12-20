@@ -1786,6 +1786,8 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
     schemas.append(_GITHUB_PULL_SCHEMA)
     # 并行子智能体（2026-12-19 用户要求）：始终暴露，派几个由主智能体决定
     schemas.append(_SPAWN_SCHEMA)
+    # ★ 2026-12-20（用户要求）：清点子智能体清单（只撤下跟本次任务毫无关联的）
+    schemas.append(_PRUNE_SCHEMA)
     # ---------- 「眼睛」：截图 / 看图（2026-11-08）----------
     schemas.extend(_vision_schemas())
 
@@ -3721,6 +3723,35 @@ def _skill_schemas():
     """
     return [_SKILL_SAVE_SCHEMA, _SKILL_DELETE_SCHEMA]
 
+
+_PRUNE_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "prune_subagents",
+        "description": (
+            "【清点子智能体清单】主智能体在任务开始 / 过程中对照当前在岗清单，"
+            "把跟本次任务**完全八竿子打不着**的员工撤下（用户 2026-12-20 要求）。\n"
+            "· 判定只看「员工和这次任务有没有关联」："
+            "**只要有一点点关系就留下** —— 哪怕这一轮暂时用不到、哪怕只是上一轮用过的；"
+            "只有**完全对不上**（毫无关系）的才 drop。\n"
+            "· 别因为「这轮没用到他」「他干完了」就删 —— 那是两回事。\n"
+            "· 只从本轮在岗名单移除（名册还在，以后照常能再招）。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "drop": {"type": "array", "items": {"type": "string"},
+                         "description": "要撤下的员工名字（只填跟本次任务毫无关联的）"},
+                "keep": {"type": "array", "items": {"type": "string"},
+                         "description": "明确要留下的名字（跟任务有一点点关系的都算）"},
+                "reason": {"type": "string", "description": "一句话说明为什么撤下"},
+            },
+            "required": ["drop"],
+        },
+    },
+}
+
+
 # =====================================================================
 def _ui(events, event):
     """收集要推送给前端展示的副作用事件（直接存原始事件，由主循环包 {"ui":event}）。"""
@@ -3769,6 +3800,14 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         # 并行子智能体（2026-12-19 用户要求）：主智能体决定派几个
         from . import subagent as _subagent
         return _subagent.run(arguments, context, ui_events)
+    if name == "prune_subagents":
+        # ★ 2026-12-20（用户要求）：主智能体亲自清点清单 —— 只撤下跟本次任务毫无关联的
+        from . import collab_room as _cr_prune
+        _pr = _cr_prune.prune_members(drop=(arguments or {}).get("drop"),
+                                      keep=(arguments or {}).get("keep"),
+                                      reason=str((arguments or {}).get("reason") or ""))
+        return ("已清点：撤下 %s；当前在岗员工 → %s"
+                % ("、".join(_pr.get("dropped") or []) or "无", _pr.get("brief") or ""))
     if name == "load_skill":
         # 技能全文不常驻：系统提示只给目录，模型判断适用时才来这里取。
         from . import skills as _skills
