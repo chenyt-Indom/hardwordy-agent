@@ -475,6 +475,19 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
                      kind="session", meta={"continued": False, "score": _cv.get("score"),
                                            "kept": _pr.get("kept") or [],
                                            "dropped": _pr.get("dropped") or []})
+        # ★ 2026-12-20（用户报 bug）：判成「延续 / 中途调整」时以前完全不清点 ——
+        #   上一轮遗留的无关员工（查景点 / 查交通…）就一直挂在名单里。这里补一次轻量清点。
+        if mid or _cv.get("continued"):
+            try:
+                _sw = sweep_active(t)
+                if _sw.get("dropped"):
+                    post("主智能体", "协调",
+                         "清点子智能体清单（%s）：撤下跟这次任务完全对不上的 %s；留下 %s。"
+                         % ("中途调整" if mid else "延续", "、".join(_sw["dropped"]),
+                            "、".join(_sw["kept"]) or "无"),
+                         kind="session", meta={"pruned": _sw["dropped"], "sweep": True})
+            except Exception:                               # noqa: BLE001
+                logger.debug("collab_room sweep_active 失败", exc_info=True)
         # ★ 2026-12-22（用户要求）：**不再把名册里的老员工自动拉上岗** ——
         #   派不派、派谁、人数、详细分工，全部由主模型按本次任务决定（spawn_subagents 时才登记）；
         #   名册只当参考（「以前有过类似员工」），绝不自动 add_active。
@@ -671,6 +684,10 @@ _FILLER = {
     "需要", "要求", "然后", "因为", "所以", "如果", "但是", "还是", "或者", "以及", "关于",
     "进行", "包括", "比如", "例如", "就是", "不是", "没有", "已经", "现在", "今天", "明天",
     "时候", "方面", "相关", "具体", "主要", "基本", "各种", "所有", "全部", "这次", "本次",
+    # ★ 2026-12-20（修 bug：无关员工撤不掉）：员工 task 开头统一带的「共同约束」样板词 ——
+    #   实测让 7 位员工对任何含「任务 / 智能体」的话都拿 4 分（≥1 就留下）→ 清点永远「撤下 无」。
+    "主智", "智能", "能体", "任务", "子任", "务共", "员工", "分工", "清单", "老板",
+    "共同", "约束", "统一", "给定", "必须", "一致", "遵守", "交付", "付物", "本轮",
 }
 
 
@@ -707,8 +724,11 @@ def relevant_members(text: str) -> list:
         if nm in t:
             hit.append(nm)
             continue
-        mt = _tokens(" ".join([m.get("role") or "", m.get("task") or "",
-                               m.get("deliverable") or ""]))
+        # ★ 2026-12-20（审校发现口径不齐）：这里也要剥掉【共同约束】样板，
+        #   跟 _member_score 保持同一口径（否则样板词照样让无关员工被判「有关」）。
+        _mt = re.sub(r"【[^】]*】", " ", " ".join([m.get("role") or "", m.get("task") or "",
+                                                  m.get("deliverable") or ""]))
+        mt = _tokens(_mt)
         if tt & mt:
             hit.append(nm)
     # ★ 2026-12-22（用户要求）：一个都没命中 → **不再当作全体通知**（那会让无关员工也介入）。
@@ -1029,6 +1049,49 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
             "active": new_items, "brief": active_brief()}
 
 
+def _substantive(text: str) -> bool:
+    """这句话够不够「有实质内容」—— 纯应答（继续 / 好了吗 / 可以）不算。"""
+    try:
+        return len(_tokens(text)) >= 3
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
+def sweep_active(text: str) -> dict:
+    """延续 / 中途调整时也清一次在岗名单：只撤「完全对不上（0 分）」的员工。
+
+    ★ 2026-12-20（用户报 bug：判成延续后就再也不清点 → 查景点 / 查交通 一直挂着）：
+      以前只有「判成新任务」才走 prune_active，判成延续 / 中途调整就完全不清点。
+    · 基准 = 本条消息 + 上一条老板消息（只看本条会把「继续刚刚那个任务」这类
+      合理延续误判成无关，把在岗的人全撤掉）；
+    · 纯应答（「继续啊」「好了吗」）不触发；
+    · **不动世代号** → 还在跑的员工不受影响；被 @ 到的名字有 +10 分 → 不会被撤。
+    """
+    t = str(text or "")
+    out = {"kept": [], "dropped": [], "active": active_members()}
+    if not _substantive(t):
+        return out
+    base = t + " " + (_last_boss_text(t) or "")
+    try:
+        by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
+    except Exception:                                       # noqa: BLE001
+        by = {}
+    kept, dropped = [], []
+    for nm in active_members():
+        if nm in ("主智能体", "老板"):
+            continue
+        m = by.get(nm) or {"name": nm}
+        (kept if _member_score(base, m) >= 1 else dropped).append(nm)
+    if not dropped:
+        out["kept"] = kept
+        return out
+    items = list(_ACTIVE_DEFAULT) + kept
+    with _ACTIVE_LOCK:
+        _save_active(items)
+    out.update({"kept": kept, "dropped": dropped, "active": items})
+    return out
+
+
 def _bump_gen() -> int:
     """任务世代号 +1（上一轮还在跑的员工线程看到号变了就立刻停手）。"""
     with _GEN_LOCK:
@@ -1225,8 +1288,13 @@ def _member_score(text: str, m: dict) -> int:
     if nm and nm in t:
         sc += 10
     tt = _tokens(t)
-    mt = _tokens(" ".join([m.get("role") or "", m.get("task") or "",
-                           m.get("deliverable") or ""]))
+    # ★ 2026-12-20（修 bug）：员工 task 里的「【…】」是主智能体统一给定的共同约束样板
+    #   （出发地 / 日期 / 预算…），不是这位员工自己的活 —— 必须先剥掉，
+    #   否则每个人都被判成「跟这句话有关」，无关员工永远撤不掉。
+    _mtxt = " ".join([m.get("role") or "", m.get("task") or "",
+                      m.get("deliverable") or ""])
+    _mtxt = re.sub(r"【[^】]*】", " ", _mtxt)
+    mt = _tokens(_mtxt)
     sc += len(tt & mt)
     return sc
 
