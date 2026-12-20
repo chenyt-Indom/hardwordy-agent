@@ -10,7 +10,7 @@
   · 依赖：支持 depends_on —— 按依赖顺序自动跑，互不依赖的仍然并行（DAG 调度）
   · 角色：每个子智能体带 role（角色）/ deliverable（交付物要求）
   · 审核：质量监督员对全部交付物挑错，不通过自动打回给对应子智能体重做（轮次上限）
-  · 失败：自动重试 1 次；仍失败 → 汇总里标出来，由主智能体改派
+  · 失败：自动重试 2 次；仍失败 → 汇总里标出来，由主智能体改派
   · 画布：子智能体分支上画「依赖连线」和「结论传递箭头」
 
 对外入口：
@@ -221,8 +221,14 @@ def active_runs() -> int:
 
 
 _DEFAULT_MODEL = "deepseek-flash"
-_MAX_TASKS = 40          # 纯技术护栏（不写进工具描述，用户要求不设上限）
-_SUB_MAX_ROUNDS = 16     # 单个子智能体最多几轮工具调用
+_MAX_TASKS = 200         # 纯技术护栏（不写进工具描述，用户要求不设上限）
+# ★ 2026-12-21（用户要求「全部放宽限制，以后不允许再出现子智能体没产出」）：
+#   16 轮太小 —— 子智能体把轮次全花在「读文件 / 跑验证」上，轮次耗尽被硬停，
+#   交付物一个字都没写。放宽到 100 轮（可用环境变量 MM_SUB_MAX_ROUNDS 覆盖）。
+try:
+    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 100))
+except Exception:                                       # noqa: BLE001
+    _SUB_MAX_ROUNDS = 100
 
 _REVIEW_SYS = (
     "你是「质量监督员」（审核员），不参与干活，只负责挑错。\n"
@@ -856,7 +862,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         review_on = bool(rv.get("enabled", True))
         review_criteria = clip_text(rv.get("criteria") or "", 400)
         try:
-            review_rounds = max(0, min(3, int(rv.get("max_rounds", 1))))
+            review_rounds = max(0, min(6, int(rv.get("max_rounds", 1))))   # ★ 放宽：3 → 6 轮返工
         except Exception:                                   # noqa: BLE001
             review_rounds = 1
     elif isinstance(rv, str):
@@ -2043,6 +2049,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         head += "，只负责完成下面这个子任务。\n"
         pl = [head,
               "· 可以调用给你的工具；做完用简洁中文给出结论（要点式，300 字以内），不要复述过程。",
+              # ★ 2026-12-21（用户要求）：轮次已放宽；交付物必须用写入工具落盘（run_python 临时目录会删文件）
+              "· 工具轮次很充足（最多 %d 轮）—— 别急着收尾：**先把交付物真写出来**，再验证。" % _SUB_MAX_ROUNDS,
+              "· ⚠️ 文件类交付物（文档 / 表格 / 代码 / 图片）→ **必须用写入类工具落盘**"
+              "（write_file / workspace_write / make_docx / make_xlsx / make_pptx / library write 等）；"
+              "run_python 是在**临时目录**里跑的，它写出的文件跑完就被删掉、**不算产出** —— "
+              "run_python 只用来算数 / 验证，落盘一律走写入工具。",
               "· 真缺关键信息（不问就会做错）→ 可以调用 ask_user 问老板：会弹「询问卡片」，"
               "主界面和协作室都能看到，答完你接着做。一次只问最关键的 1~3 个；"
               "能自己合理决定的就别问，别把该干的活推回给老板。"]
@@ -2132,7 +2144,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     schemas_for(tool_schemas, spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA,
                                                                _PROPOSE_SCHEMA, _BLOCKER_SCHEMA], _exec,
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
-                    max_tokens=4096, thinking=True,
+                    max_tokens=8192, thinking=True,
                     system_prompt=sys_prompt,
                     should_stop=_stop_for(name)):
                 if kind == "content":
@@ -2168,22 +2180,26 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             "deps": list(spec["deps"]), "send_to": list(spec["send_to"]),
         }
 
+    _SUB_RETRY = 2          # ★ 2026-12-21（用户要求放宽）：失败自动重试 1 次 → 2 次（共最多 3 次尝试）
+
     def _worker(spec, extra=""):
-        """跑一个子智能体：失败自动重试 1 次（用户口径）。"""
+        """跑一个子智能体：失败自动重试 _SUB_RETRY 次。"""
         res = _attempt(spec, extra=extra, attempt_no=1)
-        if res["state"] == "error":
+        _att = 1
+        while res["state"] == "error" and _att <= _SUB_RETRY:
             if callable(stop_cb) and stop_cb():
                 return res      # ★ 2026-12-30：已中止就别重试了（再跑一遍也是立刻中止，白等）
             _emit({"type": "subagent", "id": spec["id"], "name": spec["name"],
                    "state": "retry", "role": spec.get("role") or "",
-                   "text": "失败，自动重试 1 次：" + clip_text(res["error"], 120)})
+                   "text": "失败，自动重试第 %d 次：" % _att + clip_text(res["error"], 120)})
             hint = ("【上一轮失败】%s\n请换一种做法（换个工具 / 换个关键词 / 简化步骤）重试，"
                     "不要重复同样的动作。" % clip_text(res["error"], 200))
             if extra:
                 hint = extra + "\n\n" + hint
-            res2 = _attempt(spec, extra=hint, attempt_no=2)
-            res2["retried"] = True
-            return res2
+            _att += 1
+            res = _attempt(spec, extra=hint, attempt_no=_att)
+            res["retried"] = True
+            res["retries"] = _att - 1
         return res
 
     # ---- DAG 调度：依赖满足就开跑，互不依赖的并行 ----
@@ -2230,7 +2246,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     if _tgt and _ok:
                         _cm += " → 解锁下游：%s" % "、".join(_tgt[:4])
                     if res.get("retried"):
-                        _cm += " · 已自动重试 1 次"
+                        _cm += " · 已自动重试 %d 次" % int(res.get("retries") or 1)
                     _coord(_cm, state="done" if _ok else "error")
                 except Exception:                           # noqa: BLE001
                     logger.debug("subagent 协调事件发送失败", exc_info=True)
