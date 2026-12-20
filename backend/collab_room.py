@@ -127,7 +127,8 @@ def _write_line(rec: dict) -> None:
 
 
 def post(sender: str, role: str, text: str, kind: str = "msg",
-         to: str = "", meta: dict | None = None, color: str = "") -> dict:
+         to: str = "", meta: dict | None = None, color: str = "",
+         gen_guard: int | None = None) -> dict:
     """往协作室写一条消息。绝不抛异常（写不进群消息不能打断主流程）。"""
     rec = {
         "id": 0,
@@ -148,8 +149,22 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
         rec["meta"] = meta
     try:
         with _LOCK:
-            rec["id"] = _next_id_locked()
-            _write_line(rec)
+            if gen_guard is not None:
+                # ★ 2026-12-21：世代号守卫 —— 调用方是旧轮次的线程（gen_guard != 当前世代号）→ 不写。
+                #   修 1/30 复现的竞态：_alive() 检查通过后、这里落盘前，新任务 session_reset 把号 +1，
+                #   旧线程仍写出一条 done 消息。★ 关键：bump 只拿 _GEN_LOCK 不拿 _LOCK，
+                #   所以「校验 + 写入」必须在 _GEN_LOCK 内完成，才与 _write_gen 互斥。
+                with _GEN_LOCK:
+                    try:
+                        if int(room_gen()) != int(gen_guard):
+                            return None
+                    except Exception:                       # noqa: BLE001
+                        pass
+                    rec["id"] = _next_id_locked()
+                    _write_line(rec)
+            else:
+                rec["id"] = _next_id_locked()
+                _write_line(rec)
     except Exception:                                       # noqa: BLE001
         logger.warning("collab_room 写入失败", exc_info=True)
     return rec
@@ -483,7 +498,12 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         # ★ 2026-12-20（本轮）：不再只在「判成延续」时才清点 —— 只要不是中途调整，
         #   每一轮开局都做一次关联度清点（延续 / 既不新也不旧 两种情况都清）；
         #   判成新任务的走上面的 prune_active，同样按关联度撤无关的。
-        if (not mid) and (_cv.get("continued") or not looks_new_task(t)):
+        # ★ 2026-12-21 修复（复杂场景验证⑧ 抓到）：@主智能体 的疑问句是**提问**，不是任务 ——
+        #   前面 looks_new_task 已判它「不是新任务」，但这里又会掉进 sweep_active 把对不上词
+        #   的在岗员工撤光（实测：在岗「复核员」被清成只有主智能体）。提问一律不清点。
+        _ask_main = (str(t).strip().startswith("@主智能体")
+                     and str(t).strip().endswith(("？", "?")))
+        if (not mid) and (not _ask_main) and (_cv.get("continued") or not looks_new_task(t)):
             try:
                 _sw = sweep_active(t)
                 if _sw.get("dropped"):

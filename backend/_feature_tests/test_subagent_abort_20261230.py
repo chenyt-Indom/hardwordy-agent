@@ -103,6 +103,8 @@ def fake_abort(messages, model, api_key, tools, executor, **kw):
             ev_a.set()
             return
         ev_a.wait(5)
+        time.sleep(0.3)              # ★ 2026-12-21 稳定化：让 A 线程先把已拿到的结论落定
+        #                              （原实现立刻 bump → 与 A 收尾竞态，实测 12 次失败 5 次）
         cr._bump_gen()               # 模拟：新任务来了 → 世代号 +1
         for i in range(3):
             if should_stop and should_stop():

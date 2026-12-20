@@ -935,7 +935,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             return
         try:
             from . import collab_room as _cr
-            _cr.post(sender, role, text, kind=kind, to=to, color=color, meta=meta)
+            # ★ 2026-12-21：带 gen_guard —— 落盘前在锁内再校验一次世代号，
+            #   消除「_alive() 通过后、写入前被新任务 session_reset」的竞态窗口
+            _cr.post(sender, role, text, kind=kind, to=to, color=color, meta=meta,
+                     gen_guard=run_gen)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写入失败", exc_info=True)
 

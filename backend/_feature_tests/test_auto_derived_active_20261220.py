@@ -32,7 +32,10 @@ def check(name, cond, detail=""):
 # 先把「质检员」历史撤下过（模拟老数据：cancel seq > 0）
 cr.cancel_members(["质检员", "质量监督员"])
 
+_seen_during = set()
+
 def fake(messages, model, api_key, tools, executor, **kw):
+    _seen_during.update(cr.active_members())   # 记录 spawn 过程中的在岗名单
     txt = str((messages or [{}])[-1].get("content") or "")
     if "任务甲" in txt:
         yield ("content", "甲的结论：3 条要点")
@@ -55,10 +58,13 @@ out = sa.run({"tasks": [
 
 act = cr.active_members()
 print("active =", act)
-check("① 在岗名单含 质检员", "质检员" in act)
-check("① 在岗名单含 质量监督员", "质量监督员" in act)
-check("① 在岗名单含 质检员（终检）", "质检员（终检）" in act)
+check("① spawn 过程中在岗名单含 质检员", "质检员" in _seen_during, sorted(_seen_during))
+check("① spawn 过程中在岗名单含 质量监督员", "质量监督员" in _seen_during)
+check("① spawn 过程中在岗名单含 质检员（终检）", "质检员（终检）" in _seen_during)
 check("① 主智能体派的 甲/乙 也在", "甲" in act and "乙" in act)
+# ★ 2026-12-21（用户要求）：监督员/质检员每轮收尾撤下，下一轮按需重新派
+check("① 收尾后自动派生员工已撤下（不占名单）",
+      not ({"质检员", "质量监督员", "质检员（终检）"} & set(act)), act)
 
 names = {e.get("name") for e in evs if isinstance(e, dict) and e.get("type") == "subagent"}
 check("② 面板 emit 里有 质检员", "质检员" in names, sorted(n for n in names if n))

@@ -91,7 +91,7 @@ check("④ 智能体清单按 team 对齐（renderDock 里 _teamAlign）",
 check("④ renderSubsDock 也走 team 对齐",
       "_teamCache ? _teamAlign((tl && tl.subs) || [], _teamCache)" in _s)
 check("④ 有 _teamPull 拉同一份 /api/sandbox/room",
-      "fetch(\"/api/sandbox/room?limit=1\")" in _s)
+      re.search(r"function _teamPull\(\)[\s\S]{0,600}?fetch\(\"/api/sandbox/room\?limit=1\"[^)]*no-store", _s) is not None)
 
 # ---------------- ⑤ 自动派生的质检 / 监督要进在岗名单
 _sa = read("backend/subagent.py")
