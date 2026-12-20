@@ -1966,6 +1966,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 elif kind == "error":
                     raise RuntimeError(str(val))
             _flush_think(True)
+            # ★ 2026-12-30 修：被中止时（用户点停止 / 本轮被新任务取代）chat_stream_with_tools
+            #   是**静默 return** 的 —— 原来这里照样把半截内容（甚至空内容）当「完成」交差，
+            #   汇总里显示「成功」。现在一律记成失败，不许把中止冒充成完成。
+            if callable(stop_cb) and stop_cb():
+                raise RuntimeError("已中止（用户点了停止，或本轮被新任务取代）")
             answer = "".join(acc).strip() or "（子智能体没有给出文字结论）"
             _ev("done", answer[:200], answer=answer)
             # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）
@@ -1988,6 +1993,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         """跑一个子智能体：失败自动重试 1 次（用户口径）。"""
         res = _attempt(spec, extra=extra, attempt_no=1)
         if res["state"] == "error":
+            if callable(stop_cb) and stop_cb():
+                return res      # ★ 2026-12-30：已中止就别重试了（再跑一遍也是立刻中止，白等）
             _emit({"type": "subagent", "id": spec["id"], "name": spec["name"],
                    "state": "retry", "role": spec.get("role") or "",
                    "text": "失败，自动重试 1 次：" + clip_text(res["error"], 120)})
@@ -2008,8 +2015,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     pool = ThreadPoolExecutor(max_workers=max(1, min(len(specs), 12)))
     try:
         while pending or futures:
-            if not _alive():
-                notes.append("本轮已被新任务取代，剩余子任务已中止")
+            if stop_cb():           # 用户点了停止 / 本轮被新任务取代
+                notes.append("已中止（用户点了停止 / 本轮被新任务取代），剩余子任务没再开跑")
                 break
             ready = [sp for sp in pending if all(d in results for d in sp["deps"])]
             if not ready and not futures:
@@ -2298,7 +2305,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             logger.debug("collab_room 审核消息失败", exc_info=True)
         return out
 
-    if review_on and specs:            # ★ 2026-12-24：只要有子智能体就必须有监督（1 个也要审）
+    # ★ 2026-12-30：本轮已中止（被新任务取代 / 用户点了停止）→ 监督、质检、打回重做全部跳过
+    #   （原来还会去调监督员/质检员，白烧一轮 token 再走人）。
+    _aborted = (not _alive()) or (callable(stop_cb0) and bool(stop_cb0()))
+    if review_on and specs and not _aborted:   # ★ 2026-12-24：只要有子智能体就必须有监督（1 个也要审）
         for rnd in range(1, review_rounds + 2):
             rvres = _review_once(rnd)
             review_log.append(rvres)
@@ -2407,24 +2417,27 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     n_retry = sum(1 for r in results_list if r.get("retried"))
     n_rev = sum(1 for r in results_list if r.get("revised"))
 
-    # ★ 2026-12-22：本轮已被新任务取代 → 不写账本、不写协作室收尾，直接收工
-    if not _alive():
-        return ("【并行子智能体结果】本轮已被新任务取代，已中止（成功 %d / 失败 %d）。"
-                % (n_ok, n_err))
+    # ★ 2026-12-22：本轮已被新任务取代 → 不写账本、不写协作室收尾
+    # ★ 2026-12-30 修（用户报「子智能体被中止、结果没拿到」）：**已经跑出来的结论照样还回去** ——
+    #   原来这里直接把整批结果扔掉、只回一句「已中止（成功 N / 失败 M）」，
+    #   实测 4 个子智能体全部跑完也一个字都没交出去。中止只影响「要不要写账本/发收尾消息」，
+    #   不影响把结果交回给主智能体。
+    _aborted = (not _alive()) or (callable(stop_cb0) and bool(stop_cb0())) or _aborted
 
-    # ---- 记进 RSI 账本（和沙箱任务同一套落盘）----
-    try:
-        from . import sandbox_ledger
-        sandbox_ledger.record_subagents({
-            "prompt": "并行子智能体 × %d：%s" % (
-                len(results_list), "；".join(r["name"] for r in results_list[:8])),
-            "subagents": results_list,
-            "duration_ms": dur_ms,
-            "review": (review_log[-1] if review_log else None),
-            "review_rounds": len(review_log),
-        })
-    except Exception:                                       # noqa: BLE001
-        logger.warning("[subagent] 写账本失败", exc_info=True)
+    if not _aborted:
+        # ---- 记进 RSI 账本（和沙箱任务同一套落盘）----
+        try:
+            from . import sandbox_ledger
+            sandbox_ledger.record_subagents({
+                "prompt": "并行子智能体 × %d：%s" % (
+                    len(results_list), "；".join(r["name"] for r in results_list[:8])),
+                "subagents": results_list,
+                "duration_ms": dur_ms,
+                "review": (review_log[-1] if review_log else None),
+                "review_rounds": len(review_log),
+            })
+        except Exception:                                   # noqa: BLE001
+            logger.warning("[subagent] 写账本失败", exc_info=True)
 
     # ---- 汇总给主智能体 ----
     head = ("【并行子智能体结果】共 %d 个，用时 %.1f 秒（成功 %d / 失败 %d"
@@ -2435,6 +2448,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         head += "，审核打回重做 %d" % n_rev
     head += "）"
     parts = [head]
+    if _aborted:
+        parts.append("（注意：本轮中途被中止 —— 用户点了停止或来了新任务；"
+                     "下面是中止前已经拿到的结果，没跑完的那几个是失败状态。）")
     if notes:
         parts.append("（调度提示：" + "；".join(notes[:5]) + "）")
     for r in results_list:
@@ -2482,33 +2498,35 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                                 it.get("where") or it.get("dimension") or "-",
                                 it.get("problem") or "-", it.get("fix") or "-"))
     # ★ 2026-12-21：主智能体收尾协调（把这一轮的结果汇成一句话推给前端时间线）
-    try:
-        _coord("收尾：成功 %d / 失败 %d，用时 %.1fs%s"
-               % (n_ok, n_err, dur_ms / 1000.0,
-                  ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
-                                        else "未通过")) if review_log else ""
-                  + (("；质检员：%s" % ("通过" if all(x.get("pass") for x in _QC_LOG)
-                                       else "不通过 %d 处"
-                                            % sum(len(x.get("issues") or []) for x in _QC_LOG)))
-                     if _QC_LOG else "")),
-               state="done" if not n_err else "error")
-    except Exception:                                       # noqa: BLE001
-        logger.debug("subagent 收尾协调事件发送失败", exc_info=True)
-    try:
-        # ★ 2026-12-24（用户要求）：重要产出不折叠 —— 主智能体收尾也把详细内容直接汇报出来
-        _sl = ["🏆 重要产出 · 主智能体汇总：成功 %d / 失败 %d，用时 %.1fs%s"
-               % (n_ok, n_err, dur_ms / 1000.0,
-                  ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
-                                        else "未通过")) if review_log else "")]
-        for _r in results_list:
-            _sl.append("\n■ %s（%s）\n%s"
-                       % (_r.get("name") or "?",
-                          "完成" if _r.get("state") == "done" else "失败",
-                          clip_text(_r.get("answer") or _r.get("error") or "（无）", 400)))
-        _room("主智能体", "协调", "\n".join(_sl), kind="summary",
-              meta={"important": True})
-    except Exception:                                       # noqa: BLE001
-        logger.debug("collab_room 收尾消息失败", exc_info=True)
+    # ★ 2026-12-30：中止了就别再往时间线 / 协作室写「收尾」（这一轮已经不归它了）
+    if not _aborted:
+        try:
+            _coord("收尾：成功 %d / 失败 %d，用时 %.1fs%s"
+                   % (n_ok, n_err, dur_ms / 1000.0,
+                      ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
+                                            else "未通过")) if review_log else ""
+                      + (("；质检员：%s" % ("通过" if all(x.get("pass") for x in _QC_LOG)
+                                           else "不通过 %d 处"
+                                                % sum(len(x.get("issues") or []) for x in _QC_LOG)))
+                         if _QC_LOG else "")),
+                   state="done" if not n_err else "error")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 收尾协调事件发送失败", exc_info=True)
+        try:
+            # ★ 2026-12-24（用户要求）：重要产出不折叠 —— 主智能体收尾也把详细内容直接汇报出来
+            _sl = ["🏆 重要产出 · 主智能体汇总：成功 %d / 失败 %d，用时 %.1fs%s"
+                   % (n_ok, n_err, dur_ms / 1000.0,
+                      ("；质量监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
+                                            else "未通过")) if review_log else "")]
+            for _r in results_list:
+                _sl.append("\n■ %s（%s）\n%s"
+                           % (_r.get("name") or "?",
+                              "完成" if _r.get("state") == "done" else "失败",
+                              clip_text(_r.get("answer") or _r.get("error") or "（无）", 400)))
+            _room("主智能体", "协调", "\n".join(_sl), kind="summary",
+                  meta={"important": True})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 收尾消息失败", exc_info=True)
     parts.append("\n（以上是各子智能体的结论 + 审核意见，请综合后回复用户；"
                  "需要文件/成品时以子智能体实际产出的为准；"
                  "若审核未通过或有人失败，你可以按意见再派一轮或自己补做。）")

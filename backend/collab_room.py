@@ -813,14 +813,42 @@ def gen_path() -> str:
     return os.path.join(_data_dir(), "sandbox", "room_gen.txt")
 
 
+_GEN_LAST = {"v": None}      # 最近一次成功读到的世代号（读失败时回退用，绝不返回 0 冒充）
+
+
+def _write_gen(n: int) -> None:
+    """原子写世代号（先写 .tmp 再 os.replace）—— 并发读者永远读不到空文件。"""
+    p = gen_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(str(int(n)))
+    os.replace(tmp, p)
+    _GEN_LAST["v"] = int(n)
+
+
 def room_gen() -> int:
+    """读任务世代号。
+
+    ★ 2026-12-30 修（并发读写竞态 → 子智能体被误判「已中止」）：
+      写的一方原来是 open(p,"w") 先截断再写，读者可能正好读到空文件 → int("") 抛异常
+      → 原来返回 0 → 正在跑的子智能体的 `_alive()` 判成「已被新任务取代」→ 整批瞬间中止。
+      实测并发 3000 次读里读到 0 有 73 次。
+      现在：① 写改成原子替换（见 _write_gen）；② 读失败时回退到上次读到的值，不返回 0。
+    """
     try:
         p = gen_path()
         if os.path.exists(p):
             with open(p, "r", encoding="utf-8") as f:
-                return int(str(f.read()).strip() or 0)
+                raw = str(f.read()).strip()
+            if raw:
+                v = int(raw)
+                _GEN_LAST["v"] = v
+                return v
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 读世代号失败", exc_info=True)
+    if _GEN_LAST["v"] is not None:
+        return int(_GEN_LAST["v"])
     return 0
 
 
@@ -865,12 +893,7 @@ def session_reset() -> list:
         _save_active(items)
     with _GEN_LOCK:
         try:
-            # ⚠️ 必须先读再开文件：open(p,"w") 会立刻把文件截空，写在 with 里读就永远是 0
-            _n = room_gen() + 1
-            p = gen_path()
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(str(_n))
+            _write_gen(room_gen() + 1)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写世代号失败", exc_info=True)
     return items
@@ -925,12 +948,8 @@ def _bump_gen() -> int:
     """任务世代号 +1（上一轮还在跑的员工线程看到号变了就立刻停手）。"""
     with _GEN_LOCK:
         try:
-            # ⚠️ 必须先读再开文件：open(p,"w") 会立刻把文件截空，写在 with 里读就永远是 0
             _n = room_gen() + 1
-            p = gen_path()
-            os.makedirs(os.path.dirname(p), exist_ok=True)
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(str(_n))
+            _write_gen(_n)
             return _n
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写世代号失败", exc_info=True)

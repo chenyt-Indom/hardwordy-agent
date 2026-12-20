@@ -8281,6 +8281,7 @@ class _SystemPrompt:
                "④ 汇总前主智能体自己抽查关键数字 / 路线 / 时间是否对得上，对不上就打回重做或自己改正；"
                "⑤ 质检打回最多重做 1 轮，仍不过关的由主智能体补查补齐，不把半成品交出去。\n"
               "· 子智能体用哪个模型已由用户在前端「🧠 模型」面板里定好，**不要自己改**（别给 model 传值）。\n"
+              "· ★ **自迭代类任务（改自己代码 / 自我检查 / 反思自修 / 改机制）也可以走多智能体协同来保证质量**（用户 2026-12-20 要求）：这类活最容易「自己改、自己说好了」而漏错 —— 可以按「查证定位 → 修改 → 独立验证复核」拆给多个子智能体；改完必须派一个独立的复核员（子智能体）实际跑一遍验证，核对改动是否真的生效、有没有副作用，不许自己说一句「改好了」就算完。\n"
               "· 主智能体是「老板 + 协调员」：派活、盯进度、质检打回后决定谁重做、最后汇总；"
               "每个子智能体的每一步都会进协作室（群聊），用户随时能看。\n",
              # 告诉模型时间去哪儿找（这句本身是稳定的，不会破坏缓存）
@@ -10435,6 +10436,7 @@ async def chat(req: ChatRequest,
                    # ★ 并行子智能体（2026-12-19）：共享对话上下文 + 实时进度事件 + 进度板
                    "history": subagent.history_from_messages(working),
                    "emit_ui": (lambda _m: loop.call_soon_threadsafe(live_ui.put_nowait, _m)),
+                   "should_stop": _stop_token.is_set,   # ★ 2026-12-30 修：终止令牌交给子智能体（点了停止就立刻停手）
                    "subagent_board": {},
                    # 危险操作（删文件、起进程、联网…）先问用户，批准了再执行
                    # ask：材料不足时弹出问答框向用户追问细节
@@ -12929,6 +12931,8 @@ async def chat_deepseek(req: ChatRequest,
                     "history": subagent.history_from_messages(clean),
                     "emit_ui": (lambda _m: q.put(("ui", _m))),
                     "subagent_board": {},
+                    # ★ 2026-12-30 修：同本地通道 —— 把终止令牌交给子智能体
+                    "should_stop": _stop_token.is_set,
                     # 问用户 / 危险操作确认 两条通道（复用主通道的实现）
                     **_dict_ui_channel(_make_ui_channel(loop, _UIAdapter())),
                 }
