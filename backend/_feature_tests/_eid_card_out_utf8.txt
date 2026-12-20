@@ -1,0 +1,31 @@
+PASS ① team() 首项是主智能体，eid=EMP-00 | [{'name': '主智能体', 'eid': 'EMP-00', 'role': '协调员', 'task': '', 'deliverable': '', 'color': '', 'standby': False, 'main': True}]
+PASS ① team() 每项都含 eid / task / deliverable 三个字段 | [['color', 'deliverable', 'eid', 'main', 'name', 'role', 'standby', 'task']]
+PASS ① upsert 两个人 → EMP-01 / EMP-02 | ('EMP-01', 'EMP-02')
+PASS ① team 里张三 EMP-01 / 李四 EMP-02，且带分工 / 交付物 | {'主智能体': {'name': '主智能体', 'eid': 'EMP-00', 'role': '协调员', 'task': '', 'deliverable': '', 'color': '', 'standby': False, 'main': True}, '张三': {'name': '张三', 'eid': 'EMP-01', 'role': '测试员', 'task': '验证工号', 'deliverable': '结论A', 'color': '#7c3aed', 'standby': False, 'main': False}, '李四': {'name': '李四', 'eid': 'EMP-02', 'role': '复核员', 'task': '复核清单', 'deliverable': '结论B', 'color': '#0ea5e9', 'standby': False, 'main': False}}
+PASS ② 同名重新 upsert → 工号仍 EMP-01（角色/分工照常更新） | {'name': '张三', 'color': '#7c3aed', 'bg': '#ede9fe', 'tasks': 0, 'eid': 'EMP-01', 'role': '测试员', 'task': '换了个新任务', 'deliverable': '新结论', 'gen': 0, 'served_gen': 0, 'last': '12-21 01:09'}
+PASS ② 撤下张三后 team 里没有他 | ['主智能体', '李四']
+PASS ② 撤下后再加回 → 工号仍 EMP-01 | EMP-01
+PASS ② 李四工号没变 EMP-02
+PASS ② 新员工王五取下一个号 EMP-03（不复用撤下的号） | EMP-03
+PASS ② team() 里张三只出现一次（不重复堆叠） | ['主智能体', '李四', '张三']
+PASS ③ 清单首行「共 3 位：」 | ['共 3 位：']
+PASS ③ 清单每一行末尾都是「；工号 EMP-xx」 | ['1) 主智能体 —— 角色：协调员；工号 EMP-00', '2) 李四（待机） —— 角色：复核员；分工：复核清单；交付物：结论B；工号 EMP-02', '3) 张三 —— 角色：测试员；分工：再招回来；交付物：结论A2；工号 EMP-01']
+PASS ③ 原有「1) 主智能体 —— 角色：协调员」仍成立，且带工号 EMP-00 | ['1) 主智能体 —— 角色：协调员；工号 EMP-00']
+PASS ③ 清单行数与 team() 一致、每位都在 | (['主智能体', '李四', '张三'], ['1) 主智能体 —— 角色：协调员；工号 EMP-00', '2) 李四（待机） —— 角色：复核员；分工：复核清单；交付物：结论B；工号 EMP-02', '3) 张三 —— 角色：测试员；分工：再招回来；交付物：结论A2；工号 EMP-01'])
+PASS ④ mention_names('@EMP-02 帮我看下') → 解析成李四 | ['李四']
+PASS ④ mention_names('@EMP-01 你也看一下') → 解析成张三 | ['张三']
+PASS ④ mention_names('@张三 看一下') 照旧能用 → 张三 | ['张三']
+PASS ⑤ prune_members 回执：撤下的名字带工号「张三[EMP-01]」 | 清点子智能体清单：撤下跟本次任务毫无关联的 张三[EMP-01]（测试撤下）；其余 李四[EMP-02] 只要跟任务有一点点关系就留下（哪怕这次用不到）。
+PASS ⑤ 回执里留下的员工也带工号「李四[EMP-02]」 | 清点子智能体清单：撤下跟本次任务毫无关联的 张三[EMP-01]（测试撤下）；其余 李四[EMP-02] 只要跟任务有一点点关系就留下（哪怕这次用不到）。
+PASS ⑤ 返回 dropped=['张三'] | ['张三']
+PASS ⑤ 同名员工不在 team() 重复出现（张三只 1 条） | ['主智能体', '李四', '张三']
+PASS ⑤ 名册里张三也只有一条 | 1
+PASS ⑥ dispatch 返回里「撤下 王五[EMP-03]」带工号 | 已清点：撤下 王五[EMP-03]；当前在岗员工 → 共 2 位：
+1) 李四（待机） —— 角色：复核员；分工：复核清单；交付物：结论B；工号 EMP-02
+2) 张三（待机） —— 角色：测试员；工号 EMP-01
+PASS ⑥ dispatch 返回的当前在岗清单带工号（张三 EMP-01 / 李四 EMP-02） | 已清点：撤下 王五[EMP-03]；当前在岗员工 → 共 2 位：
+1) 李四（待机） —— 角色：复核员；分工：复核清单；交付物：结论B；工号 EMP-02
+2) 张三（待机） —— 角色：测试员；工号 EMP-01
+
+=== 结果：通过 24 / 失败 0 ===
+LOG_PATH=D:\local-multimodal-src\backend\_feature_tests\_eid_card_out_utf8.txt

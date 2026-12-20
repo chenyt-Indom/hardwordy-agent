@@ -1626,7 +1626,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         颜色 / 布局 / 流畅度 / 图片有没有水印广告（流程跑偏归监督员管，这里不管）。
         刚有产出就异步跑，不阻塞员工；结果进协作室 + 画布（role=质检员 的卡片）。"""
         qn = _qc_of(spec)
-        qid = "qc-%s-%s" % (spec["id"], str(stage)[:12])
+        # ★ 2026-12-31 修（用户报：画布里「质检员·3组」同名卡出现好几张）：
+        #   原来每次质检都发一个新 id（qc-<spec>-<stage>）→ 同一个质检员被拆成 N 张同名卡。
+        #   改成固定 id = 这位质检员的员工卡（auto-<组名>），多次质检都记在同一张卡上。
+        qid = "auto-" + qn
         try:
             _room(qn, "质检员",
                   "🔍 质检中：正在看「%s」的产物（%s）…"
@@ -2270,7 +2273,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             # ★ 2026-12-20（用户要求：三处名单一致）：分组监督员也发一张员工卡 ——
             #   否则协作室在岗名单里有它，「智能体」面板却没有。
             try:
-                _emit({"type": "subagent", "id": "rvgrp-%d-%s" % (rnd, gname),
+                _emit({"type": "subagent", "id": "auto-" + gname,
                        "name": gname, "role": "审核员", "state": "run",
                        "text": "正在监督 %d 个子智能体…" % len(gspecs)})
             except Exception:                               # noqa: BLE001
@@ -2336,7 +2339,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 except Exception:                           # noqa: BLE001
                     pass
                 try:
-                    _emit({"type": "subagent", "id": "rvgrp-%d-%s" % (rnd, gname),
+                    _emit({"type": "subagent", "id": "auto-" + gname,
                            "name": gname, "role": "审核员",
                            "state": "done" if _o["pass"] else "error",
                            "text": ("监督通过｜%d 个子智能体" % len(gspecs)) if _o["pass"]
@@ -2357,7 +2360,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
 
     def _review_once(rnd):
-        rid = "rv%d" % rnd
+        # ★ 2026-12-31 修（同名卡）：第 1 轮的总审核员名字就是「质量监督员」——
+        #   和自动派生登记的那张卡同名，却用了另一个 id（rv1）→ 画布上出现两张同名卡。
+        rid = ("auto-质量监督员" if rnd == 1 else "rv%d" % rnd)
         rname = "质量监督员" if rnd == 1 else "质量监督员（复核 %d）" % rnd
         _emit({"type": "subagent", "id": rid, "name": rname, "state": "run",
                "role": "审核员",

@@ -206,6 +206,7 @@
         ".sbx-srow.open{border-color:#818cf8;background:#f3f5ff;box-shadow:0 3px 12px rgba(99,102,241,.2)}",
         ".sbx-sic{flex:none;width:12px;font-size:10px;text-align:center}",
         ".sbx-sname{flex:0 1 auto;min-width:0;font-weight:700;color:#1e293b;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        ".sbx-seid{flex:none;padding:0 4px;border-radius:5px;background:#e0f2fe;color:#0369a1;font-size:9.5px;font-weight:700;letter-spacing:.2px;white-space:nowrap}",
         ".sbx-srole{flex:none;padding:0 5px;border-radius:6px;background:#eef2ff;color:#4f46e5;font-size:10px;font-weight:600;white-space:nowrap}",
        ".sbx-spbar{grid-area:bar;height:4px;border-radius:2px;background:#e2e8f0;overflow:hidden}",
        ".sbx-spbar i{display:block;height:100%;border-radius:2px;background:#6366f1;transition:width .3s}",
@@ -293,6 +294,7 @@
          ".sbx-room-mem{display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 8px;border-bottom:1px dashed #e2e8f0;flex:none}",
           ".sbx-rm-m{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 8px 2px 2px}",
           ".sbx-rm-stby{font-size:9px;color:#94a3b8;margin-left:2px;white-space:nowrap}",
+         ".sbx-rm-eid{color:#0369a1;font-weight:700}",
          ".sbx-rm-ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#6366f1;color:#fff;font-size:11px;font-weight:700;flex:none}",
          ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
          ".sbx-rm-msg{display:flex;gap:6px;margin-bottom:8px;align-items:flex-start}",
@@ -1068,6 +1070,8 @@
   // ★ 2026-12-20：小画布（mini）里子智能体的状态条：⑂ N 个子智能体 + 每个一个状态点
   function drawMiniSubs(ctx, tl) {
     var subs = tl.subs || [];
+    // ★ 2026-12-21（补漏）：mini 模式不画 drawBranches → 原来从没拉过 team，小画布人数会一直是旧的
+    _teamPull();
     // ★ 2026-12-21：mini 画布的子智能体数也跟着名单走（与画布 / 右侧「智能体」一致）
     if (_teamCache) subs = _teamAlign(subs, _teamCache);
     var FONT = "'Microsoft YaHei','PingFang SC',system-ui,sans-serif";
@@ -2316,6 +2320,7 @@
     var stt = cls === "err" ? (isRv ? "质检未通过" : "失败") : (cls === "ok" ? "已完成" : "进行中");
     var h = '<div class="sbx-sdmeta">状态：' + stt + ' · 步骤 ' + stps.length +
             (s.ms ? ' · 耗时 ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</div>';
+    if (s._eid) h += '<div class="sbx-sdmeta">工号：' + sbxEsc(s._eid) + '</div>';
     if (s.role) h += '<div class="sbx-sdmeta">角色：' + sbxEsc(s.role) + '</div>';
     // ★ 2026-12-21（用户要求）：点员工能看到他的详细分工（任务 / 交付物要求）
     if (s.task) h += '<div class="sbx-sdmeta sbx-sdjob"><b>分工：</b>' + sbxEsc(s.task) + '</div>';
@@ -2408,7 +2413,7 @@
           '<div class="sbx-srow">' +
             '<span class="sbx-sava"></span>' +
             '<span class="sbx-sinfo">' +
-              '<span class="sbx-snmline"><span class="sbx-sname"></span><span class="sbx-sic"></span></span>' +
+              '<span class="sbx-snmline"><span class="sbx-seid" hidden></span><span class="sbx-sname"></span><span class="sbx-sic"></span></span>' +
               '<span class="sbx-sroles"><span class="sbx-srole" hidden></span><span class="sbx-siss" hidden></span></span>' +
             '</span>' +
             '<span class="sbx-scar">▸</span>' +
@@ -2421,6 +2426,7 @@
         it = B.items[s.id] = {
           el: el, row: el.firstChild,
           ic: el.querySelector(".sbx-sic"), nm: el.querySelector(".sbx-sname"),
+          eid: el.querySelector(".sbx-seid"),
           ava: el.querySelector(".sbx-sava"),
           role: el.querySelector(".sbx-srole"), iss: el.querySelector(".sbx-siss"),
           bar: el.querySelector(".sbx-spbar i"), meta: el.querySelector(".sbx-smeta"),
@@ -2437,6 +2443,8 @@
       it.row.className = "sbx-srow " + cls + (open ? " open" : "");
       it.ic.textContent = cls === "err" ? "⚠" : (cls === "ok" ? "✓" : "⏳");
       it.nm.textContent = s.name || "子智能体";
+      it.eid.textContent = s._eid || "";
+      it.eid.hidden = !s._eid;
       it.ava.textContent = String(s.name || "员").replace(/\s+/g, "").slice(0, 1) || "员";
       it.ava.title = (s.name || "子智能体") + (s.role ? " · " + s.role : "");
       // ★ 2026-12-21（用户要求）：同首字的不同员工用不同颜色（后端按名册分配）
@@ -2962,11 +2970,17 @@
   // ★ 2026-12-20（用户报：协作室 4 位、智能体清单 8 位，两处对不上）：
   //   智能体清单原来只读前端事件流 tl.subs（会留着上一轮的旧卡片）→ 现在一律按 team 对齐。
   var _teamCache = null, _teamAt = 0, _teamBusy = 0, _teamSig = "";
+  function _teamOf(name) {
+    var t = _teamCache || [];
+    for (var i = 0; i < t.length; i++) if (t[i] && t[i].name === name) return t[i];
+    return null;
+  }
   function _teamSigOf(team) {
     var s = "", i;
     for (i = 0; i < (team || []).length; i++) {
       var t = team[i] || {};
-      s += (t.name || "") + (t.standby ? "待" : "") + (t.role || "") + ",";
+      s += (t.name || "") + (t.eid || "") + (t.standby ? "待" : "") + (t.role || "") +
+           String(t.task || "").slice(0, 20) + ",";
     }
     return s;
   }
@@ -2984,9 +2998,18 @@
       nm = String(t.name || "");
       if (!nm) continue;
       var hit = byName[nm];
-      if (hit) { hit._standby = !!t.standby; out.push(hit); }
-      else {
-        out.push({ id: "team-" + nm, name: nm, role: t.role || "", color: t.color || "",
+      if (hit) {
+        // ★ 2026-12-21（用户要求）：工号 / 分工 / 交付物 从 team（唯一数据源）补齐 —— 员工卡上要看得见
+        hit._standby = !!t.standby;
+        hit._eid = t.eid || hit._eid || "";
+        if (!hit.role && t.role) hit.role = t.role;
+        if (!hit.task && t.task) hit.task = t.task;
+        if (!hit.deliverable && t.deliverable) hit.deliverable = t.deliverable;
+        if (!hit.color && t.color) hit.color = t.color;
+        out.push(hit);
+      } else {
+        out.push({ id: "team-" + nm, name: nm, _eid: t.eid || "", role: t.role || "",
+                   task: t.task || "", deliverable: t.deliverable || "", color: t.color || "",
                    state: "idle", text: "在岗待机（本轮在岗名单）", steps: [], _standby: true, _stub: 1 });
       }
     }
@@ -3050,7 +3073,7 @@
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
     for (i = 0; i < items.length; i++) sig += items[i].id + "." + String(items[i].text || "").length + ",";
     var roster = host._roomRoster || [];
-    for (i = 0; i < roster.length; i++) sig += "|" + (roster[i].name || "") + (roster[i].color || "") + (roster[i].standby ? "待" : "");
+    for (i = 0; i < roster.length; i++) sig += "|" + (roster[i].name || "") + (roster[i].eid || "") + (roster[i].color || "") + (roster[i].standby ? "待" : "");
     // ★ 2026-12-22：在岗名单也要算进签名 —— 新任务清零后成员条要立刻只剩主智能体
     var actSig = host._roomActive || ["主智能体"];
     for (i = 0; i < actSig.length; i++) sig += "~" + (actSig[i] || "");
@@ -3073,8 +3096,14 @@
       if (!an || seen[an] || an === "老板") continue;
       seen[an] = 1;
       var ac = colors[an] || (an === "主智能体" ? "#7c3aed" : "#6366f1");
-      mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(an) + '" title="点一下 @' + sbxEsc(an) + '（可连点多个同时 @）">' +
+      var _tm = _teamOf(an) || {};
+      // ★ 2026-12-21（用户要求）：成员条带工号，悬停能看「工号 · 角色 · 分工」—— 一眼认准是谁
+      var _tip = "点一下 @" + an + (_tm.eid ? "（" + _tm.eid + "）" : "") +
+                 (_tm.role ? " · " + _tm.role : "") +
+                 (_tm.task ? " · 分工：" + String(_tm.task).slice(0, 60) : "") + "（可连点多个同时 @）";
+      mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(an) + '" title="' + sbxEsc(_tip) + '">' +
               '<span class="sbx-rm-ava" style="background:' + sbxEsc(ac) + '">' + sbxEsc(String(an).slice(0, 1)) + '</span>' + sbxEsc(an) +
+              (_tm.eid ? '<span class="sbx-rm-stby sbx-rm-eid">' + sbxEsc(_tm.eid) + '</span>' : '') +
               (stby[an] ? '<span class="sbx-rm-stby">待机</span>' : '') +
             '</button>';
     }
@@ -3342,7 +3371,7 @@
     var sig = "list|" + (tl.t0 || 0), i;
     for (i = 0; i < subs.length; i++) {
       var s = subs[i];
-      sig += "|" + s.id + ":" + s.state + ":" + (s.steps ? s.steps.length : 0) + ":" + (s.ms || 0) + ":" + (s.issues ? s.issues.length : 0);
+      sig += "|" + s.id + ":" + s.state + ":" + (s.steps ? s.steps.length : 0) + ":" + (s.ms || 0) + ":" + (s.issues ? s.issues.length : 0) + ":" + (s._eid || "") + ":" + (s.task || "").length;
     }
     if (host.getAttribute("data-k") === sig) return;
     host.setAttribute("data-k", sig);
@@ -3357,7 +3386,9 @@
       h += '<div class="sbx-dsub ' + cls + '" data-dsid="' + sbxEsc(s2.id) + '">' +
              '<span class="sbx-sava" style="background:' + sbxEsc(s2.color || "#6366f1") + '">' + sbxEsc(String(s2.name || "员").replace(/\s+/g, "").slice(0, 1) || "员") + '</span>' +
              '<span class="sbx-dsub-info">' +
-               '<span class="sbx-dsub-nm">' + sbxEsc(s2.name || "子智能体") +
+                '<span class="sbx-dsub-nm">' +
+                  (s2._eid ? '<span class="sbx-seid">' + sbxEsc(s2._eid) + '</span>' : '') +
+                  sbxEsc(s2.name || "子智能体") +
                  (s2.role ? '<span class="sbx-srole">' + sbxEsc(s2.role) + '</span>' : '') +
                  '<span class="sbx-sic">' + _subIco(s2) + '</span>' +
                '</span>' +
@@ -3388,6 +3419,7 @@
     var h = '<div class="sbx-dhd">' +
       '<button class="sbx-dback" data-dback="1" type="button">← 返回名单</button>' +
       '<span class="sbx-sava" style="background:' + sbxEsc(s.color || "#6366f1") + '">' + sbxEsc(String(s.name || "员").replace(/\s+/g, "").slice(0, 1) || "员") + '</span>' +
+      (s._eid ? '<span class="sbx-seid">' + sbxEsc(s._eid) + '</span>' : '') +
       '<b>' + sbxEsc(s.name || "子智能体") + '</b>' +
       (s.role ? '<span class="sbx-srole">' + sbxEsc(s.role) + '</span>' : '') +
       '<span class="sbx-sic">' + _subIco(s) + '</span>' +

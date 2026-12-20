@@ -638,6 +638,36 @@ def _pick_color(items: list):
         return "#64748b", "#f1f5f9"
 
 
+def _eid_next(items: list) -> str:
+    """下一个工号：EMP-01 / EMP-02 …（按名册里现有最大号 +1）。"""
+    mx = 0
+    for x in (items or []):
+        m = re.match(r"EMP-(\d+)$", str(x.get("eid") or ""))
+        if m:
+            mx = max(mx, int(m.group(1)))
+    return "EMP-%02d" % (mx + 1)
+
+
+def ensure_eids() -> dict:
+    """★ 2026-12-21（用户要求）：给每个员工发一个**稳定工号**（EMP-01…）——
+    同名永远同号、撤下再招回来号不变（存在名册里）；返回 {名字: 工号}。"""
+    try:
+        with _ROSTER_LOCK:
+            items = roster()
+            ch = False
+            for x in items:
+                if x.get("name") and not x.get("eid"):
+                    x["eid"] = _eid_next(items)
+                    ch = True
+            if ch:
+                _save_roster(items[-120:])
+            return {str(x.get("name") or ""): str(x.get("eid") or "")
+                    for x in items if x.get("name")}
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room ensure_eids 失败", exc_info=True)
+        return {}
+
+
 def upsert_member(name: str, role: str = "", task: str = "",
                   deliverable: str = "", done: bool = False,
                   gen: int | None = None) -> dict:
@@ -656,8 +686,10 @@ def upsert_member(name: str, role: str = "", task: str = "",
             m = next((x for x in items if x.get("name") == nm), None)
             if not m:
                 c, bg = _pick_color(items)
-                m = {"name": nm, "color": c, "bg": bg, "tasks": 0}
+                m = {"name": nm, "color": c, "bg": bg, "tasks": 0, "eid": _eid_next(items)}
                 items.append(m)
+            if not m.get("eid"):
+                m["eid"] = _eid_next(items)      # 老条目补发工号（同名同号，之后不再变）
             m["role"] = _clip(role, 30) or "成员"
             m["task"] = _clip(task, 200)
             m["deliverable"] = _clip(deliverable, 200)
@@ -701,6 +733,12 @@ def mention_names(text: str) -> list:
     names = sorted([x.get("name") for x in roster() if x.get("name")], key=len, reverse=True)
     for nm in names:
         if ("@" + nm) in t and nm not in out:
+            out.append(nm)
+    # ★ 2026-12-21（用户要求）：也支持直接 @工号（如 @EMP-02）→ 解析成对应员工
+    for x in roster():
+        eid = str(x.get("eid") or "")
+        nm = str(x.get("name") or "")
+        if eid and nm and nm not in out and re.search(r"@\s*" + re.escape(eid), t, re.I):
             out.append(nm)
     return out
 
@@ -1183,6 +1221,7 @@ def active_brief(include_main: bool = False) -> str:
     except Exception:                                       # noqa: BLE001
         by = {}
     lines = []
+    eids = ensure_eids()            # ★ 2026-12-21：清单里带工号，主智能体可按工号/名字快速定位
     for i, nm in enumerate(act, 1):
         m = by.get(nm) or {}
         role = str(m.get("role") or "").strip() or ("协调员" if nm == "主智能体" else "成员")
@@ -1193,6 +1232,9 @@ def active_brief(include_main: bool = False) -> str:
             seg += "；分工：%s" % task[:80]
         if dl:
             seg += "；交付物：%s" % dl[:60]
+        _eid = "EMP-00" if nm == "主智能体" else str(eids.get(nm) or m.get("eid") or "")
+        if _eid:
+            seg += "；工号 %s" % _eid
         lines.append(seg)
     return "共 %d 位：\n" % len(act) + "\n".join(lines)
 
@@ -1229,12 +1271,16 @@ def team() -> list:
         by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
     except Exception:                                       # noqa: BLE001
         by = {}
+    eids = ensure_eids()            # ★ 2026-12-21：每位员工一个稳定工号（EMP-01…）
     out = []
     for nm in act:
         m = by.get(nm) or {}
         out.append({
             "name": nm,
+            "eid": "EMP-00" if nm == "主智能体" else str(eids.get(nm) or m.get("eid") or ""),
             "role": str(m.get("role") or "").strip() or ("协调员" if nm == "主智能体" else "成员"),
+            "task": str(m.get("task") or ""),
+            "deliverable": str(m.get("deliverable") or ""),
             "color": str(m.get("color") or ""),
             "standby": bool(m.get("standby")),
             "main": nm == "主智能体",
@@ -1400,12 +1446,16 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
     if dropped:
         set_standby(dropped, False)
         cancel_members(dropped)     # 被撤下的员工：线程立刻停手
+        _eids = ensure_eids()        # ★ 2026-12-21：撤下时带上工号 —— 一眼看清撤的是谁
+        _dnames = ["%s[%s]" % (n, _eids[n]) if _eids.get(n) else n for n in dropped]
+        _knames = ["%s[%s]" % (n, _eids[n]) if _eids.get(n) else n
+                   for n in new_items if n != "主智能体"]
         try:
             post("主智能体", "协调",
                  "清点子智能体清单：撤下跟本次任务毫无关联的 %s%s；其余 %s 只要跟任务有一点点关系就留下"
                  "（哪怕这次用不到）。" % (
-                     "、".join(dropped), ("（%s）" % reason) if reason else "",
-                     "、".join([n for n in new_items if n != "主智能体"]) or "无"),
+                     "、".join(_dnames), ("（%s）" % reason) if reason else "",
+                     "、".join(_knames) or "无"),
                  kind="session", meta={"pruned": dropped})
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room post prune 失败", exc_info=True)

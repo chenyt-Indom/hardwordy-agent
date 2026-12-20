@@ -3811,8 +3811,11 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         _pr = _cr_prune.prune_members(drop=(arguments or {}).get("drop"),
                                       keep=(arguments or {}).get("keep"),
                                       reason=str((arguments or {}).get("reason") or ""))
+        _pe = _cr_prune.ensure_eids()     # ★ 2026-12-21：撤下名单带工号（撤的是谁都看得清）
+        _pd = "、".join(("%s[%s]" % (n, _pe[n]) if _pe.get(n) else n)
+                        for n in (_pr.get("dropped") or [])) or "无"
         return ("已清点：撤下 %s；当前在岗员工 → %s"
-                % ("、".join(_pr.get("dropped") or []) or "无", _pr.get("brief") or ""))
+                % (_pd, _pr.get("brief") or ""))
     if name == "load_skill":
         # 技能全文不常驻：系统提示只给目录，模型判断适用时才来这里取。
         from . import skills as _skills
