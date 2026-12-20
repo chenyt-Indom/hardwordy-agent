@@ -291,7 +291,8 @@
          /* ★ 2026-12-21：协作室（群聊）—— 成员条 + 气泡消息 + 底部输入 */
          ".sbx-room{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box}",
          ".sbx-room-mem{display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 8px;border-bottom:1px dashed #e2e8f0;flex:none}",
-         ".sbx-rm-m{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 8px 2px 2px}",
+          ".sbx-rm-m{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 8px 2px 2px}",
+          ".sbx-rm-stby{font-size:9px;color:#94a3b8;margin-left:2px;white-space:nowrap}",
          ".sbx-rm-ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#6366f1;color:#fff;font-size:11px;font-weight:700;flex:none}",
          ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
          ".sbx-rm-msg{display:flex;gap:6px;margin-bottom:8px;align-items:flex-start}",
@@ -2685,6 +2686,8 @@
     if (!ov || !ov.prev || ov.mask.hidden) return;
     var arts = (tl && tl.artifacts) || [];
     var subs = (tl && tl.subs) || [];
+    // ★ 2026-12-20：智能体清单 = 与协作室同一份名单（team）；没拿到 team 时先按原样显示
+    if (_teamCache) subs = _teamAlign(subs, _teamCache);
     if (!S.dock.open) {
       ov.prev.hidden = true; _prevKey = ""; stopDocTimer(); stopRoomTimer();
       if (ov.panel) ov.panel.classList.remove("has-prev");
@@ -2701,7 +2704,7 @@
     if (ts) { ts.textContent = "👥 智能体" + (subs.length ? " (" + subs.length + ")" : ""); ts.classList.toggle("on", S.dock.tab === "subs"); }
     if (tr) { tr.classList.toggle("on", S.dock.tab === "room"); }
     if (S.dock.tab === "room") { stopDocTimer(); body.style.overflow = "hidden"; body.classList.remove("artdoc"); renderRoomDock(tl, body); }
-    else if (S.dock.tab === "subs") { stopDocTimer(); body.style.overflow = ""; body.classList.remove("artdoc"); renderSubsDock(tl, body); }
+    else if (S.dock.tab === "subs") { stopDocTimer(); body.style.overflow = ""; body.classList.remove("artdoc"); renderSubsDock(tl, body, subs); }
     else { body.style.overflow = ""; renderArtDock(tl, body); }
   }
 
@@ -2920,9 +2923,63 @@
     fetch("/api/sandbox/room?limit=200").then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) return;
       host._roomRoster = d.roster || [];
-      host._roomActive = d.active || ["主智能体"];
+      // ★ 2026-12-20（用户要求）：协作室成员条 / 智能体清单**共用同一套名单** ——
+      //   唯一数据源 = 后端 /api/sandbox/room 的 team（本轮在岗名单）。
+      host._roomActive = d.team ? d.team.map(function (x) { return x.name; })
+                                : (d.active || ["主智能体"]);
+      if (d.team) { _teamCache = d.team; _teamAt = Date.now(); _teamSig = _teamSigOf(d.team); }
       _roomRender(host, d.items || []);
     }).catch(function () {});
+  }
+  // ★ 2026-12-20（用户报：协作室 4 位、智能体清单 8 位，两处对不上）：
+  //   智能体清单原来只读前端事件流 tl.subs（会留着上一轮的旧卡片）→ 现在一律按 team 对齐。
+  var _teamCache = null, _teamAt = 0, _teamBusy = 0, _teamSig = "";
+  function _teamSigOf(team) {
+    var s = "", i;
+    for (i = 0; i < (team || []).length; i++) {
+      var t = team[i] || {};
+      s += (t.name || "") + (t.standby ? "待" : "") + (t.role || "") + ",";
+    }
+    return s;
+  }
+  function _teamAlign(subs, team) {
+    var byName = {}, i, nm;
+    for (i = 0; i < (subs || []).length; i++) {
+      var s = subs[i] || {};
+      nm = String(s.name || "");
+      if (s.id === "main-coord" || nm.indexOf("主智能体") === 0) { byName["主智能体"] = s; continue; }
+      if (nm) byName[nm] = s;
+    }
+    var out = [];
+    for (i = 0; i < (team || []).length; i++) {
+      var t = team[i] || {};
+      nm = String(t.name || "");
+      if (!nm) continue;
+      var hit = byName[nm];
+      if (hit) { hit._standby = !!t.standby; out.push(hit); }
+      else {
+        out.push({ id: "team-" + nm, name: nm, role: t.role || "", color: t.color || "",
+                   state: "idle", text: "在岗待机（本轮在岗名单）", steps: [], _standby: true, _stub: 1 });
+      }
+    }
+    return out;
+  }
+  function _teamPull() {
+    var now = Date.now();
+    if (_teamCache && (now - _teamAt) < 1500) return;
+    if (_teamBusy) return;
+    _teamBusy = 1;
+    fetch("/api/sandbox/room?limit=1").then(function (r) { return r.json(); }).then(function (d) {
+      _teamBusy = 0;
+      if (!d || !d.ok) return;
+      _teamCache = d.team || []; _teamAt = Date.now();
+      var sg = _teamSigOf(_teamCache);
+      if (sg === _teamSig) return;
+      _teamSig = sg;
+      if (S.dock.open && S.dock.tab === "subs" && S.ov && !S.ov.mask.hidden) {
+        try { renderDock(S.ovTl || S.tl); } catch (e2) {}
+      }
+    }).catch(function () { _teamBusy = 0; });
   }
   // ★ 2026-12-21：把消息里的 @名字 高亮（先转义再替换，防 XSS）
   function _roomAt(text) {
@@ -2952,7 +3009,7 @@
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
     for (i = 0; i < items.length; i++) sig += items[i].id + "." + String(items[i].text || "").length + ",";
     var roster = host._roomRoster || [];
-    for (i = 0; i < roster.length; i++) sig += "|" + (roster[i].name || "") + (roster[i].color || "");
+    for (i = 0; i < roster.length; i++) sig += "|" + (roster[i].name || "") + (roster[i].color || "") + (roster[i].standby ? "待" : "");
     // ★ 2026-12-22：在岗名单也要算进签名 —— 新任务清零后成员条要立刻只剩主智能体
     var actSig = host._roomActive || ["主智能体"];
     for (i = 0; i < actSig.length; i++) sig += "~" + (actSig[i] || "");
@@ -2967,6 +3024,8 @@
     }
     // ★ 2026-12-22（用户要求）：成员条只显示「本轮在岗」—— 一开始只有主智能体，
     //   主智能体按需招人后才慢慢多起来（名册/记忆仍保留，不丢人）。
+    var stby = {};
+    for (i = 0; i < roster.length; i++) if (roster[i] && roster[i].name) stby[roster[i].name] = !!roster[i].standby;
     var act = host._roomActive || ["主智能体"];
     for (i = 0; i < act.length; i++) {
       var an = act[i] || "";
@@ -2975,6 +3034,7 @@
       var ac = colors[an] || (an === "主智能体" ? "#7c3aed" : "#6366f1");
       mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(an) + '" title="点一下 @' + sbxEsc(an) + '（可连点多个同时 @）">' +
               '<span class="sbx-rm-ava" style="background:' + sbxEsc(ac) + '">' + sbxEsc(String(an).slice(0, 1)) + '</span>' + sbxEsc(an) +
+              (stby[an] ? '<span class="sbx-rm-stby">待机</span>' : '') +
             '</button>';
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
@@ -3209,24 +3269,30 @@
   function _subCls(s) { return s.state === "error" ? "err" : (s.state === "done" ? "ok" : "run"); }
   function _subIco(s) {
     var st = s.state;
+    if (st === "idle") return "·";
     if (st === "error") return "⚠";
     if (st === "done") return "✓";
     return "⏳";
   }
   function _subStt(s) {
+    if (s.state === "idle") return "在岗待机";
     var cls = _subCls(s);
     if (cls === "err") return (s.role === "审核员") ? "质检未通过" : "失败";
     return cls === "ok" ? "已完成" : "进行中";
   }
 
-  function renderSubsDock(tl, host) {
-    var subs = (tl && tl.subs) || [];
+  function renderSubsDock(tl, host, list) {
+    // ★ 2026-12-20（用户要求）：清单 = 协作室同一份名单（team）—— 不在名单里的旧卡片不显示，
+    //   名单里还没卡的（质检员 / 质量监督员）补一张「在岗待机」卡。
+    var subs = list || (_teamCache ? _teamAlign((tl && tl.subs) || [], _teamCache) : ((tl && tl.subs) || []));
+    if (!_teamCache) _teamPull();
     if (!subs.length) {
       host.setAttribute("data-k", "subs-empty");
       host.innerHTML = '<div class="sbx-empty">👥 还没有子智能体<br>主智能体派活后，这里会实时显示每个子智能体的每一步和思考过程。</div>';
       return;
     }
-    var sel = S.dock.sel ? _dockSub(tl, S.dock.sel) : null;
+    var sel = null, i0;
+    if (S.dock.sel) for (i0 = 0; i0 < subs.length; i0++) if (subs[i0].id === S.dock.sel) { sel = subs[i0]; break; }
     if (!sel) { S.dock.sel = null; renderSubListDock(tl, host, subs); }
     else renderSubDetailDock(tl, host, sel);
   }

@@ -639,6 +639,10 @@ def upsert_member(name: str, role: str = "", task: str = "",
             m["deliverable"] = _clip(deliverable, 200)
             if gen is not None:
                 m["gen"] = int(gen)
+                # ★ 2026-12-20（用户要求）：记下「本轮真的被派出去干过活」的世代号 ——
+                #   干过活的员工，哪怕后面用不上他了，也不许说「跟这件事无关」把他撤掉。
+                m["served_gen"] = int(gen)
+                m.pop("standby", None)      # 又被派活了 → 结束待机、上岗干活
             if done:
                 m["done"] = True
                 m["tasks"] = int(m.get("tasks") or 0) + 1
@@ -921,12 +925,21 @@ def _save_cancelled(d: dict) -> None:
 def _rec_of(v) -> dict:
     """撤下记录归一化：{name: {"seq": 撤下次数, "t": 撤下时间, "r": 重新上岗时间}}。"""
     if isinstance(v, dict):
-        return {"seq": int(v.get("seq") or 0), "t": float(v.get("t") or 0),
-                "r": float(v.get("r") or 0)}
+        try:
+            return {"seq": int(v.get("seq") or 0), "t": float(v.get("t") or 0),
+                    "r": float(v.get("r") or 0)}
+        except Exception:                                   # noqa: BLE001
+            return {"seq": 0, "t": 0.0, "r": 0.0}
+    # ★ 2026-12-20 修：从没被撤下过（记录里没这个人 / 值为空 / 0）→ seq=0。
+    #   原来走下面 float(v or 0) 分支返回 seq=1，把「没撤下过」当成「撤过 1 次」：
+    #   主智能体不在 _seq0 里 → _alive("主智能体") 永远 False → 收尾 summary 写不进协作室。
     try:
-        return {"seq": 1, "t": float(v or 0), "r": 0.0}
+        ts = float(v or 0)
     except Exception:                                       # noqa: BLE001
         return {"seq": 0, "t": 0.0, "r": 0.0}
+    if ts <= 0:
+        return {"seq": 0, "t": 0.0, "r": 0.0}
+    return {"seq": 1, "t": ts, "r": 0.0}
 
 
 def cancel_members(names) -> None:
@@ -1061,7 +1074,10 @@ def prune_active(text: str) -> dict:
             dropped.append(nm)
     # 世代号 +1：上一轮还在跑的员工线程停手（留下的员工名册 / 分工还在，本轮要干就重新派）
     _bump_gen()
+    if kept:
+        set_standby(kept, True)     # 留下的员工：在岗待机（随时可再派活）
     if dropped:
+        set_standby(dropped, False)
         cancel_members(dropped)     # 被撤下的员工：他的线程立刻停手（名单与协作室一致）
     items = list(_ACTIVE_DEFAULT) + kept
     with _ACTIVE_LOCK:
@@ -1104,7 +1120,7 @@ def active_brief(include_main: bool = False) -> str:
         role = str(m.get("role") or "").strip() or "成员"
         task = str(m.get("task") or "").strip()
         dl = str(m.get("deliverable") or "").strip()
-        seg = "%d) %s —— 角色：%s" % (i, nm, role)
+        seg = "%d) %s%s —— 角色：%s" % (i, nm, "（待机）" if m.get("standby") else "", role)
         if task:
             seg += "；分工：%s" % task[:80]
         if dl:
@@ -1113,17 +1129,95 @@ def active_brief(include_main: bool = False) -> str:
     return "共 %d 位：\n" % len(act) + "\n".join(lines)
 
 
+def team() -> list:
+    """★ 2026-12-20（用户要求）：**唯一数据源** —— 协作室成员条 / 智能体清单 / 员工卡都用这一份。
+
+    用户报：协作室 4 位、智能体清单 8 位，两处对不上。根因是两处各取各的
+    （协作室读 room_active.json，智能体清单读前端事件流 tl.subs —— 后者会留着上一轮的旧卡片）。
+    现在统一到这一份：本轮在岗名单（主智能体排第一），带角色 / 颜色 / 待机标记。
+    """
+    try:
+        act = [n for n in active_members() if n and n != "老板"]
+    except Exception:                                       # noqa: BLE001
+        act = list(_ACTIVE_DEFAULT)
+    if "主智能体" not in act:
+        act = ["主智能体"] + act
+    try:
+        by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
+    except Exception:                                       # noqa: BLE001
+        by = {}
+    out = []
+    for nm in act:
+        m = by.get(nm) or {}
+        out.append({
+            "name": nm,
+            "role": str(m.get("role") or "").strip() or ("协调员" if nm == "主智能体" else "成员"),
+            "color": str(m.get("color") or ""),
+            "standby": bool(m.get("standby")),
+            "main": nm == "主智能体",
+        })
+    return out
+
+
+def _served_this_round(m: dict) -> bool:
+    """这位员工在本轮任务里**真的干过活**（本轮被派出过）→ 不许撤下。
+
+    ★ 2026-12-20（用户要求）：就像公司员工 —— 他一开始干过活，后面活干完了、用不上他了，
+      也不能说「这件事跟他无关」就把他从名单里去掉；他必须留在名单里、写进收尾分工报告。
+    ★ 2026-12-20（修 bug）：`served_gen or -1` 在世代号=0 时把 0 当成假值 → 永远判 False，
+      保护逻辑整段失效（初始世代号正是 0）。改成显式判 None。
+    """
+    try:
+        sg = m.get("served_gen")
+        if sg is None:
+            return False
+        return int(sg) == int(room_gen())
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
+def set_standby(names, on: bool = True) -> None:
+    """把员工标成「待机」/ 取消待机（用户 2026-12-20 要求）。
+
+    · 待机 = **还在岗**（不撤下、留在名单和分工报告里），只是这一轮暂时没派他活、随时可再派；
+    · 只有跟任务**完全没关系**的才撤下（从名单移除）；有关的都留岗待机。
+    """
+    ns = {str(x).strip() for x in (names or []) if str(x).strip()}
+    if not ns:
+        return
+    try:
+        with _ROSTER_LOCK:
+            items = roster()
+            hit = False
+            for x in items:
+                if str(x.get("name") or "") in ns:
+                    if on:
+                        x["standby"] = True
+                    else:
+                        x.pop("standby", None)
+                    hit = True
+            if hit:
+                _save_roster(items[-120:])
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room set_standby 失败", exc_info=True)
+
+
 def prune_members(drop=None, keep=None, reason: str = "") -> dict:
     """主智能体**亲自**清点清单：撤下跟本次任务毫无关联的员工（用户 2026-12-20 要求）。
 
     · drop：要从在岗名单里删掉的名字（只删「完全八竿子打不着」的）；
     · keep：明确要留下的（哪怕这次用不到，只要跟任务有一点点关系就留）；
-    · 主智能体永远保留；删掉的只从在岗名单移除（名册保留，以后还能再招）。
+    · 主智能体永远保留；删掉的只从在岗名单移除（名册保留，以后还能再招）；
+    · ★ 本轮干过活的（served_gen == 当前世代）**不接受 drop** —— 列进 drop 也留岗（protected）。
     """
     drop = [str(x).strip() for x in (drop or []) if str(x).strip()]
     keep = [str(x).strip() for x in (keep or []) if str(x).strip()]
     keep_set = set(keep) | {"主智能体"}
-    dropped = []
+    dropped, protected = [], []
+    try:
+        by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
+    except Exception:                                       # noqa: BLE001
+        by = {}
     with _ACTIVE_LOCK:
         items = active_members()
         new_items = []
@@ -1131,13 +1225,21 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
             if nm in keep_set:
                 new_items.append(nm)
             elif nm in drop and nm not in ("主智能体", "老板"):
-                dropped.append(nm)
+                if _served_this_round(by.get(nm) or {}):
+                    protected.append(nm)        # 本轮干过活 → 不撤
+                    new_items.append(nm)
+                else:
+                    dropped.append(nm)
             else:
                 new_items.append(nm)
         if "主智能体" not in new_items:
             new_items.insert(0, "主智能体")
         _save_active(new_items)
+    _kept_names = [n for n in new_items if n not in ("主智能体", "老板")]
+    if _kept_names:
+        set_standby(_kept_names, True)      # 留在岗的 → 待机（不撤下，随时可再派）
     if dropped:
+        set_standby(dropped, False)
         cancel_members(dropped)     # 被撤下的员工：线程立刻停手
         try:
             post("主智能体", "协调",
@@ -1148,7 +1250,14 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
                  kind="session", meta={"pruned": dropped})
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room post prune 失败", exc_info=True)
-    return {"dropped": dropped,
+    if protected:
+        try:
+            post("主智能体", "协调",
+                 "清点：%s 本轮已经干过活 —— 按规矩不撤（哪怕现在用不上他了），继续留在在岗名单里。"
+                 % "、".join(protected), kind="session", meta={"protected": protected})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room post prune 保护提示失败", exc_info=True)
+    return {"dropped": dropped, "protected": protected,
             "kept": [n for n in new_items if n != "主智能体"],
             "active": new_items, "brief": active_brief()}
 
@@ -1180,12 +1289,25 @@ def sweep_active(text: str) -> dict:
         by = {str(m.get("name") or ""): m for m in roster() if m.get("name")}
     except Exception:                                       # noqa: BLE001
         by = {}
-    kept, dropped = [], []
+    kept, dropped, standby = [], [], []
     for nm in active_members():
         if nm in ("主智能体", "老板"):
             continue
         m = by.get(nm) or {"name": nm}
-        (kept if _member_score(base, m) >= 1 else dropped).append(nm)
+        if _served_this_round(m):
+            # ★ 2026-12-20（用户要求）：多轮中只要是跟这个任务有关的都得留 ——
+            #   本轮干过活的员工**一律不撤**（哪怕这句话里没提他），留在岗、处于待机状态。
+            kept.append(nm)
+            standby.append(nm)
+        elif _member_score(base, m) >= 1:
+            kept.append(nm)
+        else:
+            dropped.append(nm)
+    if kept:
+        set_standby(kept, True)          # 留下 = 在岗待机（随时可再派活）
+    if dropped:
+        set_standby(dropped, False)
+    out["standby"] = standby
     if not dropped:
         out["kept"] = kept
         return out
@@ -1227,6 +1349,7 @@ def add_active(name: str, gen: int | None = None) -> list:
             _save_active(items)
     if nm:
         clear_cancelled(nm)         # 重新上岗 → 清掉之前的撤下记录
+        set_standby([nm], False)    # 被招回在岗名单 → 结束待机
     return items
 
 

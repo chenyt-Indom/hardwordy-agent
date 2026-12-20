@@ -35,10 +35,11 @@ def reset_files():
     collab_room._LAST_MENTION.update({"text": "", "names": [], "t": 0.0})
 
 
-def hire(name, task, role="研究员", deliverable="一份结果"):
-    g = collab_room.room_gen()
+def hire(name, task, role="研究员", deliverable="一份结果", gen=None):
+    """gen 给了就用它（gen-1 = 上一轮的员工，本轮没干过活 → 跟当前任务无关可撤）。"""
+    g = collab_room.room_gen() if gen is None else gen
     collab_room.upsert_member(name, role=role, task=task, deliverable=deliverable, gen=g)
-    collab_room.add_active(name, gen=g)
+    collab_room.add_active(name, gen=collab_room.room_gen())
 
 
 def boss_msg(text):
@@ -74,7 +75,8 @@ def test_prune_active_drops_travel_keeps_code():
 def test_sweep_active_on_continuation():
     reset_files()
     boss_msg("全面验证一下，包括验证环节也可以多智能体协同以保证质量")
-    hire("查景点", _SHARED + "出发地：广州；日期：一日游。 查 广州塔 门票价格和开放时间", role="研究员")
+    hire("查景点", _SHARED + "出发地：广州；日期：一日游。 查 广州塔 门票价格和开放时间",
+         role="研究员", gen=collab_room.room_gen() - 1)   # 上一轮（旅行任务）的员工
     hire("功能核查", _SHARED + "本次验证对象：backend/collab_room.py 的 prune_active 逻辑",
          role="功能验证工程师", deliverable="三条改动逐条结论")
     r = collab_room.sweep_active("继续刚才的活，再补充一条要求：把验证结论写成表格")

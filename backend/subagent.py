@@ -739,6 +739,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     try:
         from . import collab_room as _cr_s0
         _seq0 = {sp["name"]: int(_cr_s0.cancel_seq(sp["name"])) for sp in specs}
+        # ★ 2026-12-20（复核员指出）：_room() 里用**字面名**发消息的（主智能体 / 质量监督员 /
+        #   质检员 / 质检员（终检））不在 specs 里 → 不进 _seq0 → 若这个名字历史上被撤下过
+        #   （cancel_seq > 0），_alive() 永远 False，这些消息会被静默丢掉（本轮 summary 丢失同源）。
+        #   开工时把它们的当前 seq 也记成基线。
+        for _lit in ("主智能体", "质量监督员", "质检员", "质检员（终检）"):
+            _seq0.setdefault(_lit, int(_cr_s0.cancel_seq(_lit)))
     except Exception:                                       # noqa: BLE001
         _seq0 = {}
 
@@ -1429,6 +1435,32 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                state="run", plan="\n".join(_plan))
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 方案事件发送失败", exc_info=True)
+
+    # ★ 2026-12-20（用户报：面板 8 个、协作室名单 3 个、分工报告 3 个，三处对不上）：
+    #   自动派生的「质量监督员 / 质检员」也是本轮在岗员工 —— 一并登记进在岗名单 + 名册，
+    #   并把它们的「撤下次数」基线记进 _seq0（否则历史上被撤过就会一开工就被判停手）。
+    # ★ 2026-12-20 修：这段原来缩进在 except 块里 → 只有「方案事件发送失败」才执行，
+    #   正常路径永远不登记（在岗名单缺 质检员 / 质量监督员 的根因）。
+    try:
+        from . import collab_room as _cr_auto
+        _auto_gs = list(_RVG) if review_on else []
+        _auto_gs += list(_QCG)
+        for _ga in _auto_gs:
+            _an = _ga["name"]
+            _seq0.setdefault(_an, int(_cr_auto.cancel_seq(_an)))
+            _cr_auto.upsert_member(
+                _an, role=("审核员" if _an.startswith("质量监督员") else "质检员"),
+                task="自动派生（本轮质量把关）", gen=run_gen)
+            _cr_auto.add_active(_an, gen=run_gen)
+            # ★ 2026-12-20：自动派生员工也上「员工卡」面板 —— 面板 / 协作室名单 / 分工报告三处一致
+            try:
+                _emit({"type": "subagent", "id": "auto-" + str(_an), "name": _an,
+                       "role": ("审核员" if _an.startswith("质量监督员") else "质检员"),
+                       "state": "idle", "text": "自动派生（本轮质量把关）"})
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 自动派生员工卡 emit 失败", exc_info=True)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("自动派生员工登记在岗名单失败", exc_info=True)
     try:
         _room("主智能体", "协调",
               "派活：共 %d 个子任务 —— %s%s"
@@ -1618,6 +1650,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         通过 → 返回 pass=True；不通过 → 返回带 issues 的结果，交给下面的打回重做逻辑。
         质检本身没跑成（调用失败 / 输出解析不了）→ 返回 None（不拦，但不冒充通过）。"""
         qn = "质检员（终检）"
+        try:                    # ★ 2026-12-20：终检员也是本轮在岗员工（名单/面板/报告三处一致）
+            from . import collab_room as _cr_qcf
+            _seq0.setdefault(qn, int(_cr_qcf.cancel_seq(qn)))
+            _cr_qcf.upsert_member(qn, role="质检员", task="交付前终检（自动派生，本轮）",
+                                  gen=run_gen)
+            _cr_qcf.add_active(qn, gen=run_gen)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("终检员登记在岗名单失败", exc_info=True)
         _emit({"type": "subagent", "id": "qc-final-%d" % rnd, "name": qn, "role": "质检员",
                "state": "run", "text": "终检：正在逐项核查全部交付物（第 %d 轮）…" % rnd})
         try:
@@ -2160,6 +2200,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         def _one(grp):
             gname = grp["name"]
             gspecs = grp["specs"]
+            # ★ 2026-12-20（用户要求：三处名单一致）：分组监督员也发一张员工卡 ——
+            #   否则协作室在岗名单里有它，「智能体」面板却没有。
+            try:
+                _emit({"type": "subagent", "id": "rvgrp-%d-%s" % (rnd, gname),
+                       "name": gname, "role": "审核员", "state": "run",
+                       "text": "正在监督 %d 个子智能体…" % len(gspecs)})
+            except Exception:                               # noqa: BLE001
+                pass
             try:
                 try:
                     _room(gname, "审核员",
@@ -2218,6 +2266,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                           "审核（按组）：%s｜%s"
                           % ("通过" if _o["pass"] else "不通过（%d 处）" % len(_o["issues"]),
                              "、".join(x["name"] for x in gspecs)), kind="review")
+                except Exception:                           # noqa: BLE001
+                    pass
+                try:
+                    _emit({"type": "subagent", "id": "rvgrp-%d-%s" % (rnd, gname),
+                           "name": gname, "role": "审核员",
+                           "state": "done" if _o["pass"] else "error",
+                           "text": ("监督通过｜%d 个子智能体" % len(gspecs)) if _o["pass"]
+                                   else ("监督不通过：%d 处问题" % len(_o["issues"])),
+                           "answer": ("通过" if _o["pass"]
+                                      else "不通过（%d 处）" % len(_o["issues"]))})
                 except Exception:                           # noqa: BLE001
                     pass
             except Exception:                               # noqa: BLE001

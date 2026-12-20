@@ -95,11 +95,12 @@ def check_office_layout_hint():
 
 
 def check_frontend_done_badge():
+    # ★ 2026-12-20 更新：用户 12-27 改版已去掉「每一步画小勾」（drawDoneBadge / sbx-donebadge 已删），
+    #   改成「做完的步骤浅绿底 + 列表末尾完成图标」→ 断言改成跟当前实现一致。
     js = _read("frontend/sandbox.js")
-    assert "function drawDoneBadge(" in js
-    assert "drawDoneBadge(ctx, g.x + r * 0.80" in js
-    assert "sbx-donebadge" in js
     assert "var stepDone" in js and "var _sdDone" in js
+    assert "sbx-sdstep" in js
+    assert "sbx-donebadge" not in js
 
 
 _CHECKS = [

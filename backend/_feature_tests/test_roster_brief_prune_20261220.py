@@ -27,9 +27,11 @@ def reset_files():
     collab_room._LAST_MENTION.update({"text": "", "names": [], "t": 0.0})
 
 
-def hire(name, task, role="研究员"):
+def hire(name, task, role="研究员", this_round=True):
+    """this_round=False = 模拟「上一轮干过活」的员工（本轮没派过他 → 可以被撤下）。"""
     g = collab_room.room_gen()
-    collab_room.upsert_member(name, role=role, task=task, deliverable="一份结果", gen=g)
+    collab_room.upsert_member(name, role=role, task=task, deliverable="一份结果",
+                              gen=(g if this_round else g - 1))
     collab_room.add_active(name, gen=g)
 
 
@@ -50,8 +52,8 @@ def test_active_brief_matches_active_exactly():
 
 def test_prune_members_drops_only_named():
     reset_files()
-    hire("查价格", "查三家供应商的报价")
-    hire("写方案", "写最终方案")
+    hire("查价格", "查三家供应商的报价", this_round=False)
+    hire("写方案", "写最终方案", this_round=False)
     r = collab_room.prune_members(drop=["查价格"], reason="跟这次无关")
     assert r["dropped"] == ["查价格"], r
     assert r["kept"] == ["写方案"], r
@@ -78,7 +80,7 @@ def test_prune_subagents_tool_registered_and_dispatchable():
     if names:
         assert "prune_subagents" in names, "prune_subagents 没进工具表"
     reset_files()
-    hire("查价格", "查三家供应商的报价")
+    hire("查价格", "查三家供应商的报价", this_round=False)
     out = tools.dispatch("prune_subagents", {"drop": ["查价格"], "reason": "无关"},
                          [], {})
     assert "撤下" in out and "查价格" in out, out
@@ -129,13 +131,25 @@ def test_hive_path_also_injects_brief():
     assert "没派就整节删掉" not in src, "旧口径还在（与注入文案冲突）"
 
 
+def test_prune_members_protects_served_this_round():
+    """本轮干过活的员工 → 列进 drop 也不撤，留在岗待机（用户 2026-12-20 要求）。"""
+    reset_files()
+    hire("复核员", "复核撤下机制")
+    r = collab_room.prune_members(drop=["复核员"], reason="这轮没用到他了")
+    assert r["dropped"] == [], r
+    assert r["protected"] == ["复核员"], r
+    assert "复核员" in collab_room.active_members(), collab_room.active_members()
+    assert "待机" in collab_room.active_brief(), collab_room.active_brief()
+
+
 if __name__ == "__main__":
     _tests = [test_active_brief_matches_active_exactly, test_prune_members_drops_only_named,
               test_prune_members_never_drops_main,
               test_prune_subagents_tool_registered_and_dispatchable,
               test_prompt_has_three_new_rules,
               test_unrelated_sentence_clears_all, test_mentioned_member_never_dropped,
-              test_hive_path_also_injects_brief]
+              test_hive_path_also_injects_brief,
+              test_prune_members_protects_served_this_round]
     _ok = 0
     for _t in _tests:
         try:
