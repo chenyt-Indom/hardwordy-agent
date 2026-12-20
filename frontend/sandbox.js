@@ -2350,6 +2350,11 @@
     var ov = S.ov;
     if (!ov || !ov.subs) return;
     var subs = (tl && tl.subs) || [];
+    // ★ 2026-12-21（用户要求）：三套名单（这里 / 右侧「智能体」tab / 协作室成员条）
+    //   共用同一份 team（唯一数据源）—— 这里原来直接读 tl.subs，上一轮的旧卡片也在，
+    //   跟另外两处对不上（用户报：左边 7 个、右边 4 个，名字也对不上）。
+    if (_teamCache) subs = _teamAlign(subs, _teamCache);
+    else _teamPull();
     if (!subs.length) { ov.subs.hidden = true; ov.subs.innerHTML = ""; ov._subBox = null; return; }
     ov.subs.hidden = false;
     var B = ov._subBox;
@@ -2358,7 +2363,7 @@
       ov.subs.innerHTML =
         '<div class="sbx-slhd" data-a="subsfold">' +
           '<span class="sbx-scaret">▾</span>' +
-          '<span>👥 子智能体名单 <b class="sbx-slcnt"></b> 人</span>' +
+          '<span>👥 智能体名单 <b class="sbx-slcnt"></b> 人（与右侧「智能体」/ 协作室同一份）</span>' +
           '<span class="sbx-slst"></span>' +
           '<span class="sbx-sltip">点标题折叠 / 展开 · 点员工卡看详情</span>' +
         '</div>' +
@@ -2979,6 +2984,8 @@
       if (S.dock.open && S.dock.tab === "subs" && S.ov && !S.ov.mask.hidden) {
         try { renderDock(S.ovTl || S.tl); } catch (e2) {}
       }
+      // ★ 2026-12-21：team 变了，左侧「智能体名单」也跟着重画（三处同步）
+      try { if (S.ov && !S.ov.mask.hidden) renderSubs(S.ovTl || S.tl); } catch (e3) {}
     }).catch(function () { _teamBusy = 0; });
   }
   // ★ 2026-12-21：把消息里的 @名字 高亮（先转义再替换，防 XSS）

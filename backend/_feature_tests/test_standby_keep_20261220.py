@@ -57,9 +57,12 @@ check("① 世代号=0 时本轮干过活 → _served_this_round 为真",
 reset()
 hire("复核员", "复核撤下机制")
 hire("回归检查", "跑回归测试")
-cr.add_active("查交通")            # 在岗但本轮没派过活（跟这句话完全无关）
+cr.add_active("查交通")            # 在岗但跟这句话完全无关
+# ★ 2026-12-21（用户口径）：待机员工留不留 = 主智能体判定（之前类似任务用过 / 已经用过 /
+#   未来可能要用）→ 主智能体 keep 时盖 kept_gen 印记；没被判定的、又对不上的 → 及时清理。
+cr.prune_members(keep=["复核员", "回归检查"], reason="本轮复核还要用")
 r = cr.sweep_active("同样，多轮中只要是跟一个任务有关的都得留，而且要处于待机状态")
-check("② 本轮干过活的两位都没被撤", {"复核员", "回归检查"} <= set(r.get("kept") or []), r)
+check("② 主智能体判定要留的两位都没被撤", {"复核员", "回归检查"} <= set(r.get("kept") or []), r)
 check("② 完全无关的 查交通 被撤下", "查交通" in (r.get("dropped") or []), r)
 check("② 留岗的两位都打上待机标记",
       by_name("复核员").get("standby") is True and by_name("回归检查").get("standby") is True)
@@ -91,6 +94,13 @@ res = cr.prune_active("今天天气怎么样")
 check("④ 完全无关 → 撤下", res.get("dropped") == ["查价格"], res)
 check("④ 撤下的不在名单、也没有待机标记",
       "查价格" not in cr.active_members() and not by_name("查价格").get("standby"))
+
+# ---------------- ⑤ 主智能体没判定要留、词面也对不上 → 及时清理
+reset()
+hire("查景点", "查 广州塔 门票价格和开放时间")
+r5 = cr.sweep_active("把 backend/collab_room.py 的回归测试跑一遍")
+check("⑤ 干过活但没被主智能体判定要留、又对不上 → 及时清理",
+      "查景点" in (r5.get("dropped") or []) and "查景点" not in cr.active_members(), r5)
 
 print("\n=== 结果：通过 %d / 失败 %d ===" % (sum(1 for x in _R if x), sum(1 for x in _R if not x)))
 sys.exit(0 if all(_R) else 1)

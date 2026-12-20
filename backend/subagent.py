@@ -52,6 +52,58 @@ _WHISPERS = []
 _WHISPER_LOCK = threading.Lock()
 _RUNS = {"active": 0}
 
+# ★ 2026-12-21（用户要求）：**正在跑的子智能体**登记表 —— collab_room.team() 用它做并集，
+#   保证三套名单（左侧「子智能体名单」/ 右侧「智能体」tab / 协作室成员条）里
+#   绝不会漏掉任何一个还在干活的员工（不许有「隐藏不报」的子智能体）。
+# ★ 2026-12-28 重构：登记表带「登记时间戳」，读的时候只认**线程还活着 + 2 小时内登记过**的条目；
+#   死线程 / 超时的残留当场清掉 —— 之前残留会被并进名单（16 人变成 29 人的根因）。
+_LIVE_BY_TID = {}
+_LIVE_LOCK = threading.Lock()
+_LIVE_TTL = 2 * 3600
+
+
+def live_subs() -> list:
+    """当前**真的还在跑**（线程活着、登记没超时）的子智能体名字。"""
+    try:
+        alive = {t.ident for t in threading.enumerate() if t.ident}
+        now = time.time()
+        out = []
+        with _LIVE_LOCK:
+            for tid in list(_LIVE_BY_TID.keys()):
+                rec = _LIVE_BY_TID[tid]
+                ts = float(rec.get("ts") or 0)
+                if tid not in alive or (now - ts) > _LIVE_TTL:
+                    _LIVE_BY_TID.pop(tid, None)      # 残留 → 清掉
+                    continue
+                for _n in (rec.get("names") or ()):
+                    if _n and _n not in out:
+                        out.append(_n)
+            return out
+    except Exception:                                       # noqa: BLE001
+        return []
+
+
+def live_add(names) -> None:
+    """把员工记进「正在跑」登记表（本轮 spawn 期间有效，收工由 run() 的 finally 清掉）。"""
+    try:
+        with _LIVE_LOCK:
+            rec = _LIVE_BY_TID.setdefault(threading.get_ident(), {"names": set(), "ts": 0.0})
+            rec["ts"] = time.time()
+            for n in (names or []):
+                if str(n or "").strip():
+                    rec["names"].add(str(n).strip())
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent live_add 失败", exc_info=True)
+
+
+def live_clear() -> None:
+    """收工：把本线程登记的「正在跑」员工清掉（team 名单随之同步）。"""
+    try:
+        with _LIVE_LOCK:
+            _LIVE_BY_TID.pop(threading.get_ident(), None)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent live_clear 失败", exc_info=True)
+
 # 虚拟工具：子智能体 → 主智能体（不经过 tools.dispatch，由 subagent._exec 直接处理）
 _TELL_MAIN_SCHEMA = {
     "type": "function",
@@ -519,6 +571,7 @@ def run(arguments, context, ui_events=None) -> str:
         return _run_impl(arguments, context, ui_events)
     finally:
         _RUNS["active"] = max(0, int(_RUNS.get("active") or 0) - 1)
+        live_clear()      # ★ 收工 → 从「正在跑」登记表移除（三套名单随之同步）
 
 
 def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
@@ -703,8 +756,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     try:
         from . import collab_room as _cr_gen
         run_gen = int(_cr_gen.room_gen())
+        # ★ 2026-12-20（用户要求）：老板点「终止/暂停」→ 子智能体**停下并待机**（不撤下）。
+        #   开工时记下 stop 世代号；中途变了就停手，但名单里还在（不调 cancel、不删名）。
+        #   （用 getattr 取：静态检查器的旧快照里还没有这个新函数，会误报 missing-attr）
+        run_stop = int(getattr(_cr_gen, "stop_epoch", lambda: 0)())
     except Exception:                                       # noqa: BLE001
         run_gen = 0
+        run_stop = 0
 
     def _alive(name=None):
         """本轮还活着吗？name 给了 → 还要查「这位员工有没有被撤下」。
@@ -716,6 +774,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         try:
             from . import collab_room as _cr_g2
             if int(_cr_g2.room_gen()) != run_gen:
+                return False
+            # ★ 2026-12-20（用户要求）：老板点了「终止/暂停」→ 停下待机（**不撤下**、名单里还在）
+            if int(getattr(_cr_g2, "stop_epoch", lambda: 0)()) != run_stop:
                 return False
             if name and int(_cr_g2.cancel_seq(name)) > int(_seq0.get(name, 0)):
                 return False        # 开工之后被撤下过 → 停（重新上岗也不复活老线程）
@@ -761,6 +822,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             # ★ 2026-12-22（用户要求）：主智能体「按需招人」—— 派到谁就把谁加进本轮在岗名单
             #   （带世代号：上一轮的旧线程加不回来）
             _cr_ro.add_active(sp["name"], gen=run_gen)
+        live_add([sp["name"] for sp in specs])   # ★ 正在跑 → 记进 live 登记（team 并集用）
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 名册登记失败", exc_info=True)
 
@@ -1445,6 +1507,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         from . import collab_room as _cr_auto
         _auto_gs = list(_RVG) if review_on else []
         _auto_gs += list(_QCG)
+        live_add([_ga["name"] for _ga in _auto_gs])   # ★ 自动派生的质量把关员工也算「正在跑」
         for _ga in _auto_gs:
             _an = _ga["name"]
             _seq0.setdefault(_an, int(_cr_auto.cancel_seq(_an)))
@@ -1650,6 +1713,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         通过 → 返回 pass=True；不通过 → 返回带 issues 的结果，交给下面的打回重做逻辑。
         质检本身没跑成（调用失败 / 输出解析不了）→ 返回 None（不拦，但不冒充通过）。"""
         qn = "质检员（终检）"
+        live_add([qn])          # ★ 终检员也算「正在跑」（team 并集用）
         try:                    # ★ 2026-12-20：终检员也是本轮在岗员工（名单/面板/报告三处一致）
             from . import collab_room as _cr_qcf
             _seq0.setdefault(qn, int(_cr_qcf.cancel_seq(qn)))

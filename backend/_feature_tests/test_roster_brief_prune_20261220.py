@@ -131,15 +131,18 @@ def test_hive_path_also_injects_brief():
     assert "没派就整节删掉" not in src, "旧口径还在（与注入文案冲突）"
 
 
-def test_prune_members_protects_served_this_round():
-    """本轮干过活的员工 → 列进 drop 也不撤，留在岗待机（用户 2026-12-20 要求）。"""
+def test_prune_members_drops_explicit_even_if_served():
+    """★ 2026-12-20（用户口径纠正）：撤不撤由**主智能体**判断 —— 主智能体点名 drop 的必须撤下。
+
+    以前这里被「本轮干过活」自动保护挡住 → 工具返回「撤下 无」（用户实测报的 bug）。
+    「干过活」的保护只留给自动清点（sweep_active / prune_active），且只认**本任务世代**。
+    """
     reset_files()
     hire("复核员", "复核撤下机制")
-    r = collab_room.prune_members(drop=["复核员"], reason="这轮没用到他了")
-    assert r["dropped"] == [], r
-    assert r["protected"] == ["复核员"], r
-    assert "复核员" in collab_room.active_members(), collab_room.active_members()
-    assert "待机" in collab_room.active_brief(), collab_room.active_brief()
+    r = collab_room.prune_members(drop=["复核员"], reason="这是另一个任务，跟他无关")
+    assert r["dropped"] == ["复核员"], r
+    assert r["protected"] == [], r
+    assert "复核员" not in collab_room.active_members(), collab_room.active_members()
 
 
 if __name__ == "__main__":
@@ -149,7 +152,7 @@ if __name__ == "__main__":
               test_prompt_has_three_new_rules,
               test_unrelated_sentence_clears_all, test_mentioned_member_never_dropped,
               test_hive_path_also_injects_brief,
-              test_prune_members_protects_served_this_round]
+              test_prune_members_drops_explicit_even_if_served]
     _ok = 0
     for _t in _tests:
         try:

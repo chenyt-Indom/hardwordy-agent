@@ -480,13 +480,17 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         # ★ 2026-12-20（复核员查出的存量失败 test_pendq_mid_20261223）：
         #   中途调整（mid=True）**不撤任何人** —— 老板正在改需求，在岗员工要留着接着干；
         #   轻量清点只在「判成上一轮延续」时做（mid 时 _cv 是空 dict，条件自然不成立）。
-        if (not mid) and _cv.get("continued"):
+        # ★ 2026-12-20（本轮）：不再只在「判成延续」时才清点 —— 只要不是中途调整，
+        #   每一轮开局都做一次关联度清点（延续 / 既不新也不旧 两种情况都清）；
+        #   判成新任务的走上面的 prune_active，同样按关联度撤无关的。
+        if (not mid) and (_cv.get("continued") or not looks_new_task(t)):
             try:
                 _sw = sweep_active(t)
                 if _sw.get("dropped"):
                     post("主智能体", "协调",
                          "清点子智能体清单（%s）：撤下跟这次任务完全对不上的 %s；留下 %s。"
-                         % ("中途调整" if mid else "延续", "、".join(_sw["dropped"]),
+                         % ("延续" if _cv.get("continued") else "本轮",
+                            "、".join(_sw["dropped"]),
                             "、".join(_sw["kept"]) or "无"),
                          kind="session", meta={"pruned": _sw["dropped"], "sweep": True})
             except Exception:                               # noqa: BLE001
@@ -1062,13 +1066,24 @@ def prune_active(text: str) -> dict:
         act = active_members()
     except Exception:                                       # noqa: BLE001
         act = list(_ACTIVE_DEFAULT)
+    _live_set = set(live_names())
     for nm in act:
         if nm == "主智能体":
             continue
         m = by.get(nm) or {"name": nm}
+        # ★ 2026-12-21：**还在跑的员工不能撤** —— 撤了他就变成「名单里没有、协作室里还在动」
+        #   的隐藏员工（用户报的：名单 7 个、协作室 4 个，名字对不上）。
+        if nm in _live_set:
+            kept.append(nm)
+            continue
         # ★ 2026-12-20（用户要求）：新一轮**默认保留**上一轮在岗的员工 ——
-        #   只有「确定没关系」（跟这条指令完全对不上，0 分）才撤下。
+        #   只有「确定没关系」（跟这条指令完全对不上）才撤下。
+        # ★ 2026-12-20（用户口径补充）：**跨任务也不一定要撤下** —— 新任务需要的业务
+        #   跟这位员工有关（词面对得上 / 语义相近）就留岗待机；有一点关系也留。
         if _member_score(t, m) >= 1:
+            # ★ 2026-12-21（用户口径）：**换新任务 = 要重新判定** —— 上一轮的 kept_gen 印记
+            #   在这里不算数（否则旧任务的人会一直免撤），只认词面直接命中；其余的撤下，
+            #   要留由主智能体在 prune_subagents(keep=...) 里重新点名（会重新盖印记）。
             kept.append(nm)
         else:
             dropped.append(nm)
@@ -1096,16 +1111,23 @@ def prune_active(text: str) -> dict:
     return {"kept": kept, "dropped": dropped, "active": items}
 
 
+def team_names() -> list:
+    """★ 2026-12-21（用户口径）：**名单唯一真源的名字列表** —— 协作室成员条 / 智能体清单 /
+    收尾分工报告都从这里取，绝不多一个少一个。"""
+    try:
+        return [str(x.get("name")) for x in team()
+                if x.get("name") and x.get("name") != "老板"]
+    except Exception:                                       # noqa: BLE001
+        return list(_ACTIVE_DEFAULT)
+
+
 def active_brief(include_main: bool = False) -> str:
     """当前「协作室在岗名单」的文字版 —— 主智能体要看的子智能体清单。
 
     ★ 2026-12-20（用户要求）：主智能体在任务开始 / 过程中要看这份清单；
       收尾的「智能体分工报告」名单必须与协作室名单、员工卡**完全一致、不多不少**。
     """
-    try:
-        act = [n for n in active_members() if n and n != "老板"]
-    except Exception:                                       # noqa: BLE001
-        act = list(_ACTIVE_DEFAULT)
+    act = team_names()
     if not include_main:
         act = [n for n in act if n != "主智能体"]
     if not act:
@@ -1129,6 +1151,15 @@ def active_brief(include_main: bool = False) -> str:
     return "共 %d 位：\n" % len(act) + "\n".join(lines)
 
 
+def live_names() -> list:
+    """正在跑（还没收工）的子智能体名字 —— 从 subagent 的登记表取，取不到就当没有。"""
+    try:
+        from . import subagent as _sa
+        return list(_sa.live_subs() or [])
+    except Exception:                                       # noqa: BLE001
+        return []
+
+
 def team() -> list:
     """★ 2026-12-20（用户要求）：**唯一数据源** —— 协作室成员条 / 智能体清单 / 员工卡都用这一份。
 
@@ -1140,6 +1171,12 @@ def team() -> list:
         act = [n for n in active_members() if n and n != "老板"]
     except Exception:                                       # noqa: BLE001
         act = list(_ACTIVE_DEFAULT)
+    # ★ 2026-12-21（用户要求）：**正在跑的子智能体一律并入这份名单** ——
+    #   三套名单（左侧子智能体名单 / 右侧智能体 tab / 协作室成员条）都只认 team()，
+    #   所以只要还在干活就一定在名单里，绝不会有「隐藏不报」的子智能体。
+    for _ln in live_names():
+        if _ln and _ln not in act and _ln != "老板":
+            act.append(_ln)
     if "主智能体" not in act:
         act = ["主智能体"] + act
     try:
@@ -1166,12 +1203,21 @@ def _served_this_round(m: dict) -> bool:
       也不能说「这件事跟他无关」就把他从名单里去掉；他必须留在名单里、写进收尾分工报告。
     ★ 2026-12-20（修 bug）：`served_gen or -1` 在世代号=0 时把 0 当成假值 → 永远判 False，
       保护逻辑整段失效（初始世代号正是 0）。改成显式判 None。
+    ★ 2026-12-20（用户口径纠正）：**「干过活」只认同一个任务**（同一任务世代）——
+      多轮做同一件事时，干过活的员工留岗待机；换到另一个任务（比如旅行→写代码），
+      上一件事的员工**不再自动受保护**，改由 `_member_related` 判关联度。
+      「本任务世代内被保留在岗（gen == 当前世代）」同样算本任务的人。
+    ★ 2026-12-20（用户口径再补充）：**跨任务也不一定要撤下** —— 换任务后，只要新任务
+      需要的业务跟这位员工有关（角色/分工/名字对得上，或语义相近），就留下备用（待机）；
+      **只有完全没关系的才撤下**。所以这里返回 False 不等于「要撤」，还要过 `_member_related`。
     """
     try:
-        sg = m.get("served_gen")
-        if sg is None:
-            return False
-        return int(sg) == int(room_gen())
+        g = int(room_gen())
+        for _k in ("served_gen", "gen"):
+            v = m.get(_k)
+            if v is not None and int(v) == g:
+                return True
+        return False
     except Exception:                                       # noqa: BLE001
         return False
 
@@ -1202,13 +1248,66 @@ def set_standby(names, on: bool = True) -> None:
         logger.debug("collab_room set_standby 失败", exc_info=True)
 
 
+def stop_path() -> str:
+    """「老板点了停止」的世代号 —— 变了 → 正在跑的子智能体立刻停手（但**不撤下**，转为待机）。"""
+    return os.path.join(_data_dir(), "sandbox", "room_stop.txt")
+
+
+def stop_epoch() -> int:
+    try:
+        p = stop_path()
+        if os.path.exists(p):
+            raw = str(open(p, "r", encoding="utf-8").read()).strip()
+            if raw:
+                return int(raw)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 读 stop_epoch 失败", exc_info=True)
+    return 0
+
+
+def bump_stop_epoch() -> int:
+    """老板点了「■ 终止 / ⏸ 暂停」：让正在跑的子智能体停下（原子写，避免并发读到空文件）。"""
+    with _GEN_LOCK:
+        try:
+            n = stop_epoch() + 1
+            p = stop_path()
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(str(int(n)))
+            os.replace(tmp, p)
+            return n
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room 写 stop_epoch 失败", exc_info=True)
+            return stop_epoch()
+
+
+def standby_all() -> list:
+    """★ 2026-12-20（用户要求）：中断时子智能体**停下 + 待机**，不撤下、不删名单。
+
+    留下的人还在在岗名单里（收尾分工报告里也要有），随时可以再派活 / 老板 @ 他。
+    """
+    try:
+        ns = [n for n in active_members() if n and n not in ("主智能体", "老板")]
+    except Exception:                                       # noqa: BLE001
+        ns = []
+    if ns:
+        set_standby(ns, True)
+    return ns
+
+
 def prune_members(drop=None, keep=None, reason: str = "") -> dict:
     """主智能体**亲自**清点清单：撤下跟本次任务毫无关联的员工（用户 2026-12-20 要求）。
 
     · drop：要从在岗名单里删掉的名字（只删「完全八竿子打不着」的）；
     · keep：明确要留下的（哪怕这次用不到，只要跟任务有一点点关系就留）；
     · 主智能体永远保留；删掉的只从在岗名单移除（名册保留，以后还能再招）；
-    · ★ 本轮干过活的（served_gen == 当前世代）**不接受 drop** —— 列进 drop 也留岗（protected）。
+    · ★ 2026-12-20（用户口径纠正）：主智能体点名 drop 的**必须生效**（撤不撤由主智能体自己判断）；
+      「本轮干过活 → 不撤」的自动保护只用于 sweep_active / prune_active 这类自动清点。
+    · ★ 2026-12-20（用户口径补充）：**跨任务也不一定要撤下** —— 只要新任务需要的业务跟
+      这位员工有关（`_member_related` 判为有关）就留岗待机；只有完全没关系才撤。
+    · 留下员工的具体工作由主智能体随时改：同名重新 spawn（upsert_member）会按本次任务
+      覆盖他的角色 / 分工 / 交付物；待机的员工随时可再派活。
     """
     drop = [str(x).strip() for x in (drop or []) if str(x).strip()]
     keep = [str(x).strip() for x in (keep or []) if str(x).strip()]
@@ -1225,11 +1324,11 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
             if nm in keep_set:
                 new_items.append(nm)
             elif nm in drop and nm not in ("主智能体", "老板"):
-                if _served_this_round(by.get(nm) or {}):
-                    protected.append(nm)        # 本轮干过活 → 不撤
-                    new_items.append(nm)
-                else:
-                    dropped.append(nm)
+                # ★ 2026-12-20（用户口径纠正）：撤不撤**由主智能体自己判断**（是否和本次任务有关 /
+                #   之前几轮是否干过活）—— 主智能体点名 drop 的就必须生效。
+                #   原来这里被「本轮干过活」自动保护挡住 → 工具返回「撤下 无」（用户实测报的 bug）。
+                #   自动保护只留给 sweep_active / prune_active 这类自动清点。
+                dropped.append(nm)
             else:
                 new_items.append(nm)
         if "主智能体" not in new_items:
@@ -1238,6 +1337,20 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
     _kept_names = [n for n in new_items if n not in ("主智能体", "老板")]
     if _kept_names:
         set_standby(_kept_names, True)      # 留在岗的 → 待机（不撤下，随时可再派）
+        # ★ 2026-12-21（用户口径）：**主智能体亲自判定要留** → 盖 kept_gen 印记（当前世代），
+        #   之后自动清点（sweep_active / prune_active）见到印记就不撤他；没有印记又对不上
+        #   当前任务的，自动清点时按「及时清理」撤下，不占名单。
+        _judged = [n for n in _kept_names if n in set(keep)]
+        if _judged:
+            try:
+                with _ROSTER_LOCK:
+                    _all = roster()
+                    for _x in _all:
+                        if str(_x.get("name") or "") in _judged:
+                            _x["kept_gen"] = room_gen()
+                    _save_roster(_all[-120:])
+            except Exception:                               # noqa: BLE001
+                logger.debug("collab_room 记 kept_gen 失败", exc_info=True)
     if dropped:
         set_standby(dropped, False)
         cancel_members(dropped)     # 被撤下的员工：线程立刻停手
@@ -1290,17 +1403,23 @@ def sweep_active(text: str) -> dict:
     except Exception:                                       # noqa: BLE001
         by = {}
     kept, dropped, standby = [], [], []
+    _live_set = set(live_names())
     for nm in active_members():
         if nm in ("主智能体", "老板"):
             continue
         m = by.get(nm) or {"name": nm}
-        if _served_this_round(m):
-            # ★ 2026-12-20（用户要求）：多轮中只要是跟这个任务有关的都得留 ——
-            #   本轮干过活的员工**一律不撤**（哪怕这句话里没提他），留在岗、处于待机状态。
+        if nm in _live_set:
+            # ★ 2026-12-21：还在跑 → 一律不撤（否则协作室还有他、名单里却没他）
             kept.append(nm)
             standby.append(nm)
-        elif _member_score(base, m) >= 1:
+        elif ((m.get("kept_gen") is not None and int(m.get("kept_gen")) == room_gen())
+              or _member_score(base, m) >= 1):
+            # ★ 2026-12-21（用户口径）：待机员工留不留 = **主智能体判定**（之前类似任务用过 /
+            #   已经用过 / 未来可能要用 → 主智能体 keep 时盖 kept_gen 印记）或词面直接命中；
+            #   其余**及时清理**，不占名单。语义「有点像」不再自动留 —— 那会让查景点 / 查交通
+            #   这类上一轮无关员工一直挂在名单里。
             kept.append(nm)
+            standby.append(nm)
         else:
             dropped.append(nm)
     if kept:
@@ -1529,6 +1648,37 @@ def _member_score(text: str, m: dict) -> int:
     mt = _tokens(_mtxt)
     sc += len(tt & mt)
     return sc
+
+
+# 关联度阈值（本机 bge-small-zh 实测：相关员工 0.52~0.69，无关员工 0.28~0.44）
+_REL_VEC_MIN = 0.48
+
+
+def _member_related(text: str, m: dict) -> tuple:
+    """这位员工跟「当前任务」有没有一点点关系 —— 有一点就留岗待机，完全没有才撤下。
+
+    ★ 2026-12-20（用户口径补充）：**跨任务也不一定要撤下** —— 换任务后，只要新任务
+      需要的业务跟这位员工有关（名字 / 角色 / 分工 / 交付物词面对得上，或语义相近），
+      就留下备用（待机）；只有**完全没关系**的才撤下。
+    判定两路：① 词面分（`_member_score` ≥ 1）；② 语义相似度（≥ _REL_VEC_MIN）。
+    返回 (是否有关, 词面分, 语义分)。
+    """
+    try:
+        sc = _member_score(text, m)
+    except Exception:                                       # noqa: BLE001
+        sc = 0
+    if sc >= 1:
+        return True, sc, 0.0
+    mtxt = " ".join([str(m.get("role") or ""), str(m.get("task") or ""),
+                     str(m.get("deliverable") or "")])
+    mtxt = re.sub(r"【[^】]*】", " ", mtxt).strip()
+    if not mtxt:
+        return False, sc, 0.0
+    try:
+        vec, _cov = _text_sim(str(text or ""), mtxt)
+    except Exception:                                       # noqa: BLE001
+        vec = 0.0
+    return (vec >= _REL_VEC_MIN), sc, round(float(vec), 3)
 
 
 def pick_members(text: str, tr: dict | None = None) -> list:
