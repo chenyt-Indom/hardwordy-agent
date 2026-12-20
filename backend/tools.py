@@ -935,7 +935,8 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
                  code_exec: bool = False, writing: bool = False,
                  ask_mode: str = "quick", office: bool = False,
                  office_gen: bool = False, lean: bool = False,
-                 mcp_text: str = "") -> list:
+                 mcp_text: str = "",
+                 collab_enabled: bool = None) -> list:
     """返回工具 schema 列表。
 
     web_enabled=True 时才暴露联网搜索工具——保证"开关不开不联网"的约定：
@@ -1785,7 +1786,16 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
     schemas.append(_GITHUB_BROWSE_SCHEMA)
     schemas.append(_GITHUB_PULL_SCHEMA)
     # 并行子智能体（2026-12-19 用户要求）：始终暴露，派几个由主智能体决定
-    schemas.append(_SPAWN_SCHEMA)
+    # ★ 2026-12-21（用户要求）：前端顶栏【协同】开关关掉时**不暴露**这个工具 ——
+    #   模型连工具都看不到，自然不会派子智能体，只能自己干。
+    #   collab_enabled 没显式传就读配置（一处开关，所有调用点一起生效）。
+    if collab_enabled is None:
+        try:
+            collab_enabled = bool((config.load_config() or {}).get("collab_enabled", True))
+        except Exception:                                   # noqa: BLE001
+            collab_enabled = True
+    if collab_enabled:
+        schemas.append(_SPAWN_SCHEMA)
     # ★ 2026-12-20（用户要求）：清点子智能体清单（只撤下跟本次任务毫无关联的）
     schemas.append(_PRUNE_SCHEMA)
     # ---------- 「眼睛」：截图 / 看图（2026-11-08）----------

@@ -572,6 +572,17 @@ def _parse_json_obj(text):
 
 def run(arguments, context, ui_events=None) -> str:
     """主智能体调用 spawn_subagents 的入口（外层：维护「在岗员工批次」计数）。"""
+    # ★ 2026-12-21（用户要求）：前端【协同】开关关掉 → 硬拦截，不许调用任何子智能体。
+    #   这是最后一道防线：工具 schema 那时已经不暴露了，但模型仍可能凭记忆硬调，
+    #   旧会话里也可能残留调用 —— 一律拦下，让它自己干。
+    try:
+        from . import config as _cfg_c
+        if not bool((_cfg_c.load_config() or {}).get("collab_enabled", True)):
+            return ("[spawn_subagents] 已拦截：用户在前端把【协同】开关**关掉了** —— "
+                    "本轮不允许调用任何子智能体。请主智能体自己独立完成全部工作"
+                    "（不要再调本工具，也不要在回复里写「智能体分工报告」）。")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("协同开关检查失败，按开启处理", exc_info=True)
     _RUNS["active"] = int(_RUNS.get("active") or 0) + 1
     try:
         return _run_impl(arguments, context, ui_events)
@@ -585,6 +596,13 @@ def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
     make_pptx / make_xlsx / generate_image / web_image_search 这类产出工具后，
     在后台线程里让「质检员」看一眼产物效果（完整性 / 美观 / 排版 / 颜色 / 布局 /
     流畅度 / 图片有没有水印广告），不阻塞主智能体。返回质检结果 dict（或 None）。"""
+    # ★ 2026-12-21：质检员也是子智能体 —— 【协同】关掉时不自动派它
+    try:
+        from . import config as _cfg_q
+        if not bool((_cfg_q.load_config() or {}).get("collab_enabled", True)):
+            return None
+    except Exception:                                       # noqa: BLE001
+        logger.debug("quick_qc 协同开关检查失败", exc_info=True)
     key = str(api_key or "").strip()
     txt = str(result_text or "").strip()
     if not key or len(txt) < 30:
@@ -2162,7 +2180,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             #   汇总里显示「成功」。现在一律记成失败，不许把中止冒充成完成。
             if _stop_for(name)():
                 raise RuntimeError("已中止（用户点了停止，或本轮被新任务取代，或该员工已被撤下）")
-            answer = "".join(acc).strip() or "（子智能体没有给出文字结论）"
+            answer = "".join(acc).strip()
+            if not answer:
+                # ★ 2026-12-21（用户报「子智能体又没产出」）：原来空结论被当成「完成」
+                #   静默交差 —— 不重试、不报错、进度板上还显示成功。
+                #   现在一律算失败，交给 _worker 自动重试。
+                raise RuntimeError("子智能体没有给出文字结论（正文为空）")
             _ev("done", answer[:200], answer=answer)
             # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）
             _qc_spawn(spec, "交付物", answer)

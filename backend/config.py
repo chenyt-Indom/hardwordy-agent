@@ -249,6 +249,12 @@ DEFAULT_CONFIG = {
     #   改完要**重启程序**才生效（绑定发生在启动时，见 run.py 的 _resolve_host）。
     "allow_lan": False,
     "memory_enabled": True,      # 长期记忆开关
+    # ★ 2026-12-21 用户要求：前端顶栏【协同】开关（放在【🧠 模型】隔壁）。
+    #   True  = 主智能体可自动决定是否调用子智能体（spawn_subagents）协同干活；
+    #   False = 不允许调用任何子智能体（含自动质检员），只能主智能体自己干。
+    #   前端关掉时按钮变暗；后端同时不把 spawn_subagents 工具暴露给模型，
+    #   并且 subagent.run() 里再兜一层硬拦截（防止模型硬调 / 旧会话残留）。
+    "collab_enabled": True,
     "auto_memorize": True,       # 对话后自动提取重要内容存入短期记忆
     # 询问模式（前端「快速询问 / 深度询问」两选一）：
     #   quick = 只问最关键的 1~3 个问题，拿到基本信息就开工（默认，尽量不打扰）

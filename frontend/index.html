@@ -692,6 +692,11 @@
       </select>
       <button type="button" class="pill pill-btn" id="modelBtn"
               title="模型：分别选择主智能体和子智能体用哪个模型（云端 API / 本地）">🧠 模型</button>
+      <!-- 【协同】开关（2026-12-21 用户要求）：放在【模型】隔壁。
+           亮 = 主智能体可自动决定是否调用子智能体协同；暗 = 禁止调用子智能体，只能主智能体自己干。
+           用 data-cfg 走既有的布尔开关逻辑（保存到后端 config，重启后仍在）。 -->
+      <label class="pill" data-cfg="collab_enabled" id="collabPill"
+             title="协同：开着 = 主智能体可自动决定是否派子智能体协同工作；关掉 = 不能调用子智能体，只能主智能体自己干"><i class="sw"></i>协同</label>
       <button type="button" class="pill pill-btn askmode-btn" id="askModeBtn"
               title="模型在动手前会问你多少问题：快速了解 = 只问最关键的几条；深度询问 = 分多轮把关键信息问透。点这里切换（下一次提问生效）。"
               aria-label="询问方式：快速">快速问</button>

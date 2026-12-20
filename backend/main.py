@@ -8306,7 +8306,16 @@ class _SystemPrompt:
               "· 子智能体用哪个模型已由用户在前端「🧠 模型」面板里定好，**不要自己改**（别给 model 传值）。\n"
               "· ★ **自迭代类任务（改自己代码 / 自我检查 / 反思自修 / 改机制）也可以走多智能体协同来保证质量**（用户 2026-12-20 要求）：这类活最容易「自己改、自己说好了」而漏错 —— 可以按「查证定位 → 修改 → 独立验证复核」拆给多个子智能体；改完必须派一个独立的复核员（子智能体）实际跑一遍验证，核对改动是否真的生效、有没有副作用，不许自己说一句「改好了」就算完。\n"
               "· 主智能体是「老板 + 协调员」：派活、盯进度、质检打回后决定谁重做、最后汇总；"
-              "每个子智能体的每一步都会进协作室（群聊），用户随时能看。\n",
+               "每个子智能体的每一步都会进协作室（群聊），用户随时能看。\n",
+               # ★ 2026-12-21（用户要求）：前端顶栏【协同】开关关掉时 ——
+               #   把规则写进系统提示：禁止派子智能体，全部由主智能体自己完成。
+               ("" if bool(cfg.get("collab_enabled", True)) else
+                "\n⛔【本轮「协同」开关已被用户关闭】\n"
+                "前端顶栏的【协同】现在是**关**的：本轮**禁止调用 spawn_subagents / 不许派任何子智能体**"
+                "（自动质检员也不会派），全部工作由你主智能体自己完成。\n"
+                "· 分诊那一行写「分诊：协同已关闭，不派子智能体」；\n"
+                "· 不要在回复里写「智能体分工报告」表格；\n"
+                "· 如果仍调用了 spawn_subagents，工具会直接拒绝并返回提示 —— 别重试，自己做完。\n"),
              # 告诉模型时间去哪儿找（这句本身是稳定的，不会破坏缓存）
             "需要知道「现在几点/今天几号」时，看**用户消息末尾附的「当前时间」**，"
             "或调用 get_time 工具；不要凭训练数据猜日期。",
@@ -8905,7 +8914,8 @@ async def chat(req: ChatRequest,
         if _ut_room:
             _cr_room.on_user_task(_ut_room)
             _mn0 = _cr_room.pending_mentions(_ut_room)
-            if _mn0:
+            # ★ 2026-12-21：【协同】关掉时不注入「必须派给被 @ 的员工」（只能主智能体自己干）
+            if _mn0 and bool((config.load_config() or {}).get("collab_enabled", True)):
                 _room_ctx = (
                     "【协作室·老板点名（硬性，不是用户说的话）】老板这条消息 @ 了：%s。\n"
                     "· 这活**必须调用 spawn_subagents 交给被 @ 的员工**（name 原样用「%s」），"
@@ -8920,7 +8930,8 @@ async def chat(req: ChatRequest,
                 _rb0 = _cr_room.active_brief(include_main=True)
             except Exception:
                 _rb0 = ""
-            if _rb0:
+            # ★ 2026-12-21：【协同】关掉时不注入清单 / 不要求「智能体分工报告」
+            if _rb0 and bool((config.load_config() or {}).get("collab_enabled", True)):
                 _room_ctx = ((_room_ctx + "\n\n") if _room_ctx else "") + (
                     "【协作室·当前子智能体清单（系统注入，不是用户说的话）】\n"
                     "本轮协作室在岗员工：" + _rb0 + "\n"
@@ -10377,6 +10388,7 @@ async def chat(req: ChatRequest,
                 #   要么派 spawn_subagents，要么明写「分诊：不需要派，直接答」。
                 if (not _triage_nudge_done and round_msg["content"].strip()
                         and _triage_wanted(last_user)
+                        and bool((config.load_config() or {}).get("collab_enabled", True))
                         and not _room_ctx          # 老板点名了 → 走下面更严的 mention 兜底
                         and "spawn_subagents" not in used_tools
                         and _round + 1 < _max_rounds):
@@ -10396,6 +10408,7 @@ async def chat(req: ChatRequest,
                 #   退回一轮，逼它把活真的派给被 @ 的员工（沙箱里才看得到这个员工接着干）。
                 if (not _mention_nudge_done and round_msg["content"].strip()
                         and _room_ctx and "spawn_subagents" not in used_tools
+                        and bool((config.load_config() or {}).get("collab_enabled", True))
                         and _round + 1 < _max_rounds):
                     _mention_nudge_done = True
                     logger.warning("[mention] 老板点名了员工却自己代答，退回一轮要求派活")
@@ -12511,12 +12524,15 @@ def _ds_guard_factory(last_user: str):
                 "再告诉用户文件路径。不要只在回复里贴内容。")
         # ★ 2026-12-30（用户要求）：老板 @ 了员工却自己代答 → 退回一轮，逼它派给被 @ 的员工
         #   （排在分诊前面：点名比泛泛的「分诊」更具体，先按老板点名的来）
-        if _men and "mention" not in given and "spawn_subagents" not in used:
+        # ★ 2026-12-21：【协同】关掉时不做"逼它派子智能体"的兜底（只能主智能体自己干）
+        if (_men and "mention" not in given and "spawn_subagents" not in used
+                and bool((config.load_config() or {}).get("collab_enabled", True))):
             given.add("mention")
             return _MENTION_NUDGE % ("、".join(_men), " / ".join(_men))
         # ★ 2026-12-25（用户要求）：自动分诊兜底 —— 符合「能拆」条件的活却没派子智能体
         # ★ 2026-12-30：加 "triage" 记账（只放一次，但不再被别的兜底挤掉）
-        if want_triage and "triage" not in given and "spawn_subagents" not in used:
+        if (want_triage and "triage" not in given and "spawn_subagents" not in used
+                and bool((config.load_config() or {}).get("collab_enabled", True))):
             given.add("triage")
             return _TRIAGE_NUDGE
         return None
@@ -12628,7 +12644,8 @@ async def chat_deepseek(req: ChatRequest,
         if _ut_room:
             _cr_room.on_user_task(_ut_room)
             _mn1 = _cr_room.pending_mentions(_ut_room)
-            if _mn1:
+            # ★ 2026-12-21：【协同】关掉时不注入「必须派给被 @ 的员工」（云通道）
+            if _mn1 and bool((config.load_config() or {}).get("collab_enabled", True)):
                 _room_ctx_ds = (
                     "【协作室·老板点名（硬性，不是用户说的话）】老板这条消息 @ 了：%s。\n"
                     "· 这活**必须调用 spawn_subagents 交给被 @ 的员工**（name 原样用「%s」），"
@@ -12642,7 +12659,8 @@ async def chat_deepseek(req: ChatRequest,
                 _rb1 = _cr_room.active_brief(include_main=True)
             except Exception:
                 _rb1 = ""
-            if _rb1:
+            # ★ 2026-12-21：【协同】关掉时不注入清单 / 不要求「智能体分工报告」
+            if _rb1 and bool((config.load_config() or {}).get("collab_enabled", True)):
                 _room_ctx_ds = ((_room_ctx_ds + "\n\n") if _room_ctx_ds else "") + (
                     "【协作室·当前子智能体清单（系统注入，不是用户说的话）】\n"
                     "本轮协作室在岗员工：" + _rb1 + "\n"
@@ -19283,7 +19301,8 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
         try:
             from . import collab_room as _cr_hive
             _rbh = _cr_hive.active_brief(include_main=True)
-            if _rbh:
+            # ★ 2026-12-21：【协同】关掉时群聊里也不注入清单 / 不要求「智能体分工报告」
+            if _rbh and bool((config.load_config() or {}).get("collab_enabled", True)):
                 msgs[-1]["content"] += (
                     "\n\n【协作室·当前子智能体清单（系统注入，不是用户说的话）】\n"
                     "本轮协作室在岗员工：" + _rbh + "\n"

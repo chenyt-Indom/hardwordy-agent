@@ -693,6 +693,9 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     #   每类各放 1 次 → 上限必须 ≥5，否则排在后面的「老板点名」兜底永远轮不到。
     guard_max = 5
     cont_used = 0               # 被 max_tokens 截断后自动续写的次数（最多 2 次）
+    # ★ 2026-12-21（用户报「子智能体又没产出」）：thinking 把 max_tokens 全吃光时
+    #   （finish=length 且正文 0 字、工具 0 个），这一路要自动关掉思考重来一轮。
+    _think_on = bool(thinking)
 
     for rnd in range(max_rounds):
         # ★ 2026-11-23：**用户点了「■ 终止」就立刻停** —— 云端通道原来完全没接终止，
@@ -713,9 +716,9 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
             #   现在显式带上；None 表示"由模型默认"，不塞空值（有的网关会报错）。
             **({"top_p": top_p} if top_p is not None else {}),
             "max_tokens": max_tokens,
-            "thinking": {"type": "enabled" if thinking else "disabled"},
+            "thinking": {"type": "enabled" if _think_on else "disabled"},
         }
-        if thinking and reasoning_effort:
+        if _think_on and reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
         if tools:
             body["tools"] = tools
@@ -870,6 +873,22 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
         #   Ollama 那条通道早就有续写逻辑（见 tools._do_write_code），云端这条没有。
         # ★ 2026-11-09：**「假正常结束」也要续写**（用户反复报「回答只有一半」）。
         #   finish_reason="stop" 看起来正常收尾，正文却停在半句上 —— 以前什么都不做。
+        # ★ 2026-12-21（用户报「子智能体又没产出」—— 实测根因就在这里）：
+        #   finish=length 但**正文 0 字、工具 0 个** = 思考把 8192 的额度全吃光了。
+        #   下面两个续写分支都要求 content_buf 非空 → 这种情况一个都不命中，
+        #   于是静默 return：子智能体拿到空结论，还被记成「完成」，不重试也不报错。
+        #   现在：自动关掉思考、重来一轮，让它直接给正文或直接调工具。
+        if (not tool_calls and finish == "length" and not content_buf
+                and cont_used < 6 and rnd + 1 < max_rounds):
+            cont_used += 1
+            _think_on = False
+            msgs.append({"role": "assistant",
+                         "content": "（上一轮思考被长度上限截断，没有输出正文）"})
+            msgs.append({"role": "user", "content": (
+                "（系统提示）你上一轮把全部输出额度都花在思考上了，**正文一个字都没写、"
+                "也没有调用工具**。这一轮不要长篇推理，直接调用工具或直接给出结论。")})
+            yield ("note", "思考把输出额度用光了，已关掉思考重来一轮…")
+            continue
         if (not tool_calls and finish != "length" and content_buf
                 and cont_used < 6 and rnd + 1 < max_rounds
                 and looks_unfinished("".join(content_buf))):

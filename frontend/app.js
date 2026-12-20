@@ -3868,7 +3868,9 @@
       const c = d.config;
       document.querySelectorAll(".pill[data-cfg]").forEach((p) => {
         const key = p.dataset.cfg;
-        const on = key === "memory_enabled" ? c.memory_enabled !== false : !!c[key];
+        // 这两个开关默认开：配置里缺这个键时按「开」显示（不能显示成关）
+        const on = (key === "memory_enabled" || key === "collab_enabled")
+          ? c[key] !== false : !!c[key];
         p.classList.toggle("on", on);
       });
       // 询问模式：二选一，不是开关（见 index.html 里为什么不加 data-cfg）
@@ -3971,6 +3973,8 @@
   async function saveToggles() {
     const body = {
       memory_enabled: $('.pill[data-cfg="memory_enabled"]').classList.contains("on"),
+      // 2026-12-21：【协同】开关（开着 = 可派子智能体；关着 = 只能主智能体自己干）
+      collab_enabled: $('.pill[data-cfg="collab_enabled"]').classList.contains("on"),
       rag_enabled: $('.pill[data-cfg="rag_enabled"]').classList.contains("on"),
       web_enabled: $('.pill[data-cfg="web_enabled"]').classList.contains("on"),
       // 2026-11-21：局域网访问（绑 0.0.0.0）。后端只认 DEFAULT_CONFIG 里的键，
@@ -4034,6 +4038,12 @@
       // 开启"本地算代码"是**有风险的操作**，必须明确说清而不是默默打开
       if (key === "code_exec_enabled" && p.classList.contains("on")) {
         showToast("已开启：模型写的 Python 会在你电脑上真实执行（临时目录 + 时限，会拦截删除/联网类操作）", "warn");
+      }
+      // 【协同】开关：明确告诉用户这一下点了意味着什么
+      if (key === "collab_enabled") {
+        const on = p.classList.contains("on");
+        showToast(on ? "已开启协同：可以自动派子智能体干活"
+                     : "已关闭协同：只能主智能体自己干，不再调用子智能体", on ? "ok" : "");
       }
       // 局域网访问：绑定只发生在启动那一刻，必须明确告诉用户「重启才生效」，
       //   否则他会以为点了没反应（这正是上一版被误判成"功能坏了"的那类体验）
