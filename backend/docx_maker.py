@@ -446,6 +446,12 @@ def _render_table(doc, b, ctx):
         p = doc.add_paragraph()
         _spacing(p, before=8, after=4, line=1.2)
         _add_runs(p, cap, size + 0.5, ctx["th"]["muted"], ctx["body_font"], bold=True)
+        # 表题与表格同页：否则页末只剩「表题 + 表头行」、数据行全跑到下一页
+        # （2026-12-21 排版质检抓到 p14 表2-3、p19 表3-2 两处）
+        try:
+            p.paragraph_format.keep_with_next = True
+        except Exception:
+            logger.debug("silent-except", exc_info=True)
 
     t = doc.add_table(rows=0, cols=ncol)
     t.style = "Table Grid"
