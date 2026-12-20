@@ -1050,6 +1050,32 @@ def session_reset() -> list:
     return items
 
 
+def is_auto_reviewer(nm: str) -> bool:
+    """★ 2026-12-21（用户要求）：自动派生的「质量监督员 / 质检员」**每轮都撤掉、下一轮重新派** ——
+    它们不该跨轮累积（否则名单里会堆着 7 个待机监督员，占名单）。"""
+    s = str(nm or "").strip()
+    return s.startswith("质量监督员") or s.startswith("质检员")
+
+
+def drop_stale_reviewers(keep_names=None) -> list:
+    """★ 2026-12-21（用户要求）：重新派班组时，把上一批自动派生的监督员 / 质检员撤掉，
+    只留这次新派的（keep_names），防止监督员冗余。返回被撤下的名字。"""
+    keep = set(str(x) for x in (keep_names or []))
+    live = set(live_names())
+    try:
+        act = active_members()
+    except Exception:                                       # noqa: BLE001
+        return []
+    stale = [n for n in act
+             if is_auto_reviewer(n) and n not in keep and n not in live]
+    if stale:
+        set_standby(stale, False)
+        cancel_members(stale)
+        with _ACTIVE_LOCK:
+            _save_active([n for n in act if n not in stale])
+    return stale
+
+
 def prune_active(text: str) -> dict:
     """新任务来了：**不整张在岗名单清空** —— 只把跟这次任务无关的员工撤下，
     有关的留下（沿用他的分工），之后照常可以新增（spawn_subagents / @ 他）。
@@ -1469,6 +1495,30 @@ def add_active(name: str, gen: int | None = None) -> list:
     if nm:
         clear_cancelled(nm)         # 重新上岗 → 清掉之前的撤下记录
         set_standby([nm], False)    # 被招回在岗名单 → 结束待机
+    return items
+
+
+def retire_auto_derived(names, reason: str = "") -> list:
+    """撤下**本轮自动派生**的质量把关员工（质量监督员 / 质检员 / 质检员（终检））。
+
+    ★ 2026-12-21（用户要求）：监督员 / 质检员**每轮都撤掉**，下一轮按需重新派 ——
+      否则它们一轮轮累积、占着在岗名单（实测累积到 7~9 位，名单乱套）。
+    · 只从在岗名单移除（名册保留，下一轮同名重新登记即可）；
+    · 主智能体 / 老板永远不动。
+    """
+    ns = [str(x).strip() for x in (names or []) if str(x).strip()]
+    drop_set = set(ns) - {"主智能体", "老板"}
+    if not drop_set:
+        return active_members()
+    with _ACTIVE_LOCK:
+        items = [n for n in active_members() if n not in drop_set]
+        if "主智能体" not in items:
+            items.insert(0, "主智能体")
+        _save_active(items)
+    try:
+        set_standby(list(drop_set), False)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room retire_auto_derived set_standby 失败", exc_info=True)
     return items
 
 

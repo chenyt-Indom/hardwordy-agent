@@ -2721,4 +2721,23 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     parts.append("\n（以上是各子智能体的结论 + 审核意见，请综合后回复用户；"
                  "需要文件/成品时以子智能体实际产出的为准；"
                  "若审核未通过或有人失败，你可以按意见再派一轮或自己补做。）")
+    # ★ 2026-12-21（用户要求）：自动派生的质量监督员 / 质检员（含终检）**每轮结束都撤掉**，
+    #   下一轮按需重新派 —— 否则一轮轮累积，占着在岗名单（实测累积到 7~9 位）。
+    try:
+        from . import collab_room as _cr_ret
+        _ret = [g["name"] for g in (list(_RVG) if review_on else [])]
+        _ret += [g["name"] for g in _QCG]
+        _ret.append("质检员（终检）")
+        _ret = [x for x in dict.fromkeys(_ret) if x]
+        if _ret:
+            _cr_ret.retire_auto_derived(_ret)
+            for _rn in _ret:
+                try:
+                    _emit({"type": "subagent", "id": "auto-" + str(_rn), "name": _rn,
+                           "role": ("审核员" if _rn.startswith("质量监督员") else "质检员"),
+                           "state": "removed", "text": "本轮已收工（下一轮按需重新派）"})
+                except Exception:                           # noqa: BLE001
+                    pass
+    except Exception:                                       # noqa: BLE001
+        logger.debug("撤下自动派生员工失败", exc_info=True)
     return "\n".join(parts)
