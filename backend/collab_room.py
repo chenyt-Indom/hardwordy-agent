@@ -477,7 +477,10 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
                                            "dropped": _pr.get("dropped") or []})
         # ★ 2026-12-20（用户报 bug）：判成「延续 / 中途调整」时以前完全不清点 ——
         #   上一轮遗留的无关员工（查景点 / 查交通…）就一直挂在名单里。这里补一次轻量清点。
-        if mid or _cv.get("continued"):
+        # ★ 2026-12-20（复核员查出的存量失败 test_pendq_mid_20261223）：
+        #   中途调整（mid=True）**不撤任何人** —— 老板正在改需求，在岗员工要留着接着干；
+        #   轻量清点只在「判成上一轮延续」时做（mid 时 _cv 是空 dict，条件自然不成立）。
+        if (not mid) and _cv.get("continued"):
             try:
                 _sw = sweep_active(t)
                 if _sw.get("dropped"):
@@ -885,6 +888,104 @@ def room_gen() -> int:
     return 0
 
 
+def cancelled_path() -> str:
+    """被撤下的员工（带撤下时间戳）：他的线程看到后立刻停手。"""
+    return os.path.join(_data_dir(), "sandbox", "room_cancelled.json")
+
+
+def _load_cancelled() -> dict:
+    try:
+        p = cancelled_path()
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return d
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 读撤下记录失败", exc_info=True)
+    return {}
+
+
+def _save_cancelled(d: dict) -> None:
+    try:
+        p = cancelled_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room 写撤下记录失败", exc_info=True)
+
+
+def _rec_of(v) -> dict:
+    """撤下记录归一化：{name: {"seq": 撤下次数, "t": 撤下时间, "r": 重新上岗时间}}。"""
+    if isinstance(v, dict):
+        return {"seq": int(v.get("seq") or 0), "t": float(v.get("t") or 0),
+                "r": float(v.get("r") or 0)}
+    try:
+        return {"seq": 1, "t": float(v or 0), "r": 0.0}
+    except Exception:                                       # noqa: BLE001
+        return {"seq": 0, "t": 0.0, "r": 0.0}
+
+
+def cancel_members(names) -> None:
+    """员工被撤下（prune / sweep / 清点）→ 记下时间戳 + 撤下次数：他还在跑的线程立刻停手，
+    不再往协作室写消息、不再调模型 —— 名单和协作室必须一致。
+
+    ★ seq（累计撤下次数）是关键：线程开工时记下当时的 seq，运行中 seq 变大了 = 被撤下过。
+      只比时间戳不行 —— 员工重新上岗后，同一世代里的老线程会「复活」继续跑（复核员指出的漏洞）。
+    """
+    ns = [str(x).strip() for x in (names or []) if str(x).strip()]
+    if not ns:
+        return
+    d = _load_cancelled()
+    now = time.time()
+    for n in ns:
+        rec = _rec_of(d.get(n))
+        rec["seq"] = int(rec.get("seq") or 0) + 1
+        rec["t"] = now
+        rec["r"] = 0.0
+        d[n] = rec
+    _save_cancelled(d)
+
+
+def cancel_seq(name: str) -> int:
+    """这位员工「被撤下」的累计次数 —— 线程开工时记下它，运行中变大了就是被撤下了。"""
+    try:
+        return int(_rec_of(_load_cancelled().get(str(name or "").strip())).get("seq") or 0)
+    except Exception:                                       # noqa: BLE001
+        return 0
+
+
+def is_cancelled(name: str, since: float = 0.0) -> bool:
+    """name 是否在 since 之后被撤下（且之后没重新上岗）。"""
+    nm = str(name or "").strip()
+    if not nm:
+        return False
+    try:
+        rec = _rec_of(_load_cancelled().get(nm))
+        if rec["r"] and rec["r"] >= float(since or 0):
+            return False                    # 重新上岗之后才启动的批次，不算被撤下
+        return rec["t"] > 0 and rec["t"] >= float(since or 0) - 0.001
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
+def clear_cancelled(name: str) -> None:
+    """员工重新上岗（本轮又被派活）→ 记「重新上岗时间」。
+    ⚠️ seq 不回退 —— 老线程（被撤下的那批）仍然永久停手，不会因为同名员工重新上岗而复活。"""
+    nm = str(name or "").strip()
+    if not nm:
+        return
+    d = _load_cancelled()
+    if nm in d:
+        rec = _rec_of(d.get(nm))
+        rec["r"] = time.time()
+        d[nm] = rec
+        _save_cancelled(d)
+
+
 def active_path() -> str:
     return os.path.join(_data_dir(), "sandbox", "room_active.json")
 
@@ -960,6 +1061,8 @@ def prune_active(text: str) -> dict:
             dropped.append(nm)
     # 世代号 +1：上一轮还在跑的员工线程停手（留下的员工名册 / 分工还在，本轮要干就重新派）
     _bump_gen()
+    if dropped:
+        cancel_members(dropped)     # 被撤下的员工：他的线程立刻停手（名单与协作室一致）
     items = list(_ACTIVE_DEFAULT) + kept
     with _ACTIVE_LOCK:
         _save_active(items)
@@ -1035,6 +1138,7 @@ def prune_members(drop=None, keep=None, reason: str = "") -> dict:
             new_items.insert(0, "主智能体")
         _save_active(new_items)
     if dropped:
+        cancel_members(dropped)     # 被撤下的员工：线程立刻停手
         try:
             post("主智能体", "协调",
                  "清点子智能体清单：撤下跟本次任务毫无关联的 %s%s；其余 %s 只要跟任务有一点点关系就留下"
@@ -1088,6 +1192,9 @@ def sweep_active(text: str) -> dict:
     items = list(_ACTIVE_DEFAULT) + kept
     with _ACTIVE_LOCK:
         _save_active(items)
+    # ★ 2026-12-20（用户报 bug：名单只剩 1 位，协作室却有 4 个被撤下的员工还在跑）：
+    #   sweep 只改名单不喊停 → 被撤下的线程继续发消息。撤下 = 记取消，线程立刻停手。
+    cancel_members(dropped)
     out.update({"kept": kept, "dropped": dropped, "active": items})
     return out
 
@@ -1118,6 +1225,8 @@ def add_active(name: str, gen: int | None = None) -> list:
         if nm and nm not in items:
             items.append(nm)
             _save_active(items)
+    if nm:
+        clear_cancelled(nm)         # 重新上岗 → 清掉之前的撤下记录
     return items
 
 

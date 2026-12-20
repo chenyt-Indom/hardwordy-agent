@@ -22,6 +22,8 @@ from backend import deepseek_client as ds  # noqa: E402
 # 测试一律写临时目录 / 不写真实 RSI 账本（否则每跑一次测试都往账本里塞假数据）
 _TMP = tempfile.mkdtemp()
 sandbox_ledger._data_dir = lambda: _TMP
+from backend import collab_room as _cr_t  # noqa: E402
+_cr_t._data_dir = lambda: _TMP      # 协作室也写临时目录（2026-12-20：原来没隔离，会污染真实在岗名单/协作室）
 from backend import self_iterate as _si, lessonloop as _ll  # noqa: E402
 _si._actlog = lambda e: None
 _ll.record = lambda *a, **k: {"ok": True}

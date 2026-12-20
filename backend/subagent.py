@@ -665,6 +665,35 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
                 "会自动按依赖顺序排。）" % len(specs))
 
+    # ★ 2026-12-20（用户报 bug：主智能体没下指令，被撤下的旅行员工又「自己」动起来）：
+    #   实测是 spawn_subagents 把「上一轮已撤下的旧员工 + 一模一样的旧任务」整包重派了
+    #   （21:26:54 / 21:45:07 两次）。这里拦一道：全部 spec 都是这种复读 → 拒绝，要求按本轮任务重写。
+    try:
+        from . import collab_room as _cr_rp
+        _by = {str(m.get("name") or ""): m for m in _cr_rp.roster() if m.get("name")}
+        def _body_of(s):
+            t = str(s or "").strip()
+            if t.startswith("【所有子任务共同约束"):
+                i = t.find("\n\n")
+                if i > 0:
+                    return t[i + 2:].strip()
+            return t
+
+        _replay = []
+        for sp in specs:
+            _old = _body_of((_by.get(sp["name"]) or {}).get("task"))
+            _new = _body_of(sp.get("task"))
+            # ★ 复核员指出：直接比 task 前 80 字会被 shared 前缀占满 → 正常重新派活也被误拦。
+            #   这里剥掉「共同约束」前缀，只比任务正文前 60 字。
+            if _cr_rp.is_cancelled(sp["name"]) and _old and _new and _old[:60] == _new[:60]:
+                _replay.append(sp["name"])
+        if _replay and len(_replay) == len(specs):
+            return ("[spawn_subagents] 拦下：这批 %s 全是上一轮**已被撤下**的旧员工，任务文本也和旧的"
+                    "一字不差 —— 这是复读旧派活，不是本轮的新分工。请按本轮任务重新想：要不要派人、"
+                    "派谁、各自的 task / deliverable 重新写。" % "、".join(_replay))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 复读旧派活拦截失败", exc_info=True)
+
     # ★ 2026-12-22（用户要求）：员工只「偷听」这一批开工之后用户说的话
     run_t0 = time.time()
 
@@ -677,10 +706,20 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     except Exception:                                       # noqa: BLE001
         run_gen = 0
 
-    def _alive():
+    def _alive(name=None):
+        """本轮还活着吗？name 给了 → 还要查「这位员工有没有被撤下」。
+
+        ★ 2026-12-20（用户报 bug：名单只剩 1 位，协作室却有 4 个被撤下的员工还在跑）：
+          撤下员工（prune_members / sweep_active / prune_active）会记一条「取消」时间戳；
+          该员工的线程看到 is_cancelled → 立刻停手，不再写协作室、不再调模型。
+        """
         try:
             from . import collab_room as _cr_g2
-            return int(_cr_g2.room_gen()) == run_gen
+            if int(_cr_g2.room_gen()) != run_gen:
+                return False
+            if name and int(_cr_g2.cancel_seq(name)) > int(_seq0.get(name, 0)):
+                return False        # 开工之后被撤下过 → 停（重新上岗也不复活老线程）
+            return True
         except Exception:                                   # noqa: BLE001
             return True
 
@@ -694,6 +733,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         else:
             cnt[nm] = 1
         sp["key"] = sp["name"]
+
+    # ★ 2026-12-20（复核员指出）：只比时间戳不行 —— 员工重新上岗后，同一世代里的老线程会
+    #   「复活」继续跑。这里在开工时记下每位员工的「撤下次数（seq）」，运行中 seq 变大 = 被撤下。
+    try:
+        from . import collab_room as _cr_s0
+        _seq0 = {sp["name"]: int(_cr_s0.cancel_seq(sp["name"])) for sp in specs}
+    except Exception:                                       # noqa: BLE001
+        _seq0 = {}
 
     # ★ 2026-12-21（用户要求）：员工名册跨轮保留 —— 同名 = 同一个人（颜色 / 角色 / 分工
     #   不因换一轮任务就重新分配、丢掉记忆）；同首字的不同员工按入职顺序取不同颜色。
@@ -760,13 +807,31 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     stop_cb0 = ctx.get("should_stop")
 
     def stop_cb():
-        """停止条件 = 用户喊停 或 本轮已被新任务取代（世代号变了）。"""
+        """停止条件 = 用户喊停 或 本轮已被新任务取代（世代号变了）
+        或 本批员工**全部被撤下**（名单里已经没他们了，不许再跑）。"""
         try:
             if callable(stop_cb0) and stop_cb0():
                 return True
         except Exception:                                   # noqa: BLE001
             pass
-        return not _alive()
+        if not _alive():
+            return True
+        try:
+            from . import collab_room as _cr_cb
+            if specs and all(int(_cr_cb.cancel_seq(sp["name"])) > int(_seq0.get(sp["name"], 0))
+                             for sp in specs):
+                return True
+        except Exception:                                   # noqa: BLE001
+            pass
+        return False
+
+    def _stop_for(name):
+        """这位员工自己的停止条件：整批停 或 他被撤下了。"""
+        def _f():
+            if stop_cb():
+                return True
+            return not _alive(name)
+        return _f
 
     # ★ 2026-12-20（用户要求，调度规则②）：**先把这一波的全部子任务写进进度板（排队中）**。
     with lock:
@@ -798,7 +863,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-21（用户要求）：协作室（类似微信群）—— 派活 / 接到任务 / 交差 / 传话 /
     #   质检 / 收尾 全部写成群消息（data/sandbox/room.jsonl），前端「💬 协作室」页签实时显示。
     def _room(sender, role, text, kind="msg", to="", color="", meta=None):
-        if not _alive():            # 本轮已被新任务取代 → 一个字都不许再往协作室写
+        if not _alive(sender):      # 本轮已被新任务取代 / 该员工已被撤下 → 不许再往协作室写
             return
         try:
             from . import collab_room as _cr
@@ -808,7 +873,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
     # ★ 2026-12-22（用户要求）：协作室**实时流式** —— 思考过程边想边写，同一条消息实时变长
     def _room_stream(sender, role, text, kind="think", color="", scope=""):
-        if not _alive():
+        if not _alive(sender):
             return
         try:
             from . import collab_room as _cr
@@ -820,6 +885,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   员工有想法 / 拿不准 / 想改做法时调 tell_main 说一句，主智能体当场思考并回复
     #   （授权 / 修正 / 补充约束），员工按主智能体的回复继续执行（最终执行听主智能体的）。
     def _tell_main(spec, msg):
+        if not _alive(spec.get("name")):
+            return "（该员工已被撤下，不再发言）"      # ★ 复核员指出：被撤下的线程不许借「主智能体」名义写群
         t = clip_text(msg, 400)
         if not t:
             return "（tell_main：没有给 message）"
@@ -866,6 +933,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   任意两个 / 多个智能体都能协同开会交流；涉及关键步骤 / 关键改变 → ask_main=true
     #   会议结论自动请示主智能体。
     def _meet(spec, topic, with_names, message, ask_main=False):
+        if not _alive(spec.get("name")):
+            return "（该员工已被撤下，不再开会）"      # ★ 复核员指出：被撤下的线程不许借开会写群
         topic = clip_text(topic, 60) or "临时讨论"
         msg = clip_text(message, 300)
         names = [str(x) for x in (with_names or []) if str(x).strip()]
@@ -1955,7 +2024,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
                     max_tokens=4096, thinking=True,
                     system_prompt=sys_prompt,
-                    should_stop=stop_cb if callable(stop_cb) else None):
+                    should_stop=_stop_for(name)):
                 if kind == "content":
                     if val:
                         acc.append(str(val))
@@ -1969,8 +2038,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             # ★ 2026-12-30 修：被中止时（用户点停止 / 本轮被新任务取代）chat_stream_with_tools
             #   是**静默 return** 的 —— 原来这里照样把半截内容（甚至空内容）当「完成」交差，
             #   汇总里显示「成功」。现在一律记成失败，不许把中止冒充成完成。
-            if callable(stop_cb) and stop_cb():
-                raise RuntimeError("已中止（用户点了停止，或本轮被新任务取代）")
+            if _stop_for(name)():
+                raise RuntimeError("已中止（用户点了停止，或本轮被新任务取代，或该员工已被撤下）")
             answer = "".join(acc).strip() or "（子智能体没有给出文字结论）"
             _ev("done", answer[:200], answer=answer)
             # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）

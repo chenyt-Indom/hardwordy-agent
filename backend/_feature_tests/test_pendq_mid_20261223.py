@@ -22,8 +22,10 @@ def _ok(name, cond):
 
 
 def make_tmp_room():
-    tmp = os.path.join(tempfile.mkdtemp(), "room.jsonl")
+    base = tempfile.mkdtemp()
+    tmp = os.path.join(base, "room.jsonl")
     cr.room_path = lambda: tmp
+    cr._data_dir = lambda: base        # 在岗名单/名册/取消记录也写临时目录（不污染真实 data）
     cr._SEQ["loaded"] = False
     cr._SEQ["id"] = 0
     return tmp
