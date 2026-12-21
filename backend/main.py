@@ -3762,10 +3762,13 @@ def api_sandbox_tasks(limit: int = 20):
 
 
 @app.get("/api/sandbox/room")
-def api_sandbox_room(limit: int = 300, since: int = 0):
-    """协作室（类似微信群）消息：主智能体 / 子智能体 / 监督员 / 老板 都在同一个群里。"""
+def api_sandbox_room(limit: int = 300, since: int = 0, before: int = 0):
+    """协作室（类似微信群）消息：主智能体 / 子智能体 / 监督员 / 老板 都在同一个群里。
+
+    before>0 = 往前翻页（只回 id < before 的更早消息）—— 前端「载入更早消息」用。
+    """
     from . import collab_room
-    items = collab_room.recent(limit=limit, since=since)
+    items = collab_room.recent(limit=limit, since=since, before=before)
     return {"ok": True, "items": items, "last": (items[-1].get("id") if items else since),
             "roster": collab_room.roster(),
             # ★ 2026-12-22：本轮在岗名单（新任务清零，只留主智能体；按需招人）

@@ -296,7 +296,8 @@
           ".sbx-rm-stby{font-size:9px;color:#94a3b8;margin-left:2px;white-space:nowrap}",
          ".sbx-rm-eid{color:#0369a1;font-weight:700}",
          ".sbx-rm-ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#6366f1;color:#fff;font-size:11px;font-weight:700;flex:none}",
-         ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
+          ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
+          ".sbx-rm-more{text-align:center;padding:2px 0 8px}",
          ".sbx-rm-msg{display:flex;gap:6px;margin-bottom:8px;align-items:flex-start}",
          ".sbx-rm-msg.me{flex-direction:row-reverse}",
          ".sbx-rm-msg.me .sbx-rm-hd{flex-direction:row-reverse}",
@@ -2828,6 +2829,21 @@
     // ★ 2026-12-23（用户要求）：点智能体头像 = 展开它的思考/动作过程；再点一次 = 收起
     // ★ 2026-12-23（用户要求）：卡片发出去就自动消失 → 「改已发指令」挪到协作室老板那条消息上（✎）
     e.msgs.addEventListener("click", function (ev) {
+      // ★ 2026-12-31：载入更早消息（往前翻页，老消息不再「消失」）
+      var _ob = ev.target && ev.target.closest ? ev.target.closest("[data-older]") : null;
+      if (_ob) {
+        var _cur = host._roomItems || [];
+        var _first = _cur.length ? _cur[0].id : 0;
+        if (!_first) { toast("没有更早的消息了"); return; }
+        fetch("/api/sandbox/room?limit=500&before=" + encodeURIComponent(_first), { cache: "no-store" })
+          .then(function (r) { return r.json(); }).then(function (d) {
+            var _it = (d && d.ok && d.items) || [];
+            if (!_it.length) { toast("没有更早的消息了"); return; }
+            host._roomOlder = _it.concat(host._roomOlder || []);
+            host._roomSig = ""; _roomRender(host, host._roomItems || []);
+          }).catch(function () { toast("载入更早消息失败"); });
+        return;
+      }
       var _e0 = ev.target && ev.target.closest ? ev.target.closest("[data-editmsg],[data-editok],[data-editcancel]") : null;
       if (_e0) {
         if (_e0.hasAttribute("data-editmsg")) { _roomEditStart(host, _e0.getAttribute("data-editmsg")); return; }
@@ -2940,7 +2956,9 @@
     var now = Date.now();
     if (!force && (now - _roomPullAt) < 800) return;
     _roomPullAt = now;
-    fetch("/api/sandbox/room?limit=200", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
+    // ★ 2026-12-31（用户报：协作室消息随推移消失）：一次取 1000 条（原来 200 条 → 老消息很快被挤出窗口）；
+    //   更早的用「⏬ 载入更早消息」按钮往前翻页（/api/sandbox/room?before=）
+    fetch("/api/sandbox/room?limit=1000", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) return;
       host._roomRoster = d.roster || [];
       // ★ 2026-12-20（用户要求）：协作室成员条 / 智能体清单**共用同一套名单** ——
@@ -3068,6 +3086,18 @@
   }
   function _roomRender(host, items) {
     var e = _roomEls(host);
+    // ★ 2026-12-31（用户报：消息随推移消失）：往前翻页载入的更早消息（host._roomOlder）拼在最前面，
+    //   按 id 去重（质检指出：原写法点「载入更早消息」后要等下一轮 1.5s 轮询才显示 → 现在点了立刻显示）
+    var _older = host._roomOlder || [];
+    var _src = _older.concat(items || []);
+    var _seen0 = {}, _all = [], _i0;
+    for (_i0 = 0; _i0 < _src.length; _i0++) {
+      var _k0 = String(_src[_i0] && _src[_i0].id);
+      if (_seen0[_k0]) continue;
+      _seen0[_k0] = 1;
+      _all.push(_src[_i0]);
+    }
+    items = _all;
     host._roomItems = items;          // ★ 2026-12-23：编辑已发指令时要从这里取原文
     var sig = "", i;
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
@@ -3109,7 +3139,7 @@
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
     var h = "";
-    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 ", order: "📨 ", work: "🔧 ", monitor: "🛡 ", ask: "❓ ", ask_ok: "✅ " };
+    var kico = { plan: "📋 ", task: "📌 ", done: "✅ ", step: "📤 ", ack: "👍 ", error: "⚠️ ", review: "🔍 ", dm: "✉️ ", summary: "🏁 ", triage: "🧭 ", think: "💭 ", session: "🔄 ", meeting: "🗣 ", meeting_say: "💬 ", meeting_end: "📌 ", whisper: "👂 ", order: "📨 ", work: "🔧 ", monitor: "🛡 ", ask: "❓ ", ask_ok: "✅ ", reply: "💡 ", patrol: "🛡 ", alert: "⚠️ " };
     // ★ 2026-12-22（用户要求）：开会 —— 同一场会（meta.meeting_id）折叠成一张卡片，
     //   点开就能看详细发言；会议发言是流式追加的（轮询 1.5s 会刷进来）。
     var groups = {}, seq = [];
@@ -3148,11 +3178,12 @@
                      '<span class="sbx-rm-ava"' + (ic2 ? ' style="background:' + sbxEsc(ic2) + '"' : '') + '>' + sbxEsc(String(it2.sender || "员").slice(0, 1)) + '</span>' +
                      '<div><b>' + sbxEsc(it2.sender || "") + '</b>' +
                        (it2.role ? ' <span class="sbx-rm-role">' + sbxEsc(it2.role) + '</span>' : '') +
+                       ((it2.meta && it2.meta.round) ? ' <span class="sbx-rm-role">第' + sbxEsc(it2.meta.round) + '轮</span>' : '') +
                        '<span class="sbx-rm-ts"> ' + sbxEsc(it2.ts || "") + '</span>' +
                        '<div class="sbx-meet-tx">' + (it2.kind === "meeting_end" ? "📌 " : "") + _roomAt(it2.text || "") + '</div></div>' +
                    '</div>';
         }
-        h += '<details class="sbx-meet" data-mid="' + sbxEsc(seq[i].gid) + '"' + (mopen[seq[i].gid] ? ' open' : '') + '>' +
+        h += '<details class="sbx-meet" data-mid="' + sbxEsc(seq[i].gid) + '"' + (mopen[seq[i].gid] !== false ? ' open' : '') + '>' +
                '<summary class="sbx-meet-sum">' + gtitle +
                  '<span class="sbx-meet-n">' + g.items.length + ' 条发言 · 点开看详情</span></summary>' +
                '<div class="sbx-meet-body">' + (gbody || '<span class="sbx-rm-m">会议刚开始…</span>') + '</div>' +
@@ -3219,6 +3250,8 @@
              '</div>' +
            '</div>';
     }
+    // ★ 2026-12-31（用户报：消息随推移消失）：顶部加「载入更早消息」按钮，往前翻页
+    if (h) h = '<div class="sbx-rm-more"><button type="button" class="sbx-rm-ok" data-older="1">⏬ 载入更早消息</button></div>' + h;
     e.msgs.innerHTML = h || '<div class="sbx-empty">💬 协作室还没消息<br>在下面说句话，或让主智能体派个活试试。</div>';
     if (atBottom) e.msgs.scrollTop = e.msgs.scrollHeight;
   }

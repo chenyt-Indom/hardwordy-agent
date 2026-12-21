@@ -305,23 +305,41 @@ def main_think_done() -> None:
         logger.debug("collab_room main_think_done 失败", exc_info=True)
 
 
-def recent(limit: int = 300, since: int = 0) -> list:
-    """读最近的群消息；since>0 时只返回 id > since 的新消息。"""
+def recent(limit: int = 300, since: int = 0, before: int = 0) -> list:
+    """读最近的群消息；since>0 只返回 id > since 的；before>0 只返回 id < before 的（往前翻页）。
+
+    ★ 2026-12-31（用户报：协作室消息随推移在前端消失）：room.jsonl 实测已 48MB / 15 万行 ——
+      原来每次轮询都整份读一遍（慢），而且只回最后 limit 条 → 老消息被挤出窗口就「消失」。
+      现在：① 只读文件尾部 6MB（够 1000+ 条）；② 支持 before 往前翻页；③ limit 上限 3000。
+    """
     out = []
     try:
         p = room_path()
         if not os.path.exists(p):
             return []
-        with open(p, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    o = json.loads(line)
-                except Exception:                           # noqa: BLE001
-                    continue
-                out.append(o)
+        try:
+            _sz = os.path.getsize(p)
+        except Exception:                                   # noqa: BLE001
+            _sz = 0
+        # ★ 2026-12-31 修（独立复核员报「6MB 尾窗」漏洞）：往前翻页（before>0）时窗口放大到整个文件，
+        #   否则翻到 6MB 之前就返回空（更早的消息还是看不到）；轮询（无 before）仍只读尾部 6MB，快。
+        _tail = 6 * 1024 * 1024
+        if before:
+            _tail = max(_tail, _sz)
+        with open(p, "rb") as f:
+            if _sz > _tail:
+                f.seek(_sz - _tail)
+                f.readline()            # 丢掉被截断的半行
+            _raw = f.read().decode("utf-8", "ignore")
+        for line in _raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                o = json.loads(line)
+            except Exception:                               # noqa: BLE001
+                continue
+            out.append(o)
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 读取失败", exc_info=True)
     # ★ 2026-12-22：把流式追加行（kind=patch）拼回它所属的那条消息
@@ -348,8 +366,10 @@ def recent(limit: int = 300, since: int = 0) -> list:
         merged.append(o)
     if since:
         merged = [o for o in merged if int(o.get("id") or 0) > int(since)]
+    if before:
+        merged = [o for o in merged if int(o.get("id") or 0) < int(before)]
     try:
-        limit = max(1, min(1000, int(limit)))
+        limit = max(1, min(3000, int(limit)))
     except Exception:                                       # noqa: BLE001
         limit = 300
     return merged[-limit:]
@@ -860,6 +880,15 @@ def respond(text: str, mentions=None, all_active: bool = False) -> list:
         m = next((x for x in roster() if x.get("name") == nm), {}) or {}
         post(nm, m.get("role") or "员工", "收到！", kind="ack", to="老板",
              color=str(m.get("color") or ""))
+    # ★ 2026-12-31（用户要求）：被 @ 的员工**不能只回「收到！」** —— 还要**另起一条**回应老板的
+    #   内容（我怎么理解 / 接下来怎么调整）；要主智能体协调的 → 主智能体偷听到就调度。
+    #   只对「被 @ 的人」做（没 @ 人的全员通知不刷屏）。
+    if names:
+        try:
+            from . import subagent as _sa_br
+            _sa_br.boss_reply_async([n for n in out if n != "主智能体"], text)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("collab_room boss_reply_async 失败", exc_info=True)
     return out
 
 
@@ -1935,7 +1964,9 @@ def meeting_history(mid: str, limit: int = 40) -> str:
         return ""
     rows = []
     try:
-        for r in recent(limit=1000):
+        # ★ 2026-12-31 修（回归核对员报：meeting_history 也受 recent 的 6MB 尾窗限制）：
+        #   before 传一个大数 → 窗口放大到整份文件（能查到老会议的发言）
+        for r in recent(limit=3000, before=10 ** 18):
             _mt = r.get("meta") if isinstance(r.get("meta"), dict) else {}
             if str(_mt.get("meeting_id") or "") != str(mid):
                 continue
