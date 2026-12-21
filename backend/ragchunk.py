@@ -106,32 +106,91 @@ def split_paragraphs(text: str) -> list:
     return [p for p in paras if p.strip()]
 
 
+def _map_positions(t: str, content: str) -> list:
+    """content 里每个字符 → 规范化原文 t 的下标（空白记 -1）。
+
+    content 是「按 t 切出来的段落用 \\n 拼起来」的串 —— 两者的**非空白字符
+    序列完全一致**，按顺序两指针匹配即可（O(n)）。
+    这一步是偏移回填的地基：content 上任意切片 [a,b) 都能直接换算回原文
+    text 偏移，不用再拿片段去 text.find()（重复片段会命错、跨 "\\n" 拼接
+    的片段原文里根本找不到 —— 就是 2026-12-22 修掉的偏移回填 bug）。
+    """
+    pos = [-1] * len(content)
+    i, n = 0, len(t)
+    for k, ch in enumerate(content):
+        if ch.isspace():
+            continue
+        while i < n and t[i].isspace():
+            i += 1
+        if i < n and t[i] == ch:
+            pos[k] = i
+            i += 1
+        else:
+            j = t.find(ch, i)
+            if j < 0:
+                continue
+            pos[k] = j
+            i = j + 1
+    return pos
+
+
+def _span_of(content: str, pos: list, a: int, b: int):
+    """content[a:b] → 原文 span (s, e)；切片全是空白时 (None, None)。
+
+    取「首个非空白字符的原文下标」→「末个非空白字符的原文下标 + 1」，
+    所以去空白后 text[s:e] == content[a:b] 恒成立。
+    """
+    f = a
+    while f < b and pos[f] < 0:
+        f += 1
+    l = b - 1
+    while l >= a and pos[l] < 0:
+        l -= 1
+    if f > l:
+        return None, None
+    return pos[f], pos[l] + 1
+
+
+def _layout(text: str) -> dict:
+    """统一布局：段落 + 内容串 + 原文偏移映射。
+
+    · paras   = split_paragraphs(t)
+    · content = "\\n".join(paras)（语义切块在它上面做，下标可切片）
+    · pos[k]  = content[k] 在原文 t 里的下标（空白 = -1）
+    · ranges  = 每段在 content 里的 [a, b)
+    · heads   = 每段是否标题开头
+    """
+    t = _norm(text)
+    paras = split_paragraphs(t)
+    content = "\n".join(paras)
+    pos = _map_positions(t, content)
+    heads, ranges, k = [], [], 0
+    for p in paras:
+        ranges.append((k, k + len(p)))
+        k += len(p) + 1
+        heads.append(_is_heading(p.split("\n")[0]))
+    return {"paras": paras, "heads": heads, "content": content,
+            "pos": pos, "ranges": ranges}
+
+
 def paragraph_spans(text: str) -> list:
     """段落 + 它在规范化文本里的字符偏移：[{"s","e","text","head"}]。
 
     s/e 是「首行起点 → 末行终点」（中间含换行/空行）。
     回定位校准：去掉所有空白后，`text[s:e]` 必须与段落文本**完全相等** ——
     这样一条引用能一路对回原文的具体位置，而不是"大概在某篇里"。
+
+    （2026-12-22 修复：偏移不再靠逐行 text.find 往后找 —— 重复行会命中
+    前面那一行；现在统一走 _layout() 的字符级映射。）
     """
-    t = _norm(text)
-    out, cur = [], 0
-    for p in split_paragraphs(t):
-        lines = [ln.strip() for ln in p.split("\n") if ln.strip()]
-        s0 = e0 = None
-        for ln in lines:
-            k = t.find(ln, cur)
-            if k < 0:
-                k = t.find(ln)
-            if k < 0:
-                continue
-            if s0 is None:
-                s0 = k
-            e0 = k + len(ln)
-            cur = e0
-        if s0 is None:
+    lay = _layout(text)
+    out = []
+    for j, p in enumerate(lay["paras"]):
+        a, b = lay["ranges"][j]
+        s, e = _span_of(lay["content"], lay["pos"], a, b)
+        if s is None:
             continue
-        out.append({"s": s0, "e": e0, "text": p,
-                    "head": _is_heading(lines[0]) if lines else False})
+        out.append({"s": s, "e": e, "text": p, "head": lay["heads"][j]})
     return out
 
 
@@ -173,11 +232,47 @@ def embed_texts(texts):
         return None
 
 
+def _split_long_spans(content: str, a: int, b: int, limit: int = TARGET) -> list:
+    """content[a:b] 按句末标点切成 <= limit 的片段 → [(text, sa, sb)]。
+
+    切法与 `_split_long()` 完全一致（直接复用它），区别是**同时给出每段
+    在 content 上的起止区间** —— 偏移由 _span_of 换算，不再拿片段去原文
+    text.find() 回填（2026-12-22 修的偏移 bug）：跨段落 "\n" 拼出的片段
+    原文里不存在；重复片段又会命中靠前的旧位置。
+    这里在 **content** 上 find 且游标单调前移（上一段尾之后只有空白），
+    不会命错。
+    """
+    sub = content[a:b]
+    out, cur = [], a
+    for seg in _split_long(sub, limit):
+        k = content.find(seg, cur, b)
+        if k < 0:
+            k = sub.find(seg)
+            if k < 0:
+                continue
+            k += a
+        out.append((seg, k, k + len(seg)))
+        cur = k + len(seg)
+    return out
+
+
+def _clean_chunks(chunks: list) -> list:
+    """去掉内部用的 _a/_b/_head 字段，只留对外的 text/i0/i1/sim/s/e。"""
+    for c in chunks:
+        c.pop("_a", None)
+        c.pop("_b", None)
+        c.pop("_head", None)
+    return chunks
+
+
 def semantic_chunks(text: str, paras=None, vecs=None) -> list:
     """按内容关联性切块。返回 [{"text","i0","i1","sim","s","e"}]。
 
     s/e = 这块在**规范化原文里的字符偏移**（首段起点 → 末段终点），
-    引用时用它回定位校准：去空白后 `text[s:e]` 必须与块文本完全相等。
+    **块文本就是原文严格切片 `text[s:e]`**（2026-12-22 起；去空白后自然还相等）。
+    引用回定位校准（deepread.calibrate_cites）拿 quote=块文本[:40] 在
+    `text[s:e]` 里 `find` 即可命中，不再回退 `_global_span` 的首次出现定位
+    （周期重复文本会因此误判「引文不在该块」）。
 
     · 语义相近（余弦 ≥ SIM_TH）且不超长 → 合并；
     · 语义一断 → 另起一块；
@@ -185,25 +280,51 @@ def semantic_chunks(text: str, paras=None, vecs=None) -> list:
     · 超长段落 → 按句拆（拆出的片段重新定位偏移）；
     · 尾巴太短 → **只有跟前一块同话题（sim ≥ SIM_TH）才并**，不跨话题硬并；
     · 没有向量后端 → 退回"按字数合并"（行为和旧版一致，不会崩）。
+
+    ⚠️ 2026-12-22 修复（偏移回填）：每个块都带着它在内容串 content 上的
+    [_a, _b) 区间，s/e 由 _layout() 的字符级映射直接换算 —— 不再事后
+    text.find(seg)（那是之前表格 / 中英混排 / 无标点长文偏移全错成
+    整篇 span 的根因）。
     """
     text = _norm(text)
     if not text.strip():
         return []
-    sp = None
+
     if paras is None:
-        sp = paragraph_spans(text)
-        paras = [x["text"] for x in sp]
-    if not paras:
-        return []
-    heads = [bool(x.get("head")) for x in sp] if sp else [False] * len(paras)
-    offs = [(x["s"], x["e"]) for x in sp] if sp else [(None, None)] * len(paras)
+        lay = _layout(text)
+        paras, heads = lay["paras"], lay["heads"]
+        content, pos, ranges = lay["content"], lay["pos"], lay["ranges"]
+    else:
+        paras = [p for p in (str(x) for x in paras) if p.strip()]
+        if not paras:
+            return []
+        content = "\n".join(paras)
+        pos = _map_positions(text, content)
+        heads, ranges, k = [], [], 0
+        for p in paras:
+            ranges.append((k, k + len(p)))
+            k += len(p) + 1
+            heads.append(_is_heading(p.split("\n")[0]))
+
+    def _pack_span(txt, i0, i1, sim, a, b, head=None):
+        s, e = _span_of(content, pos, a, b)
+        # 2026-12-22（监督员打回「_global_span 周期重复文本」项）：
+        # 块文本用**原文严格切片** text[s:e]。content 是 "\n".join(paras)，
+        # 多段/多句拼成一块时会带上原文里没有的 "\n"（4250 无标点样本 8/11 块如此）
+        # → deepread.calibrate_cites 的 quote=text[:40] 在原文块里 find 不到
+        #   → 回退 _global_span 的 ds.find() 取**首次**出现 → 误判「引文不在该块」。
+        # 用原文切片后 block.find(quote)==0（引用校准 8/8），
+        # 且「去空白后 text[s:e] == 块文本」的不变量不变（升级为逐字节相等）。
+        body = text[s:e] if s is not None else txt
+        return {"text": body, "i0": i0, "i1": i1, "sim": round(float(sim), 4),
+                "s": s, "e": e, "_a": a, "_b": b,
+                "_head": bool(heads[i0]) if head is None else bool(head)}
+
+    def _pack(txt, i0, i1, sim):
+        return _pack_span(txt, i0, i1, sim, ranges[i0][0], ranges[i1][1])
 
     if vecs is None and len(paras) > 1:
         vecs = embed_texts(paras)
-
-    def _pack(txt, i0, i1, sim):
-        return {"text": txt, "i0": i0, "i1": i1, "sim": round(float(sim), 4),
-                "s": offs[i0][0], "e": offs[i1][1]}
 
     # 没有向量（或只有一个段落）：按字数合并，保持旧行为
     if vecs is None or len(paras) <= 1:
@@ -213,12 +334,10 @@ def semantic_chunks(text: str, paras=None, vecs=None) -> list:
                 if cur:
                     out.append(_pack(cur, i0, i - 1, 0.0))
                     cur = ""
-                for seg in _split_long(p):
-                    nc = _pack(seg, i, i, 0.0)
-                    k = text.find(seg, offs[i][0] or 0)
-                    if k >= 0:
-                        nc["s"], nc["e"] = k, k + len(seg)
-                    out.append(nc)
+                a, b = ranges[i]
+                for k, (seg, sa, sb) in enumerate(_split_long_spans(content, a, b)):
+                    out.append(_pack_span(seg, i, i, 0.0, sa, sb,
+                                          head=(heads[i] and k == 0)))
                 i0 = i + 1
                 continue
             if cur and (len(cur) + len(p) + 1 > TARGET or heads[i]):
@@ -228,7 +347,7 @@ def semantic_chunks(text: str, paras=None, vecs=None) -> list:
                 cur = (cur + "\n" + p) if cur else p
         if cur:
             out.append(_pack(cur, i0, len(paras) - 1, 0.0))
-        return out
+        return _clean_chunks(out)
 
     mat = np.asarray(vecs, dtype=np.float32)
     out = []
@@ -261,18 +380,13 @@ def semantic_chunks(text: str, paras=None, vecs=None) -> list:
         # 尾巴合并条件永远成立，短尾段会被硬并进一个**不相干**的话题块。
         out.append(_pack("\n".join(cur_parts), i0, len(paras) - 1, cur_sim))
 
-    # 超长块按句拆（语义块偶尔会拼过头）；拆出来的片段重新定位偏移
+    # 超长块按句拆（语义块偶尔会拼过头）；拆出来的片段沿 content 区间下刀
     fixed = []
     for c in out:
         if len(c["text"]) > MAX_LEN:
-            base = c.get("s")
-            for seg in _split_long(c["text"]):
-                nc = _pack(seg, c["i0"], c["i1"], c["sim"])
-                if base is not None:
-                    k = text.find(seg, base, (c.get("e") or len(text)) + 1)
-                    if k >= 0:
-                        nc["s"], nc["e"] = k, k + len(seg)
-                fixed.append(nc)
+            for k, (seg, sa, sb) in enumerate(_split_long_spans(content, c["_a"], c["_b"])):
+                fixed.append(_pack_span(seg, c["i0"], c["i1"], c["sim"], sa, sb,
+                                        head=(c["_head"] and k == 0)))
         else:
             fixed.append(c)
 
@@ -280,13 +394,19 @@ def semantic_chunks(text: str, paras=None, vecs=None) -> list:
     merged = []
     for c in fixed:
         # 合并后不能超 MAX_LEN（复核 D10：628 字前块 + 14 字同话题尾 → 643 > 640）
-        if (merged and len(c["text"]) < MIN_LEN // 2
+        # 2026-12-22：「标题开头的短小节」不并（原来连「## 二、收尾」这种
+        # 短小节都并回上一块，标题硬边界被尾巴合并覆盖 —— verify 提示项）。
+        if (merged and not c.get("_head")
+                and len(c["text"]) < MIN_LEN // 2
                 and float(c.get("sim") or 0) >= SIM_TH
                 and len(merged[-1]["text"]) + len(c["text"]) + 1 <= MAX_LEN):
-            merged[-1]["text"] = merged[-1]["text"] + "\n" + c["text"]
             merged[-1]["i1"] = c["i1"]
-            if c.get("e") is not None:
-                merged[-1]["e"] = c["e"]
+            merged[-1]["_b"] = c["_b"]
+            # 块文本 = 合并后的**原文严格切片**（与 _pack_span 同口径；不再手工
+            # +"\n" 拼，也不再取 content 区间 —— 那会带原文没有的 "\n"）
+            merged[-1]["s"], merged[-1]["e"] = _span_of(
+                content, pos, merged[-1]["_a"], merged[-1]["_b"])
+            merged[-1]["text"] = text[merged[-1]["s"]:merged[-1]["e"]]
         else:
             merged.append(c)
 
@@ -295,28 +415,25 @@ def semantic_chunks(text: str, paras=None, vecs=None) -> list:
     sent = "。！？；!?;…”\"）)】」』"
     edge = []
     for c in merged:
-        if (edge and edge[-1]["text"].rstrip()
+        if (edge and not c.get("_head")
+                and edge[-1]["text"].rstrip()
                 and edge[-1]["text"].rstrip()[-1] not in sent):
-            edge[-1]["text"] = edge[-1]["text"] + "\n" + c["text"]
             edge[-1]["i1"] = c["i1"]
-            if c.get("e") is not None:
-                edge[-1]["e"] = c["e"]
+            edge[-1]["_b"] = c["_b"]
+            edge[-1]["s"], edge[-1]["e"] = _span_of(
+                content, pos, edge[-1]["_a"], edge[-1]["_b"])
+            edge[-1]["text"] = text[edge[-1]["s"]:edge[-1]["e"]]
         else:
             edge.append(c)
     refixed = []
     for c in edge:
         if len(c["text"]) > MAX_LEN:
-            base = c.get("s")
-            for seg in _split_long(c["text"]):
-                nc = _pack(seg, c["i0"], c["i1"], c["sim"])
-                if base is not None:
-                    k = text.find(seg, base, (c.get("e") or len(text)) + 1)
-                    if k >= 0:
-                        nc["s"], nc["e"] = k, k + len(seg)
-                refixed.append(nc)
+            for k, (seg, sa, sb) in enumerate(_split_long_spans(content, c["_a"], c["_b"])):
+                refixed.append(_pack_span(seg, c["i0"], c["i1"], c["sim"], sa, sb,
+                                          head=(c["_head"] and k == 0)))
         else:
             refixed.append(c)
-    return refixed
+    return _clean_chunks(refixed)
 
 
 def cluster_topics(vectors, threshold: float = TOPIC_TH) -> list:

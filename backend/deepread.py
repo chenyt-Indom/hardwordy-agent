@@ -47,6 +47,40 @@ _state = {"kb": blank_state("kb"), "mem": blank_state("mem")}
 
 
 # =====================================================================
+#  敏感内容过滤（私钥 / 云厂商密钥）—— 与 kb._chunk_text 同一份特征串
+# =====================================================================
+def _secret_marks():
+    """特征串清单直接引用 kb._SECRET_MARKS（单一来源，不另抄一份）。"""
+    marks = tuple(getattr(kb, "_SECRET_MARKS", ()) or ())
+    if not marks:                                   # kb 改了名也别静默失守
+        marks = ("BEGIN RSA PRIVATE KEY", "BEGIN PRIVATE KEY",
+                 "BEGIN OPENSSH PRIVATE KEY", "BEGIN EC PRIVATE KEY",
+                 "BEGIN DSA PRIVATE KEY", "BEGIN ENCRYPTED PRIVATE KEY",
+                 "SSH-RSA AAAA", "AKIA")
+    return tuple(str(m).upper() for m in marks if m)
+
+
+def is_secret_text(text):
+    """正文含私钥 / 密钥特征？—— deepread 入库路径（process_kb_doc）与 verify_kb 共用。
+
+    ★ 为何要有它：kb._chunk_text 的 _SECRET_MARKS 只覆盖 kb 自己的建索引路径；
+      deepread.process_kb_doc 直接走 ragchunk.semantic_chunks 切块，一路没过滤 →
+      含 BEGIN RSA PRIVATE KEY / AKIA 的文档照样进 kb_vec，kb.search 还能命中。
+    """
+    up = str(text or "").upper()
+    return any(m in up for m in _secret_marks())
+
+
+SECRET_SKIP_NOTE = "含私钥/密钥特征，已跳过不入索引"
+
+# 记忆库写入（memory._index_touch）与深度阅读（run_mem）的互斥 / 串行：
+#   · _mem_lock    串行化一切 mem_vec 写入（增量同步 / pending 判定）
+#   · _mem_active  记忆库深度阅读运行中 → 写入进 pending_write("mem")，不直接改表
+_mem_lock = threading.RLock()
+_mem_active = {"v": False}
+
+
+# =====================================================================
 #  状态
 # =====================================================================
 def set_state(kind, **kw):
@@ -207,6 +241,26 @@ def process_kb_doc(f):
     """
     text, note = kb.read_doc(f["path"])
     text = text or ""
+    if is_secret_text(text):
+        # ★ 修复 ①（P0 安全）：deepread 入库路径原先**没有**私钥/密钥过滤
+        #   （kb._SECRET_MARKS 只管 kb 自己的建索引路径）——含 BEGIN RSA PRIVATE KEY /
+        #   AKIA 的文档照样被切块、向量化、写进 kb_vec，kb.search 还能命中。
+        #   这里与 kb 口径一致：整篇跳过，不切块、不入向量库（kb_vec 一行都不留）。
+        old_rel = f.get("old_rel") or ""
+        if old_rel and old_rel != f["rel"]:
+            ragstore.kb_delete_doc(old_rel)
+        # 只留一条「0 块 + 已跳过」的指纹：sha1/mtime/size 与磁盘一致 → 下次 diff 归 unchanged，
+        # 不会每轮都当新文件反复处理；正文若被清干净（sha1 变）→ 走 changed 重新正常入库。
+        try:
+            ragstore.kb_put_doc(f["rel"], f["doc_id"], f["mtime"], f["size"],
+                                f["sha1"], [], None, topic="", chars=len(text),
+                                note=SECRET_SKIP_NOTE)
+        except Exception:                                        # noqa: BLE001
+            logger.warning("deepread 记敏感文档跳过指纹失败", exc_info=True)
+        logger.warning("deepread 跳过含私钥/密钥特征的文档（不切块、不入向量库）：%s",
+                       f["rel"])
+        return {"rel": f["rel"], "chunks": 0, "chars": len(text), "embedded": False,
+                "secret": True, "note": SECRET_SKIP_NOTE}
     chunks = ragchunk.semantic_chunks(text) if text.strip() else []
     chunks = [c for c in chunks if str(c.get("text") or "").strip()]
     texts = [str(c.get("text") or "") for c in chunks]
@@ -504,6 +558,9 @@ def verify_kb(sample=8):
         except Exception:                                        # noqa: BLE001
             lost.append(rel)
             continue
+        if is_secret_text(tx):
+            # 含私钥/密钥特征：按口径**有意不入索引**（0 块是对的），不算丢块
+            continue
         if (tx or "").strip():
             lost.append(rel)
     chk("有文字的文档都至少切出 1 块（防丢块静默通过）", not lost,
@@ -696,6 +753,11 @@ def run_kb(force=False, trigger="manual"):
             try:
                 r = process_kb_doc(f)
                 processed.append(r)
+                if r.get("secret"):
+                    # 含私钥/密钥特征 → 有意跳过（不算失败，不计入已读块数）
+                    steps.append({"kind": "skip", "label": f["rel"],
+                                  "text": r.get("note") or SECRET_SKIP_NOTE})
+                    continue
                 if r.get("error"):
                     steps.append({"kind": "error", "label": f["rel"],
                                   "text": "失败：%s" % r["error"], "red": True})
@@ -861,11 +923,20 @@ def verify_mem(sample=8):
         checks.append({"name": name, "ok": bool(ok), "detail": str(detail)[:200]})
 
     try:
+        from . import memory as _memory
         c = ragstore.conn()
-        with ragstore._lock:
-            rows = c.execute(
-                "SELECT key, scope, text, vec, dim, sha1 FROM mem_vec ORDER BY id"
-            ).fetchall()
+        # ⚠️ 2026-12-22：两张快照要在**同一把锁**下取（修并发写入时的「残留 1 条」误判）。
+        #   现在记忆写入的一整笔（改 long_term/short_term.json → 同步 mem_vec）都在
+        #   memory._MEM_LOCK 里完成；这里持同一把锁再读 mem_vec + 读当前记忆，
+        #   两边才是同一时刻的状态。否则「先读 mem_vec、后读记忆」中间夹进一次写入
+        #   （merge 把上一条改写成新 key）→ 旧 key 看着像"残留"，verify 假失败。
+        #   锁序：_MEM_LOCK → ragstore._lock（叶子），与写入路径一致。
+        with _memory._MEM_LOCK:
+            with ragstore._lock:
+                rows = c.execute(
+                    "SELECT key, scope, text, vec, dim, sha1 FROM mem_vec ORDER BY id"
+                ).fetchall()
+            items_snap = mem_items()
     except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "checks": [{"name": "读库", "ok": False, "detail": str(e)}],
                 "n": 0}
@@ -878,7 +949,7 @@ def verify_mem(sample=8):
     bad_sha = sum(1 for r in rows if ragstore.sha1_text(r[2] or "") != (r[5] or ""))
     chk("文本与 sha1 一一对应", bad_sha == 0, "不一致 %d 条" % bad_sha)
     try:
-        items = mem_items()
+        items = items_snap            # 与 rows 同一时刻取的快照（见上方 _MEM_LOCK 说明）
         keys = {it.get("key") for it in items}
         stale = [r[0] for r in rows if r[0] not in keys]
         chk("索引条目与当前记忆一致（无残留旧条目）", not stale,
@@ -949,55 +1020,297 @@ def qa_mem(top_n=8):
             "n": n, "hits": hits, "detail": detail}
 
 
+# =====================================================================
+#  记忆库：mem_vec 增量同步（② C1 / ③ C2 / ④ 并发互斥）
+# =====================================================================
+# ⚠️ 原来的做法：每次（run_mem / memory._index_touch）都 ragstore.mem_replace
+#    全表 DELETE 再全插 → 每条 id 全变、updated_at 全同；而且并发写入与 run_mem
+#    的快照互相覆盖（deep_jobs #80：残留 1 条 key → verify 失败）。
+# 现在统一走 mem_sync：
+#   · 未变化的条目（key / scope / 文本都没变、且已有向量）**原样保留**
+#     （id、updated_at 都不动）；
+#   · 变化的（文本改了 / scope 改了 / 之前没向量）→ UPDATE（id 不变，只刷新 updated_at）；
+#   · 新增 → INSERT；已移除 → DELETE（只删那一条，不整表清）；
+#   · force=True → 全部重新向量化并重写（真全量重算）；
+#   · 写入（memory._index_touch）与深度阅读（run_mem）用 _mem_lock 串行：
+#     deepread 运行期间写入 → 进 pending_write("mem")，由 run_mem 统一补（不丢、不覆盖）。
+#   · ⚠️ 锁序（2026-12-22 修 ABBA 死锁）：**memory._MEM_LOCK → _mem_lock**，全局只此一条。
+#     持 _mem_lock 时**一律不调 memory 模块**（mem_items() 等都在拿锁之前取好快照）；
+#     写入方（持 _MEM_LOCK）进来走 mem_sync_or_pending 时也是先 _MEM_LOCK 再 _mem_lock。
+#     ❌ 不要再写成「持 _mem_lock → 调 mem_items()」：复核员实测必现挂死（见 _mem_sync_locked）。
+def mem_busy():
+    """记忆库深度阅读是否正在跑（写入路径据此决定：直接增量同步 or 进 pending 队列）。
+
+    ⚠️ 2026-12-22（修 ABBA 死锁）：只读 _mem_active（_mem_lock 内维护的一个内存标志）。
+       原来这里持着 _mem_lock 又去拿 _lock（读 _state["running"]）→ 平添一条
+       _mem_lock → _lock 的锁边；现在全局锁序只有一条：**memory._MEM_LOCK → _mem_lock**。
+       「开始跑 / 跑完」分别由 deep_read_mem（置位）、run_mem（置位）、mem_finish（清位）
+       在 _mem_lock 内同步完成，不再借 _state["running"] 兜底。
+    """
+    return bool(_mem_active.get("v"))
+
+
+def _mem_rows():
+    """mem_vec 现状（按 id 升序）。"""
+    c = ragstore.conn()
+    with ragstore._lock:
+        return c.execute(
+            "SELECT id, key, scope, text, vec, dim, sha1, updated_at FROM mem_vec "
+            "ORDER BY id").fetchall()
+
+
+def _mem_plan(items, rows, force=False):
+    """比对「当前记忆条目」与「mem_vec 现状」→ 要增 / 要改 / 要删 / 原样保留。"""
+    cur, dup_ids = {}, []
+    for r in rows:
+        if r[1] in cur:
+            dup_ids.append(int(r[0]))          # 同 key 多行（历史遗留）→ 只留第一行
+        else:
+            cur[r[1]] = r
+    want = {}
+    for it in items or []:
+        k = str(it.get("key") or "")
+        if not k:
+            continue
+        want[k] = (str(it.get("sid") or it.get("level") or ""),
+                   str(it.get("text") or ""))
+    add, upd, keep = [], [], []
+    for k, (sc, txt) in want.items():
+        row = cur.get(k)
+        if row is None:
+            add.append(k)
+            continue
+        same = (str(row[3] or "") == txt and ragstore.sha1_text(txt) == (row[6] or "")
+                and str(row[2] or "") == sc and row[4] is not None
+                and int(row[5] or 0) > 0)
+        if force or not same:
+            upd.append(k)
+        else:
+            keep.append(k)
+    gone = [k for k in cur if k not in want]
+    return {"want": want, "add": add, "upd": upd, "keep": keep, "gone": gone,
+            "dup_ids": dup_ids}
+
+
+def _mem_apply_locked(plan, force=False, embed_fn=None):
+    """按 plan 增量落库（调用方必须已持 _mem_lock）。返回统计 dict。"""
+    want = plan["want"]
+    need = plan["add"] + plan["upd"]
+    out = {"ok": True, "items": len(want), "kept": len(plan["keep"]),
+           "added": len(plan["add"]), "changed": len(plan["upd"]),
+           "deleted": len(plan["gone"]), "dup_removed": len(plan["dup_ids"]),
+           "written": 0, "inserted": 0, "updated": 0, "embedded": False,
+           "force": bool(force), "skipped_no_backend": False, "error": ""}
+    if not need and not plan["gone"] and not plan["dup_ids"]:
+        return out                 # 没有任何变化：一个字节都不写（id / updated_at 全保留）
+    vecs = None
+    if need:
+        fn = embed_fn or ragchunk.embed_texts
+        vecs = fn([want[k][1] for k in need])
+        if vecs is not None and len(vecs) != len(need):
+            logger.warning("deepread mem_sync：向量数 %d ≠ 待写条目 %d，本次不写",
+                           len(vecs), len(need))
+            vecs = None
+        if vecs is None:
+            # 向量后端不可用 → 一条都不动（绝不先 DELETE 再不插，复核员 P1-1）
+            out.update(ok=False, skipped_no_backend=True,
+                       error="向量后端不可用，mem_vec 原样保留（未删未写）")
+            return out
+    now = time.time()
+    upd_set = set(plan["upd"])
+    c = ragstore.conn()
+    with ragstore._lock:
+        try:
+            for k in plan["gone"]:
+                c.execute("DELETE FROM mem_vec WHERE key=?", (k,))
+            if plan["dup_ids"]:
+                c.executemany("DELETE FROM mem_vec WHERE id=?",
+                              [(i,) for i in plan["dup_ids"]])
+            for i, k in enumerate(need):
+                sc, txt = want[k]
+                v = np.asarray(vecs[i], dtype=np.float32).reshape(-1)
+                blob = ragstore.pack_vec(v)
+                sha = ragstore.sha1_text(txt)
+                dim = int(v.shape[0])
+                if k in upd_set:
+                    # 保持 id 不变（只刷新 updated_at / 向量 / 文本）
+                    c.execute(
+                        "UPDATE mem_vec SET scope=?, text=?, vec=?, dim=?, sha1=?, "
+                        "updated_at=? WHERE key=?",
+                        (sc, txt, blob, dim, sha, now, k))
+                    out["updated"] += 1
+                else:
+                    c.execute(
+                        "INSERT INTO mem_vec(key, scope, text, vec, dim, sha1, updated_at) "
+                        "VALUES(?,?,?,?,?,?,?)", (k, sc, txt, blob, dim, sha, now))
+                    out["inserted"] += 1
+            c.commit()
+            out["written"] = len(need)
+            out["embedded"] = bool(need)
+        except Exception as e:                                   # noqa: BLE001
+            logger.warning("deepread mem_sync 写 SQLite 失败", exc_info=True)
+            try:
+                c.rollback()
+            except Exception:                                    # noqa: BLE001
+                pass
+            out.update(ok=False, written=0, inserted=0, updated=0, error=str(e))
+    return out
+
+
+def _mem_empty_sync(force=False, error=""):
+    """没跑成同步时的统计骨架（字段与 _mem_apply_locked 返回一致）。"""
+    return {"ok": False, "items": 0, "kept": 0, "added": 0, "changed": 0,
+            "deleted": 0, "dup_removed": 0, "written": 0, "inserted": 0,
+            "updated": 0, "embedded": False, "force": bool(force),
+            "skipped_no_backend": False, "error": error}
+
+
+def _mem_sync_locked(force=False, items=None, embed_fn=None):
+    """增量同步（调用方必须已持 _mem_lock）。
+
+    ⚠️ 2026-12-22（修 ABBA 死锁）：`items` **必须由调用方在拿 _mem_lock 之前**取好。
+       本函数持 _mem_lock 时**绝不**调 memory 模块（mem_items() 会拿 memory._MEM_LOCK）——
+       否则和记忆写入路径（持 _MEM_LOCK → _index_touch → mem_sync_or_pending 要 _mem_lock）
+       锁序反转，必现挂死（复核员栈：deepread.py:1146 mem_items → memory.py:110 _MEM_LOCK
+        vs memory.py:282 _index_touch → deepread.py:1164 _mem_lock）。
+       真拿到 None 也不回退到 mem_items()：宁可不写（返回 ok=False），绝不重新造出死锁。
+    """
+    if items is None:
+        logger.warning("deepread mem_sync：未在锁外取记忆快照（items=None），本次不写")
+        return _mem_empty_sync(force, "items 未在锁外取快照：拒绝在持 _mem_lock 时调用 memory")
+    plan = _mem_plan(items, _mem_rows(), force=force)
+    return _mem_apply_locked(plan, force=force, embed_fn=embed_fn)
+
+
+def mem_sync(force=False, items=None, embed_fn=None):
+    """把记忆条目**增量**同步进 mem_vec（未变化的保留原 id / updated_at）。
+
+    ⚠️ 锁序（2026-12-22 修 ABBA 死锁）：全局统一 **memory._MEM_LOCK → _mem_lock**。
+       `mem_items()` 一律在 `with _mem_lock:` **之前**调用（此时不持任何锁）；
+       拿到 _mem_lock 之后只做 SQLite / 向量计算，不再回头调 memory 模块。
+    """
+    if items is None:
+        items = mem_items()           # ← 在 _mem_lock 之外（会进 memory 模块拿 _MEM_LOCK）
+    with _mem_lock:
+        return _mem_sync_locked(force=force, items=items, embed_fn=embed_fn)
+
+
+def mem_sync_or_pending():
+    """记忆写入路径（memory._index_touch）调用：与深度阅读互斥，不丢、不覆盖。
+
+    · 记忆库深度阅读运行中 → 写入进 pending_write("mem") 待补队列（由 run_mem 在
+      核对前后统一 mem_sync）；**不再**直接改 mem_vec（那就是 #80 残留的根因）；
+    · 空闲 → 当场增量同步（只重算变化的条目；没变化就一个字节都不写）。
+
+    ⚠️ 锁序（2026-12-22 修 ABBA 死锁）：**先 memory._MEM_LOCK → 再 _mem_lock**。
+       调用方（memory 的 @_locked 写函数）本来就持着 _MEM_LOCK（RLock，可重入）；
+       这里在 _MEM_LOCK 内取快照（保证快照就是最新记忆，不被别的写入插队），
+       进了 `with _mem_lock:` 之后只落库、不再调 memory —— 与 deepread 侧
+       （mem_sync：锁外取快照 → 只拿 _mem_lock）同向；
+       原来那条「持 _mem_lock 时去拿 _MEM_LOCK」的反向边被彻底删掉，环没了。
+    """
+    from . import memory as _memory
+    with _memory._MEM_LOCK:           # ① 先 memory 锁（_mem_lock 永远排在它后面）
+        items = mem_items()           # 快照：_MEM_LOCK 内、_mem_lock 之外（同线程 RLock 可重入）
+        with _mem_lock:               # ② 再 _mem_lock
+            if mem_busy():
+                ragstore.pending_add("mem", {"src": "index_touch"})
+                return {"ok": True, "pending": True}
+            return _mem_sync_locked(force=False, items=items)
+
+
+def mem_finish():
+    """run_mem 收尾：解除「运行中」标志，并把最后窗口里进来的 pending 写入补掉。
+
+    返回 {"drained": 补了几条 pending, "written": 补写了几条向量}。
+    解除标志之后，新写入会走「当场增量同步」（不经 pending），所以调用方若发现
+    drained>0，可以再核对一次拿到收敛后的结果。
+
+    ⚠️ 锁序（修 ABBA 死锁）：
+       · 清 `_mem_active` 只拿 _mem_lock、瞬时完成（先放开写入方，不让它堵在锁上）；
+       · 补写走 **memory._MEM_LOCK → _mem_lock**（与写入路径同序、与 mem_sync_or_pending
+         同一套顺序）；快照 mem_items() 在 _mem_lock 之外取，持 _mem_lock 时不再调 memory。
+    """
+    out = {"drained": 0, "written": 0}
+    with _mem_lock:
+        _mem_active["v"] = False
+    from . import memory as _memory
+    for _r in range(3):          # 最多转 3 轮：补的过程中又进来 pending 就再补一轮
+        with _memory._MEM_LOCK:
+            left = ragstore.pending_take("mem")
+            if not left:
+                break
+            try:
+                items = mem_items()      # _MEM_LOCK 内、_mem_lock 之外（同线程 RLock 可重入）
+                with _mem_lock:
+                    st = _mem_sync_locked(force=False, items=items)
+                out["drained"] += len(left)
+                out["written"] += int(st.get("written") or 0)
+            except Exception:                                    # noqa: BLE001
+                logger.warning("deepread mem 收尾补写失败", exc_info=True)
+            finally:
+                ragstore.pending_done([p["id"] for p in left if p.get("id")])
+    return out
+
+
 def run_mem(force=False, trigger="manual"):
     t0 = time.time()
     job = ragstore.job_start("mem")
     steps = []
     set_state("mem", running=True, phase="收集记忆条目", trigger=trigger,
               started_at=t0, finished_at=0.0, error="", result=None)
+    with _mem_lock:
+        _mem_active["v"] = True      # ④ 运行期间：记忆写入进 pending 队列（不直接改 mem_vec）
     try:
         items = mem_items()
         texts = [str(it.get("text") or "") for it in items]
         chars = sum(len(t) for t in texts)
         sug, why = suggest_subagent(len(items), chars, "mem")
         steps.append({"kind": "plan", "label": "收集记忆条目",
-                      "text": "长期 + 短期共 %d 条 / %d 字" % (len(items), chars)})
+                      "text": "长期 + 短期共 %d 条 / %d 字%s" % (
+                          len(items), chars, "（force：全量重算）" if force else "")})
 
         set_state("mem", phase="向量化", step=1, total_steps=4)
-        vecs = ragchunk.embed_texts(texts) if texts else None
-        n = ragstore.mem_replace(
-            [{"key": it.get("key"), "scope": (it.get("sid") or it.get("level") or ""),
-              "text": it.get("text")} for it in items], vecs)
-        steps.append({"kind": "embed", "label": "向量化",
-                      "text": "写入 %d 条向量（%s）" % (
-                          n, "已向量化" if vecs is not None else "无向量后端")})
+        # ② C1：增量同步 —— 未变化的条目保留原 id / updated_at，只写变化项（增/改/删）
+        # ③ C2：force=True → 全部重新向量化并重写（真全量重算，不再是个空参数）
+        sync = mem_sync(force=force, items=items)
+        n = int(sync.get("written") or 0)
+        if sync.get("skipped_no_backend"):
+            steps.append({"kind": "error", "label": "向量化",
+                          "text": "向量后端不可用：mem_vec 原样保留（未删未写）", "red": True})
+        else:
+            steps.append({"kind": "embed", "label": "向量化",
+                          "text": "增量写入 %d 条（新增 %d / 更新 %d）/ 原样保留 %d / 删除 %d%s" % (
+                              n, int(sync.get("inserted") or 0), int(sync.get("updated") or 0),
+                              int(sync.get("kept") or 0), int(sync.get("deleted") or 0),
+                              "（force：全量重算）" if force else "")})
 
         groups = []
-        if vecs is not None and len(vecs):
-            try:
-                groups = ragchunk.group_similar(vecs, 0.86)
-            except Exception:                                    # noqa: BLE001
-                groups = []
+        try:
+            # 相似重复检测用库里现成的向量（增量时没全量重算，不能再用 embed 的返回值）
+            _mi, _mm = ragstore.mem_load()
+            if _mm is not None and len(_mi):
+                groups = ragchunk.group_similar(_mm, 0.86)
+                items, texts = _mi, [str(it.get("text") or "") for it in _mi]
+        except Exception:                                        # noqa: BLE001
+            groups = []
         dup = [{"keys": [items[i].get("key") for i in g],
                 "text": (texts[g[0]] or "")[:40]} for g in groups[:10]]
 
-        # 更新期间新写入的记忆：先补一次，再核对（复核 D4）
+        # 更新期间新写入的记忆（④：运行中写入进 pending_write，不再直接改 mem_vec）
+        # → 先按最新记忆增量补一次，再核对（复核 D4）
         pend = ragstore.pending_take("mem")
         if pend:
             try:
-                items = mem_items()
-                texts = [str(it.get("text") or "") for it in items]
-                chars = sum(len(t) for t in texts)
-                v2 = ragchunk.embed_texts(texts) if texts else None
-                n = ragstore.mem_replace(
-                    [{"key": it.get("key"),
-                      "scope": (it.get("sid") or it.get("level") or ""),
-                      "text": it.get("text")} for it in items], v2)
+                s2 = mem_sync(force=False)
                 steps.append({"kind": "pending", "label": "补处理更新期间的新写入",
-                              "text": "补了 %d 条待处理写入，现共 %d 条" % (len(pend), n)})
+                              "text": "补了 %d 条待处理写入：写入 %d 条 / 原样保留 %d 条 / 现共 %d 条" % (
+                                  len(pend), int(s2.get("written") or 0),
+                                  int(s2.get("kept") or 0), int(s2.get("items") or 0))})
             except Exception:                                    # noqa: BLE001
                 logger.warning("deepread 补处理 mem pending 失败", exc_info=True)
-            ragstore.pending_done([p["id"] for p in pend if p.get("id")])
+            finally:
+                ragstore.pending_done([p["id"] for p in pend if p.get("id")])
 
         set_state("mem", phase="核对向量", step=2)
         ver = verify_mem()
@@ -1012,17 +1325,19 @@ def run_mem(force=False, trigger="manual"):
         late = ragstore.pending_take("mem")
         if late:
             try:
-                items = mem_items()
-                texts = [str(it.get("text") or "") for it in items]
-                chars = sum(len(t) for t in texts)
-                v3 = ragchunk.embed_texts(texts) if texts else None
-                n = ragstore.mem_replace(
-                    [{"key": it.get("key"),
-                      "scope": (it.get("sid") or it.get("level") or ""),
-                      "text": it.get("text")} for it in items], v3)
-                ragstore.pending_done([p["id"] for p in late if p.get("id")])
+                s3 = {}
+                got, cur = 0, late
+                for _r in range(3):               # 最多转 3 轮，直到队列清空
+                    if not cur:
+                        break
+                    got += len(cur)
+                    s3 = mem_sync(force=False)
+                    ragstore.pending_done([p["id"] for p in cur if p.get("id")])
+                    cur = ragstore.pending_take("mem")
                 steps.append({"kind": "pending", "label": "补处理核对期间的新写入",
-                              "text": "补了 %d 条" % len(late)})
+                              "text": "补了 %d 条待处理写入：写入 %d 条 / 原样保留 %d 条" % (
+                                  got, int(s3.get("written") or 0),
+                                  int(s3.get("kept") or 0))})
                 from . import memvec
                 memvec.rebuild()
                 ver = verify_mem()
@@ -1030,13 +1345,32 @@ def run_mem(force=False, trigger="manual"):
             except Exception:                                    # noqa: BLE001
                 logger.warning("deepread 补处理 mem late pending 失败", exc_info=True)
 
+        ok = bool(ver.get("ok")) and (not qa.get("n") or float(qa.get("recall") or 0) >= 0.6)
         res = {"kind": "mem", "trigger": trigger, "force": bool(force),
-               "items": len(items), "written": n, "chars": chars,
-               "dup_groups": dup, "verify": ver, "qa": qa,
+               "ok": bool(ok), "items": len(items), "written": n, "chars": chars,
+               "sync": sync, "dup_groups": dup, "verify": ver, "qa": qa,
                "suggest_subagent": bool(sug), "subagent_reason": why,
                "ms": int((time.time() - t0) * 1000),
                "finished_at": time.time()}
-        ok = bool(ver.get("ok")) and (not qa.get("n") or float(qa.get("recall") or 0) >= 0.6)
+        # ④ 收尾：解除互斥 + 补掉最后窗口里进来的 pending 写入；
+        #    真补过写入 → 再核对一次（否则结果里留着的是补写前那份「有残留」的旧核对）
+        tail = mem_finish()
+        if int(tail.get("drained") or 0) > 0:
+            steps.append({"kind": "pending", "label": "收尾补写",
+                          "text": "收尾补了 %d 条待处理写入（写入 %d 条），并重新核对" % (
+                              tail.get("drained", 0), tail.get("written", 0))})
+            try:
+                from . import memvec
+                memvec.rebuild()
+            except Exception:                                    # noqa: BLE001
+                logger.warning("deepread 收尾同步 memvec 索引失败", exc_info=True)
+            ver = verify_mem()
+            qa = qa_mem()
+            ok = bool(ver.get("ok")) and (
+                not qa.get("n") or float(qa.get("recall") or 0) >= 0.6)
+            res.update(verify=ver, qa=qa, ok=bool(ok),
+                       written=int(res.get("written") or 0) + int(tail.get("written") or 0),
+                       tail_drained=int(tail.get("drained") or 0))
         ragstore.job_finish(job, ok, res, "" if ok else "向量核对未通过")
         sandbox_record("mem", trigger, t0, steps,
                        artifacts=[{"type": "report", "title": "记忆库深度阅读",
@@ -1053,22 +1387,41 @@ def run_mem(force=False, trigger="manual"):
                                  "red": True}])
         set_state("mem", running=False, phase="failed", finished_at=time.time(),
                   last_ok=False, error=str(e))
+        mem_finish()             # ④ 异常出口也要解除互斥（否则后续写入会一直进 pending 没人补）
         return {"ok": False, "error": str(e)}
 
 
 def deep_read_mem(force=False, trigger="manual", blocking=False):
-    """记忆库深度阅读。blocking=True 时同步跑完返回结果。"""
+    """记忆库深度阅读。blocking=True 时同步跑完返回结果。
+
+    ⚠️ 2026-12-22（修 ABBA 死锁）：`mem_busy()` 现在只看 `_mem_active`，
+       所以这里「置 running=True」之后**立刻**在 _mem_lock 内置 `_mem_active=True`
+       （两把锁不嵌套：先放 _lock 再拿 _mem_lock），
+       保证从这一刻起记忆写入都走 pending，不存在「已 running 但还不算 busy」的缝。
+    """
     with _lock:
         if _state["mem"].get("running"):
             return {"ok": False, "busy": True, "status": dict(_state["mem"])}
         _state["mem"].update(running=True, phase="启动", trigger=trigger,
                              started_at=time.time(), finished_at=0.0,
                              error="", result=None)
-    if blocking:
-        return run_mem(force=force, trigger=trigger)
-    t = threading.Thread(target=run_mem, kwargs={"force": force, "trigger": trigger},
-                         daemon=True, name="deepread-mem")
-    t.start()
+    with _mem_lock:
+        _mem_active["v"] = True       # 与 running=True 同步置位：写入方从这一刻起进 pending
+    try:
+        if blocking:
+            return run_mem(force=force, trigger=trigger)
+        t = threading.Thread(target=run_mem, kwargs={"force": force, "trigger": trigger},
+                             daemon=True, name="deepread-mem")
+        t.start()
+    except Exception as e:                                       # noqa: BLE001
+        logger.warning("启动记忆库深度阅读失败", exc_info=True)
+        try:
+            mem_finish()              # 起不来也要把互斥标志放掉，否则写入永远进 pending
+        except Exception:                                        # noqa: BLE001
+            logger.debug("silent-except", exc_info=True)
+        set_state("mem", running=False, phase="failed", finished_at=time.time(),
+                  error=str(e))
+        raise
     return {"ok": True, "started": True, "status": status("mem")}
 
 

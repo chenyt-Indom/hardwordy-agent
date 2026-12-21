@@ -10599,14 +10599,25 @@ async def chat(req: ChatRequest,
                 "workspace_move", "workspace_run", "run_python",
                 "save_file", "library", "github_push",
             }
+            # ★ 2026-12-22（用户要求：子智能体要能同时执行）：「派活类」工具**不吃**整轮串行
+            #   —— 同一轮里发的多个 spawn_subagents / add_work 必须同时开跑，
+            #   不能被同轮的 run_python / workspace_write 连累成一个跑完再跑下一个。
+            _DISPATCH_TOOLS = {"spawn_subagents", "add_work"}
             _serial = any(n in _SERIAL_TOOLS for n, _a in calls)
             if _serial and len(calls) > 1:
                 yield json.dumps({"note": "本轮有写文件/切项目这类操作，按顺序执行"}) + "\n"
 
             async def _run_serial():
                 out = []
+                _dis = [i for i, (n, _a) in enumerate(calls) if n in _DISPATCH_TOOLS]
                 for _i, (_n, _a) in enumerate(calls):
+                    if _i in _dis:
+                        continue            # 派活类：放到下面一起并行开跑
                     out.append(await _run_one(_i, _n, _a))
+                if _dis:
+                    # 派活类工具之间互不依赖 → 同时开跑（结果仍按原顺序合并）
+                    out.extend(await asyncio.gather(
+                        *[_run_one(i, calls[i][0], calls[i][1]) for i in _dis]))
                 return out
 
             if len(calls) > 1 and not _serial:
@@ -15923,20 +15934,6 @@ def rag_deep_read_all(body: dict = None):
     kb_res = deepread.deep_read_kb(force=force, trigger=trigger)
     mem_res = deepread.deep_read_mem(force=force, trigger=trigger)
     return {"ok": True, "kb": kb_res, "mem": mem_res}
-
-
-@app.post("/api/rag/reindex_all")
-def rag_reindex_all():
-    """【统一·重建索引】知识库强制全量重建 + 记忆库重建，一次搞定。
-
-    先 kb.reindex(force=True) 拿统计，再 memvec.rebuild() 重建记忆向量索引，
-    返回两边的 stats 和知识库最新 index_status()。
-    """
-    from . import memvec
-    kb_stats = kb.reindex(force=True)
-    mem_stats = memvec.rebuild()
-    return {"ok": bool(kb_stats.get("ok")), "kb": kb_stats,
-            "mem": mem_stats, "status": kb.index_status()}
 
 
 @app.get("/api/rag/deep_status_all")

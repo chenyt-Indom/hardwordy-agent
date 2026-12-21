@@ -323,8 +323,116 @@ def save_document(name: str, content: str) -> dict:
     os.makedirs(os.path.dirname(path) or KB_DIR, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
-    return {"id": _doc_id(path), "rel": rel, "filename": os.path.basename(rel),
-            "size": len(content), "updated_at": os.path.getmtime(path)}
+    _text_cache.pop(os.path.abspath(path), None)   # ★ 覆盖写入要清缓存（和 save_bytes 一致）
+    out = {"id": _doc_id(path), "rel": rel, "filename": os.path.basename(rel),
+           "size": len(content), "updated_at": os.path.getmtime(path)}
+    out.update(_index_after_write(path))           # ★ 2026-12-22（C8）：写入即入索引
+    return out
+
+
+def _indexable_rel(rel: str) -> bool:
+    """这篇文档会不会进检索 / 深度阅读（和 _iter_docs 同一套跳过规则）。"""
+    if not rel or _is_hidden(rel):
+        return False
+    if rel.lower().endswith(".json"):
+        return False
+    return os.path.splitext(rel)[1].lower() not in _DENY_EXT
+
+
+def _fill_index_gaps() -> int:
+    """内存索引缺了磁盘上还有的文档（还没被深度阅读过的）→ 增量补建，别让它们查不到。
+
+    为什么要有这一步：写入即入索引走的是 SQLite（kb_vec）→ reload_from_store，
+    而 SQLite 里只有「深度阅读读过」的文档。全新库里第一次上传时若不补，
+    内存索引就只剩刚存的那一篇，之前放在目录里的其他文档会查不到。
+    _build_index 是增量的：已经在索引里的（含刚从 SQLite 载入的）按 mtime/size 复用，
+    只给缺的那几篇重切 + 向量化。
+    """
+    try:
+        with _idx_lock:
+            have = {str(f.get("rel") or "") for f in (_idx.get("files") or {}).values()}
+        missing = [rel for _did, rel, _p, _m, _s in _doc_scan() if rel not in have]
+        if not missing:
+            return 0
+        _build_index()
+        return len(missing)
+    except Exception:                                        # noqa: BLE001
+        logger.debug("补建知识库索引缺档失败", exc_info=True)
+        return 0
+
+
+def _index_after_write(path: str) -> dict:
+    """★ 2026-12-22（C8 跨库不一致修复）：写入即入索引 —— 存完立刻能被搜到。
+
+    问题（交叉验证 C8）：save_document / save_bytes 只把文件落盘、不入索引，
+    新存的文档 kb.search 0 命中，要等下一次「深度阅读」才进库。
+
+    做法（和 memory._write_json → _index_touch 同一套思路：在写入口收口）：
+      ① 直接调 deepread.process_kb_doc —— 和深度阅读**同一套**语义切块（带 s/e 偏移）、
+         同一套向量化、同一个 ragstore.kb_put_doc：**整篇替换**（先按 rel 删旧块再写新块）
+         → 重复写同一篇不会产生重复块；
+      ② kb_files 里记的指纹（sha1 = 文件字节 sha1 / mtime / size）就是磁盘真值，
+         和深度阅读自己写的一模一样 → deepread.diff_kb 之后看这篇是「没变」，
+         指纹没被伪造，也不会让深度阅读误判成「没读过」；
+      ③ apply_kb_topics() 补归类标签（和深度阅读流程一致，否则 verify 的
+         「每块都有归类标签」会挂）；
+      ④ reload_from_store() 把内存检索索引换成 SQLite 最新那份 → 立刻搜得到。
+
+    两道「不入索引」的护栏（原来只有建索引那条路有，写入这条路没有）：
+      · 扩展名 / 隐藏文件：_indexable_rel() 直接挡（.pem/.key/.json/_ 开头…不进索引）；
+      · 正文含私钥/密钥特征：交给 deepread.process_kb_doc 统一判（和深度阅读同一口径，
+        返回 secret=True → 不切块、不入 kb_vec，只记一条 0 块「已跳过」指纹）。
+
+    任何失败都**不影响存盘**（写盘已经成功了）：返回 index_synced=False + index_note。
+    """
+    out = {"index_synced": False, "index_chunks": 0, "index_note": ""}
+    try:
+        rel = _rel(path)
+        if not _indexable_rel(rel):
+            out["index_note"] = "按规则不进索引（_ 开头 / .json / 密钥等扩展名）"
+            return out
+        if not os.path.isfile(path):
+            out["index_note"] = "文件不存在"
+            return out
+        from . import deepread, ragstore
+        st = os.stat(path)
+        f = {"rel": rel, "doc_id": _doc_id(path), "path": path,
+             "mtime": float(st.st_mtime), "size": int(st.st_size),
+             "sha1": ragstore.sha1_file(path)}
+        r = deepread.process_kb_doc(f)          # 语义切块 + 向量 + kb_put_doc（整篇替换）
+        if r.get("error"):
+            out["index_note"] = str(r.get("error"))
+            # 向量后端不可用 → 整库退化为纯关键词索引时至少还能按关键词搜到；
+            # 已经有向量的库不动（混合模式下无向量的块会被丢，不硬塞）。
+            try:
+                if _idx.get("vectors") is None:
+                    _build_index()
+            except Exception:                                # noqa: BLE001
+                logger.debug("写入后退化关键词索引失败", exc_info=True)
+            return out
+        if r.get("secret"):
+            # 含私钥/密钥特征：deepread.process_kb_doc 已按统一口径（kb._SECRET_MARKS）
+            # 跳过 —— 不切块、不入 kb_vec，只记一条 0 块「已跳过」指纹。这里照实回报，
+            # 不算已入索引；下面 reload 仍要做（万一这篇以前有旧块，已被清掉）。
+            out["index_note"] = str(r.get("note") or "含私钥/密钥特征，已跳过不入索引")
+        else:
+            out["index_synced"] = True
+            out["index_chunks"] = int(r.get("chunks") or 0)
+            try:
+                _apply = getattr(deepread, "apply_kb_topics", None)
+                if callable(_apply):
+                    _apply()                                 # 和深度阅读一致：补归类标签
+            except Exception:                                # noqa: BLE001
+                logger.debug("写入后归类失败（不影响检索）", exc_info=True)
+        rs = reload_from_store()
+        if not rs.get("ok"):
+            out["index_note"] = out["index_note"] or (
+                "向量库同步失败：%s" % (rs.get("error") or ""))
+        _fill_index_gaps()
+    except Exception as e:                                   # noqa: BLE001
+        logger.warning("写入后同步索引失败（文档已存盘，不影响使用）", exc_info=True)
+        out["index_note"] = str(e)[:200]
+    return out
 
 
 def save_bytes(name: str, data: bytes) -> dict:
@@ -346,10 +454,12 @@ def save_bytes(name: str, data: bytes) -> dict:
         f.write(data)
     _text_cache.pop(os.path.abspath(path), None)   # 覆盖了旧文件要清缓存
     text, note = read_doc(path)
-    return {"id": _doc_id(path), "rel": rel, "filename": os.path.basename(rel),
-            "size": len(data),
-            "chars": len(text), "indexed": bool(text.strip()), "note": note,
-            "updated_at": os.path.getmtime(path)}
+    out = {"id": _doc_id(path), "rel": rel, "filename": os.path.basename(rel),
+           "size": len(data),
+           "chars": len(text), "indexed": bool(text.strip()), "note": note,
+           "updated_at": os.path.getmtime(path)}
+    out.update(_index_after_write(path))           # ★ 2026-12-22（C8）：写入即入索引
+    return out
 
 
 def delete_document(name: str) -> bool:

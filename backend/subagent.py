@@ -712,6 +712,13 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
                 _st = str(v.get("state") or "?")
                 _by[_st] = _by.get(_st, 0) + 1
         lines.append("· 进度板：" + "，".join("%s %d" % (k, n) for k, n in _by.items()))
+        # ★ 2026-12-22（主智能体开会定论）：只给计数看不到 error 是谁的（13 人盲查一轮）
+        _nd = [v for v in bd.values() if isinstance(v, dict)
+               and str(v.get("state") or "?") != "done"]
+        if _nd:
+            lines.append("· 非 done 条目：" + "；".join(
+                "%s=%s" % (v.get("name") or v.get("id") or "?", v.get("state") or "?")
+                for v in _nd[:10]))
     with _STAFF_LOCK:
         _ld = [dict(v, name=k) for k, v in _LOADS.items()]
         _al = [a for a in _ALERTS if not a.get("handled")]

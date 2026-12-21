@@ -267,23 +267,23 @@ def _index_touch():
         memvec.touch()
     except Exception:
         logger.debug("silent-except", exc_info=True)
-    # ★ 2026-12-22（补上一轮遗漏）：记忆写入后同步 deepread 的 mem_vec 表 ——
-    #   写记忆不经过深度阅读时 mem_vec 不会更新，verify_mem 会报「残留旧条目 / 缺向量」。
-    #   只重算向量（不跑分类 / 不调 LLM）；任何失败都不影响记忆本身。
+    # ★ 2026-12-22（修 C1 / C2 / ④ 并发残留 #80）：统一交给 deepread.mem_sync_or_pending()。
+    #   原来这里每次写入都 ragstore.mem_replace(全部条目) —— 全表 DELETE 再全插
+    #   （mem_vec 的 id 全变、updated_at 全同 = C1）；深度阅读（记忆库）运行期间这么写
+    #   还会和 run_mem 的快照互相覆盖（deep_jobs #80：残留 key 2e152869ac6fdf88 →
+    #   verify「无残留旧条目」失败 → 整轮判 failed）。
+    #   现在：空闲 → 增量同步（只重算变化的条目，未变化的保留原 id / updated_at）；
+    #        深度阅读运行中 → 进 pending_write("mem") 待补队列，由 run_mem 统一补
+    #        （在 deepread._mem_lock 里判定，不丢、不覆盖）；
+    #        向量后端不可用 → 一条都不动（不删不写）。
+    #   ⚠️ 锁序（2026-12-22 修 ABBA 死锁）：调用方（@_locked 写函数）此刻**持着 _MEM_LOCK**；
+    #      deepread.mem_sync_or_pending() 内部也是「先 _MEM_LOCK → 再 _mem_lock」，
+    #      且持 _mem_lock 时不再回头调 memory 模块 —— 全局锁序只有
+    #      **_MEM_LOCK → _mem_lock** 这一条，不会再和 deepread 侧成环。
+    #   任何失败都不影响记忆本身的读写。
     try:
-        from . import deepread, ragstore, ragchunk
-        _items = deepread.mem_items()
-        _texts = [str(it.get("text") or "") for it in _items]
-        _vecs = ragchunk.embed_texts(_texts) if _texts else None
-        # ★ 2026-12-22（复核员 P1-1）：向量后端不可用时 embed_texts 返回 None ——
-        #   mem_replace(items, None) 会先 DELETE 再一条不插 → 把 mem_vec 全清空。
-        #   所以 None 直接不写（保留旧数据）。
-        if _vecs is None:
-            logger.debug("memory 同步 mem_vec 跳过：向量后端不可用")
-            return
-        ragstore.mem_replace(
-            [{"key": it.get("key"), "scope": (it.get("sid") or it.get("level") or ""),
-              "text": it.get("text")} for it in _items], _vecs)
+        from . import deepread
+        deepread.mem_sync_or_pending()
     except Exception:                                       # noqa: BLE001
         logger.debug("memory 同步 mem_vec 失败", exc_info=True)
 

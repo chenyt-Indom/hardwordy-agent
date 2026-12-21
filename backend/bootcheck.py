@@ -176,7 +176,7 @@ def _chk_kb() -> dict:
                 "detail": "有 %d 篇文档，但向量后端未就绪，检索用不了" % docs, "ms": ms()}
     if chunks <= 0:
         return {"id": "kb", "name": "知识库索引", "ok": False, "level": "fail",
-                "detail": "有 %d 篇文档但索引是空的（在知识库面板点「重建索引」）" % docs,
+                "detail": "有 %d 篇文档但索引是空的（在知识库面板点「🔍 深度阅读（知识库）」）" % docs,
                 "ms": ms()}
     try:
         hits = kb.search("启动自检", top_k=1)
