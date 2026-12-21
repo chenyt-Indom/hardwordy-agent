@@ -1,0 +1,2021 @@
+[
+ {
+  "file": "bootcheck.py",
+  "line": 143,
+  "mod": "embed",
+  "sym": "probe",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "bootcheck.py",
+  "line": 149,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "bootcheck.py",
+  "line": 167,
+  "mod": "kb",
+  "sym": "index_status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "bootcheck.py",
+  "line": 182,
+  "mod": "kb",
+  "sym": "search",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "bootcheck.py",
+  "line": 278,
+  "mod": "kb",
+  "sym": "list_documents",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "bootcheck.py",
+  "line": 286,
+  "mod": "kb",
+  "sym": "search",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "bootcheck.py",
+  "line": 408,
+  "mod": "embed",
+  "sym": "probe",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "collab_room.py",
+  "line": 1708,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "failvec.py",
+  "line": 151,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "failvec.py",
+  "line": 154,
+  "mod": "embed",
+  "sym": "info",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "failvec.py",
+  "line": 160,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "failvec.py",
+  "line": 190,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "failvec.py",
+  "line": 258,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "featradar.py",
+  "line": 209,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "featradar.py",
+  "line": 261,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "featradar.py",
+  "line": 383,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "hivevec.py",
+  "line": 231,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "hivevec.py",
+  "line": 299,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "hivevec.py",
+  "line": 343,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "hivevec.py",
+  "line": 386,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "hivevec.py",
+  "line": 446,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "hivevec.py",
+  "line": 447,
+  "mod": "embed",
+  "sym": "info",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 147,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 165,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 167,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 171,
+  "mod": "kb",
+  "sym": "_tokenize",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 238,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 247,
+  "mod": "kb",
+  "sym": "_tokenize",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "intent_router.py",
+  "line": 349,
+  "mod": "kb",
+  "sym": "search",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "iterhealth.py",
+  "line": 58,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "iterpanel.py",
+  "line": 225,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 125,
+  "mod": "kb",
+  "sym": "ensure_dir",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 375,
+  "mod": "memory",
+  "sym": "build_context",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2661,
+  "mod": "memory",
+  "sym": "drop_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2663,
+  "mod": "memory",
+  "sym": "drop_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2664,
+  "mod": "memory",
+  "sym": "drop_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2664,
+  "mod": "memory",
+  "sym": "drop_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2678,
+  "mod": "memory",
+  "sym": "update_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2680,
+  "mod": "memory",
+  "sym": "update_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 3,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2682,
+  "mod": "memory",
+  "sym": "update_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [
+   "append_missing"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2684,
+  "mod": "memory",
+  "sym": "update_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 3,
+  "kws": [
+   "append_missing"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2686,
+  "mod": "memory",
+  "sym": "merge_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2793,
+  "mod": "memory",
+  "sym": "merge_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2793,
+  "mod": "memory",
+  "sym": "merge_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2879,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 2880,
+  "mod": "memory",
+  "sym": "get_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 3069,
+  "mod": "kb",
+  "sym": "ensure_dir",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 9481,
+  "mod": "kb",
+  "sym": "build_rag_context",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 10848,
+  "mod": "memory",
+  "sym": "save_transcript",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 12948,
+  "mod": "kb",
+  "sym": "build_rag_context",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 13273,
+  "mod": "memory",
+  "sym": "save_transcript",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15121,
+  "mod": "memory",
+  "sym": "get_long_doc",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15122,
+  "mod": "memory",
+  "sym": "get_short_doc",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15137,
+  "mod": "deepread",
+  "sym": "status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15138,
+  "mod": "ragstore",
+  "sym": "pending_add",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15140,
+  "mod": "deepread",
+  "sym": "deep_read_mem",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "trigger"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15153,
+  "mod": "memory",
+  "sym": "set_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15159,
+  "mod": "memory",
+  "sym": "set_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15169,
+  "mod": "memory",
+  "sym": "set_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15175,
+  "mod": "memory",
+  "sym": "set_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15177,
+  "mod": "memory",
+  "sym": "release",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15185,
+  "mod": "memory",
+  "sym": "search_all",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "sid",
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15194,
+  "mod": "memvec",
+  "sym": "status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15204,
+  "mod": "memvec",
+  "sym": "rebuild",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15271,
+  "mod": "memory",
+  "sym": "usage",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15272,
+  "mod": "memory",
+  "sym": "_load_shorts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15398,
+  "mod": "memory",
+  "sym": "read_transcript",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "limit"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15429,
+  "mod": "memory",
+  "sym": "_transcript_path",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15431,
+  "mod": "memory",
+  "sym": "purge_transcript",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15510,
+  "mod": "memory",
+  "sym": "release",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15567,
+  "mod": "memory",
+  "sym": "read_transcript",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "limit",
+   "sample"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15603,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15604,
+  "mod": "memory",
+  "sym": "get_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15648,
+  "mod": "memory",
+  "sym": "transcript_stem",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15699,
+  "mod": "memory",
+  "sym": "delete_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15712,
+  "mod": "kb",
+  "sym": "list_documents",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15717,
+  "mod": "kb",
+  "sym": "chunk_counts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15730,
+  "mod": "deepread",
+  "sym": "status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15731,
+  "mod": "ragstore",
+  "sym": "pending_add",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15742,
+  "mod": "kb",
+  "sym": "save_document",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15800,
+  "mod": "kb",
+  "sym": "save_bytes",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15847,
+  "mod": "kb",
+  "sym": "delete_document",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15861,
+  "mod": "kb",
+  "sym": "search",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "top_k",
+   "min_score"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15873,
+  "mod": "kb",
+  "sym": "reindex",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15874,
+  "mod": "kb",
+  "sym": "index_status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15880,
+  "mod": "kb",
+  "sym": "index_status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15889,
+  "mod": "deepread",
+  "sym": "deep_read_kb",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force",
+   "trigger"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15898,
+  "mod": "deepread",
+  "sym": "deep_read_mem",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force",
+   "trigger"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15907,
+  "mod": "deepread",
+  "sym": "status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15908,
+  "mod": "deepread",
+  "sym": "info",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15923,
+  "mod": "deepread",
+  "sym": "deep_read_kb",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force",
+   "trigger"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15924,
+  "mod": "deepread",
+  "sym": "deep_read_mem",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force",
+   "trigger"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15936,
+  "mod": "kb",
+  "sym": "reindex",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [
+   "force"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15937,
+  "mod": "memvec",
+  "sym": "rebuild",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15939,
+  "mod": "kb",
+  "sym": "index_status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15946,
+  "mod": "deepread",
+  "sym": "status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 15946,
+  "mod": "deepread",
+  "sym": "status",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 16106,
+  "mod": "memory",
+  "sym": "migrate_legacy",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 16178,
+  "mod": "memory",
+  "sym": "delete_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "main.py",
+  "line": 16184,
+  "mod": "memory",
+  "sym": "purge_transcript",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp.py",
+  "line": 1435,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp.py",
+  "line": 1486,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp.py",
+  "line": 1487,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp.py",
+  "line": 1511,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1277,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1281,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1299,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1625,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1628,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1629,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1732,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1737,
+  "mod": "memory",
+  "sym": "get_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1799,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1802,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1803,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "mcp_hub.py",
+  "line": 1830,
+  "mod": "memory",
+  "sym": "search_all",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "sid",
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "memtransfer.py",
+  "line": 224,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "memtransfer.py",
+  "line": 231,
+  "mod": "memory",
+  "sym": "get_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 274,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 292,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 613,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 665,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 986,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 1011,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 1066,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "papervec.py",
+  "line": 1066,
+  "mod": "embed",
+  "sym": "info",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "preview.py",
+  "line": 51,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "preview.py",
+  "line": 70,
+  "mod": "memory",
+  "sym": "get_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "scheduler.py",
+  "line": 2279,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "scheduler.py",
+  "line": 2297,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "scheduler.py",
+  "line": 2302,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "scoredrop.py",
+  "line": 458,
+  "mod": "embed",
+  "sym": "available",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "scoredrop.py",
+  "line": 460,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "scoredrop.py",
+  "line": 465,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "self_iterate.py",
+  "line": 3711,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "self_iterate.py",
+  "line": 8653,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "self_iterate.py",
+  "line": 8664,
+  "mod": "memory",
+  "sym": "update_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "task_similarity.py",
+  "line": 347,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "task_similarity.py",
+  "line": 350,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "task_similarity.py",
+  "line": 371,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "task_similarity.py",
+  "line": 482,
+  "mod": "memory",
+  "sym": "get_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "task_similarity.py",
+  "line": 581,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "taskvec.py",
+  "line": 320,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "taskvec.py",
+  "line": 328,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "taskvec.py",
+  "line": 378,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "taskvec.py",
+  "line": 396,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "taskvec.py",
+  "line": 486,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 6956,
+  "mod": "memory",
+  "sym": "update_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 6961,
+  "mod": "memory",
+  "sym": "drop_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 6963,
+  "mod": "memory",
+  "sym": "merge_long",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 6976,
+  "mod": "memory",
+  "sym": "update_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 3,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 6981,
+  "mod": "memory",
+  "sym": "drop_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 6983,
+  "mod": "memory",
+  "sym": "merge_short",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 2,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 9913,
+  "mod": "kb",
+  "sym": "list_documents",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 9925,
+  "mod": "kb",
+  "sym": "tree_text",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 9933,
+  "mod": "kb",
+  "sym": "search",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "tools.py",
+  "line": 9955,
+  "mod": "memory",
+  "sym": "search_all",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "sid",
+   "top_k"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "workvec.py",
+  "line": 221,
+  "mod": "embed",
+  "sym": "signature",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "workvec.py",
+  "line": 243,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [],
+  "status": "OK"
+ },
+ {
+  "file": "workvec.py",
+  "line": 333,
+  "mod": "embed",
+  "sym": "embed_texts",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 1,
+  "kws": [
+   "is_query"
+  ],
+  "status": "OK"
+ },
+ {
+  "file": "workvec.py",
+  "line": 491,
+  "mod": "embed",
+  "sym": "info",
+  "visible": true,
+  "has_star": false,
+  "has_dstar": false,
+  "npos": 0,
+  "kws": [],
+  "status": "OK"
+ }
+]

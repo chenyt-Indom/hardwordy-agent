@@ -1,0 +1,7153 @@
+{
+ "defs": {
+  "memory": {
+   "logger": {
+    "kind": "var",
+    "line": 27
+   },
+   "_LOG": {
+    "kind": "var",
+    "line": 29
+   },
+   "_USE_LEGACY_CORE": {
+    "kind": "var",
+    "line": 41
+   },
+   "_MEM_LOCK": {
+    "kind": "var",
+    "line": 49
+   },
+   "_locked": {
+    "kind": "func",
+    "line": 52,
+    "pos": [
+     "fn"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "DATA_DIR": {
+    "kind": "var",
+    "line": 60
+   },
+   "MEM_DIR": {
+    "kind": "var",
+    "line": 61
+   },
+   "LONG_FILE": {
+    "kind": "var",
+    "line": 62
+   },
+   "SHORT_FILE": {
+    "kind": "var",
+    "line": 63
+   },
+   "TRANSCRIPT_DIR": {
+    "kind": "var",
+    "line": 64
+   },
+   "LEGACY_DOC_FILE": {
+    "kind": "var",
+    "line": 67
+   },
+   "LEGACY_CONV_FILE": {
+    "kind": "var",
+    "line": 68
+   },
+   "LEGACY_GLOBAL_FILE": {
+    "kind": "var",
+    "line": 69
+   },
+   "LONG_CAP": {
+    "kind": "var",
+    "line": 75
+   },
+   "SHORT_CAP": {
+    "kind": "var",
+    "line": 76
+   },
+   "NO_SESSION_SID": {
+    "kind": "var",
+    "line": 83
+   },
+   "_STOP_WORDS": {
+    "kind": "var",
+    "line": 85
+   },
+   "_now": {
+    "kind": "func",
+    "line": 92,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_read_json": {
+    "kind": "func",
+    "line": 96,
+    "pos": [
+     "path",
+     "default"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_salvage": {
+    "kind": "func",
+    "line": 192,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_write_json": {
+    "kind": "func",
+    "line": 238,
+    "pos": [
+     "path",
+     "data"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_index_touch": {
+    "kind": "func",
+    "line": 263,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_size": {
+    "kind": "func",
+    "line": 291,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_safe_sid": {
+    "kind": "func",
+    "line": 298,
+    "pos": [
+     "sid"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_norm_point": {
+    "kind": "func",
+    "line": 320,
+    "pos": [
+     "p"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_split_items": {
+    "kind": "func",
+    "line": 328,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_TRIM_PROTECT": {
+    "kind": "var",
+    "line": 334
+   },
+   "_trim": {
+    "kind": "func",
+    "line": 337,
+    "pos": [
+     "text",
+     "cap",
+     "protect"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_tokenize": {
+    "kind": "func",
+    "line": 372,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "get_long": {
+    "kind": "func",
+    "line": 388,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "get_long_doc": {
+    "kind": "func",
+    "line": 393,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "set_long": {
+    "kind": "func",
+    "line": 402,
+    "pos": [
+     "content"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_snapshot_long": {
+    "kind": "func",
+    "line": 420,
+    "pos": [
+     "old"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "merge_long": {
+    "kind": "func",
+    "line": 456,
+    "pos": [
+     "point"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_NEG_FALSE": {
+    "kind": "var",
+    "line": 485
+   },
+   "_neg_strip": {
+    "kind": "func",
+    "line": 492,
+    "pos": [
+     "s"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_neg_count": {
+    "kind": "func",
+    "line": 500,
+    "pos": [
+     "s"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_neg_key": {
+    "kind": "func",
+    "line": 506,
+    "pos": [
+     "s"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_already_legacy": {
+    "kind": "func",
+    "line": 518,
+    "pos": [
+     "body",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_already": {
+    "kind": "func",
+    "line": 547,
+    "pos": [
+     "body",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_prefix_only": {
+    "kind": "func",
+    "line": 564,
+    "pos": [
+     "short",
+     "long_"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_bare": {
+    "kind": "func",
+    "line": 578,
+    "pos": [
+     "s"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_neg_flip_legacy": {
+    "kind": "func",
+    "line": 600,
+    "pos": [
+     "body",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_neg_flip": {
+    "kind": "func",
+    "line": 630,
+    "pos": [
+     "body",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_supersede_legacy": {
+    "kind": "func",
+    "line": 646,
+    "pos": [
+     "body",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_supersede": {
+    "kind": "func",
+    "line": 669,
+    "pos": [
+     "body",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_load_shorts": {
+    "kind": "func",
+    "line": 695,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "get_short_doc": {
+    "kind": "func",
+    "line": 700,
+    "pos": [
+     "sid"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "get_short": {
+    "kind": "func",
+    "line": 709,
+    "pos": [
+     "sid"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "set_short": {
+    "kind": "func",
+    "line": 714,
+    "pos": [
+     "sid",
+     "content"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "merge_short": {
+    "kind": "func",
+    "line": 739,
+    "pos": [
+     "sid",
+     "point"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "delete_short": {
+    "kind": "func",
+    "line": 762,
+    "pos": [
+     "sid"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_grams": {
+    "kind": "func",
+    "line": 781,
+    "pos": [
+     "text",
+     "n"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_overlap": {
+    "kind": "func",
+    "line": 789,
+    "pos": [
+     "a",
+     "b"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_locate_legacy": {
+    "kind": "func",
+    "line": 812,
+    "pos": [
+     "body",
+     "hint"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_locate": {
+    "kind": "func",
+    "line": 841,
+    "pos": [
+     "body",
+     "hint"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "MATCH_THRESHOLD": {
+    "kind": "var",
+    "line": 855
+   },
+   "update_long": {
+    "kind": "func",
+    "line": 859,
+    "pos": [
+     "old_hint",
+     "new_point",
+     "threshold",
+     "append_missing"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "update_short": {
+    "kind": "func",
+    "line": 886,
+    "pos": [
+     "sid",
+     "old_hint",
+     "new_point",
+     "threshold",
+     "append_missing"
+    ],
+    "kw": [],
+    "n_required": 3,
+    "n_pos": 5,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "drop_long": {
+    "kind": "func",
+    "line": 910,
+    "pos": [
+     "point",
+     "threshold"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "drop_short": {
+    "kind": "func",
+    "line": 924,
+    "pos": [
+     "sid",
+     "point",
+     "threshold"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "CTX_LONG_CAP": {
+    "kind": "var",
+    "line": 942
+   },
+   "_ctx_trim_long": {
+    "kind": "func",
+    "line": 945,
+    "pos": [
+     "lng",
+     "cap",
+     "query",
+     "sid"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "build_context": {
+    "kind": "func",
+    "line": 1029,
+    "pos": [
+     "sid",
+     "query"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "search_all": {
+    "kind": "func",
+    "line": 1050,
+    "pos": [
+     "query",
+     "sid",
+     "top_k"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_keyword_items": {
+    "kind": "func",
+    "line": 1082,
+    "pos": [
+     "query",
+     "sid",
+     "top_k"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "search_memories": {
+    "kind": "func",
+    "line": 1106,
+    "pos": [
+     "query",
+     "top_k"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "usage": {
+    "kind": "func",
+    "line": 1113,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "release": {
+    "kind": "func",
+    "line": 1126,
+    "pos": [
+     "scope",
+     "session_id"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "migrate_legacy": {
+    "kind": "func",
+    "line": 1147,
+    "pos": [
+     "active_sid"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_rename": {
+    "kind": "func",
+    "line": 1208,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "transcript_stem": {
+    "kind": "func",
+    "line": 1218,
+    "pos": [
+     "session_id"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_transcript_path": {
+    "kind": "func",
+    "line": 1240,
+    "pos": [
+     "session_id"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_TRANSCRIPT_MSG_CAP": {
+    "kind": "var",
+    "line": 1256
+   },
+   "_clip_transcript_msg": {
+    "kind": "func",
+    "line": 1259,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "save_transcript": {
+    "kind": "func",
+    "line": 1267,
+    "pos": [
+     "session_id",
+     "messages"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "read_transcript": {
+    "kind": "func",
+    "line": 1301,
+    "pos": [
+     "session_id",
+     "limit",
+     "sample"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "purge_transcript": {
+    "kind": "func",
+    "line": 1335,
+    "pos": [
+     "session_id"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "transcript_stats": {
+    "kind": "func",
+    "line": 1361,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "search_transcripts": {
+    "kind": "func",
+    "line": 1371,
+    "pos": [
+     "query",
+     "limit"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "m": {
+    "kind": "var?",
+    "line": 207
+   },
+   "s": {
+    "kind": "var?",
+    "line": 210
+   },
+   "esc": {
+    "kind": "var?",
+    "line": 212
+   },
+   "txt": {
+    "kind": "var?",
+    "line": 232
+   },
+   "tmp": {
+    "kind": "var?",
+    "line": 243
+   },
+   "raw": {
+    "kind": "var?",
+    "line": 312
+   },
+   "safe": {
+    "kind": "var?",
+    "line": 313
+   },
+   "text": {
+    "kind": "var?",
+    "line": 350
+   },
+   "items": {
+    "kind": "var?",
+    "line": 353
+   },
+   "head": {
+    "kind": "var?",
+    "line": 354
+   },
+   "body": {
+    "kind": "var?",
+    "line": 355
+   },
+   "out": {
+    "kind": "var?",
+    "line": 366
+   },
+   "tokens": {
+    "kind": "var?",
+    "line": 373
+   },
+   "d": {
+    "kind": "var?",
+    "line": 389
+   },
+   "content": {
+    "kind": "var?",
+    "line": 403
+   },
+   "doc": {
+    "kind": "var?",
+    "line": 415
+   },
+   "base": {
+    "kind": "var?",
+    "line": 427
+   },
+   "point": {
+    "kind": "var?",
+    "line": 458
+   },
+   "cur": {
+    "kind": "var?",
+    "line": 461
+   },
+   "flip": {
+    "kind": "var?",
+    "line": 464
+   },
+   "sup": {
+    "kind": "var?",
+    "line": 470
+   },
+   "new": {
+    "kind": "var?",
+    "line": 474
+   },
+   "t": {
+    "kind": "var?",
+    "line": 494
+   },
+   "pn": {
+    "kind": "var?",
+    "line": 527
+   },
+   "pos": {
+    "kind": "var?",
+    "line": 571
+   },
+   "tail": {
+    "kind": "var?",
+    "line": 574
+   },
+   "pb": {
+    "kind": "var?",
+    "line": 610
+   },
+   "pc": {
+    "kind": "var?",
+    "line": 613
+   },
+   "i": {
+    "kind": "var?",
+    "line": 685
+   },
+   "sid": {
+    "kind": "var?",
+    "line": 701
+   },
+   "it": {
+    "kind": "var?",
+    "line": 704
+   },
+   "shorts": {
+    "kind": "var?",
+    "line": 726
+   },
+   "ts": {
+    "kind": "var?",
+    "line": 729
+   },
+   "ratio": {
+    "kind": "var?",
+    "line": 804
+   },
+   "cov": {
+    "kind": "var?",
+    "line": 808
+   },
+   "hint_n": {
+    "kind": "var?",
+    "line": 826
+   },
+   "new_point": {
+    "kind": "var?",
+    "line": 867
+   },
+   "head_budget": {
+    "kind": "var?",
+    "line": 985
+   },
+   "n_rel": {
+    "kind": "var?",
+    "line": 992
+   },
+   "tail_budget": {
+    "kind": "var?",
+    "line": 1012
+   },
+   "lng": {
+    "kind": "var?",
+    "line": 1031
+   },
+   "sht": {
+    "kind": "var?",
+    "line": 1032
+   },
+   "parts": {
+    "kind": "var?",
+    "line": 1035
+   },
+   "q": {
+    "kind": "var?",
+    "line": 1059
+   },
+   "mine": {
+    "kind": "var?",
+    "line": 1090
+   },
+   "used": {
+    "kind": "var?",
+    "line": 1115
+   },
+   "s_chars": {
+    "kind": "var?",
+    "line": 1116
+   },
+   "freed": {
+    "kind": "var?",
+    "line": 1139
+   },
+   "moved": {
+    "kind": "var?",
+    "line": 1157
+   },
+   "half": {
+    "kind": "var?",
+    "line": 1263
+   },
+   "path": {
+    "kind": "var?",
+    "line": 1278
+   },
+   "buf": {
+    "kind": "var?",
+    "line": 1279
+   },
+   "ok": {
+    "kind": "var?",
+    "line": 1347
+   },
+   "hits": {
+    "kind": "var?",
+    "line": 1375
+   },
+   "c": {
+    "kind": "var?",
+    "line": 215
+   },
+   "_items": {
+    "kind": "var?",
+    "line": 275
+   },
+   "_texts": {
+    "kind": "var?",
+    "line": 276
+   },
+   "_vecs": {
+    "kind": "var?",
+    "line": 277
+   },
+   "h": {
+    "kind": "var?",
+    "line": 315
+   },
+   "kept": {
+    "kind": "var?",
+    "line": 359
+   },
+   "old": {
+    "kind": "var?",
+    "line": 409
+   },
+   "olds": {
+    "kind": "var?",
+    "line": 446
+   },
+   "e": {
+    "kind": "var?",
+    "line": 529
+   },
+   "en": {
+    "kind": "var?",
+    "line": 615
+   },
+   "sc": {
+    "kind": "var?",
+    "line": 829
+   },
+   "n": {
+    "kind": "var?",
+    "line": 1135
+   },
+   "secs": {
+    "kind": "var?",
+    "line": 1162
+   },
+   "g": {
+    "kind": "var?",
+    "line": 1185
+   },
+   "convs": {
+    "kind": "var?",
+    "line": 1194
+   },
+   "step": {
+    "kind": "var?",
+    "line": 1330
+   },
+   "buffer": {
+    "kind": "var?",
+    "line": 1386
+   },
+   "nxt": {
+    "kind": "var?",
+    "line": 217
+   },
+   "fd": {
+    "kind": "var?",
+    "line": 431
+   },
+   "title": {
+    "kind": "var?",
+    "line": 1171
+   },
+   "_raw": {
+    "kind": "var?",
+    "line": 113
+   },
+   "p": {
+    "kind": "var?",
+    "line": 435
+   },
+   "target": {
+    "kind": "var?",
+    "line": 1174
+   },
+   "lines": {
+    "kind": "var?",
+    "line": 1383
+   },
+   "obj": {
+    "kind": "var?",
+    "line": 1389
+   },
+   "o": {
+    "kind": "var?",
+    "line": 1319
+   },
+   "still_bad": {
+    "kind": "var?",
+    "line": 131
+   },
+   "salvaged": {
+    "kind": "var?",
+    "line": 141
+   },
+   "stamp": {
+    "kind": "var?",
+    "line": 144
+   },
+   "bad": {
+    "kind": "var?",
+    "line": 145
+   },
+   "keep": {
+    "kind": "var?",
+    "line": 167
+   },
+   "cdir": {
+    "kind": "var?",
+    "line": 156
+   },
+   "stem": {
+    "kind": "var?",
+    "line": 157
+   },
+   "cs": {
+    "kind": "var?",
+    "line": 158
+   }
+  },
+  "memvec": {
+   "logger": {
+    "kind": "var",
+    "line": 42
+   },
+   "_LOG": {
+    "kind": "var",
+    "line": 44
+   },
+   "VEC_FILE": {
+    "kind": "var",
+    "line": 46
+   },
+   "META_FILE": {
+    "kind": "var",
+    "line": 47
+   },
+   "MIN_VEC": {
+    "kind": "var",
+    "line": 54
+   },
+   "MIN_COV": {
+    "kind": "var",
+    "line": 55
+   },
+   "INFER_PENALTY": {
+    "kind": "var",
+    "line": 58
+   },
+   "MAX_ITEMS": {
+    "kind": "var",
+    "line": 61
+   },
+   "TRANS_PASSAGE": {
+    "kind": "var",
+    "line": 63
+   },
+   "TRANS_MAX": {
+    "kind": "var",
+    "line": 64
+   },
+   "TRANS_PER_FILE": {
+    "kind": "var",
+    "line": 65
+   },
+   "TRANS_CANDIDATES": {
+    "kind": "var",
+    "line": 66
+   },
+   "TRANS_TOP": {
+    "kind": "var",
+    "line": 67
+   },
+   "_lock": {
+    "kind": "var",
+    "line": 69
+   },
+   "_touch_lock": {
+    "kind": "var",
+    "line": 75
+   },
+   "_idx": {
+    "kind": "var",
+    "line": 76
+   },
+   "_trans": {
+    "kind": "var",
+    "line": 77
+   },
+   "_TRANS_VER": {
+    "kind": "var",
+    "line": 80
+   },
+   "_dirty": {
+    "kind": "var",
+    "line": 81
+   },
+   "_syncing": {
+    "kind": "var",
+    "line": 82
+   },
+   "_STOP_CHARS": {
+    "kind": "var",
+    "line": 85
+   },
+   "_PUNCT": {
+    "kind": "var",
+    "line": 88
+   },
+   "_text_sets": {
+    "kind": "func",
+    "line": 94,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_q_sets": {
+    "kind": "func",
+    "line": 102,
+    "pos": [
+     "query"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_cov_pair": {
+    "kind": "func",
+    "line": 106,
+    "pos": [
+     "qchars",
+     "qtoks",
+     "tchars",
+     "ttoks"
+    ],
+    "kw": [],
+    "n_required": 4,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_mk": {
+    "kind": "func",
+    "line": 122,
+    "pos": [
+     "level",
+     "sid",
+     "section",
+     "text",
+     "source"
+    ],
+    "kw": [],
+    "n_required": 4,
+    "n_pos": 5,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_push": {
+    "kind": "func",
+    "line": 129,
+    "pos": [
+     "items",
+     "level",
+     "sid",
+     "section",
+     "text",
+     "source"
+    ],
+    "kw": [],
+    "n_required": 5,
+    "n_pos": 6,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_collect_items": {
+    "kind": "func",
+    "line": 136,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_data_sig": {
+    "kind": "func",
+    "line": 167,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_load_disk": {
+    "kind": "func",
+    "line": 199,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_save_disk": {
+    "kind": "func",
+    "line": 215,
+    "pos": [
+     "sig",
+     "items",
+     "mat"
+    ],
+    "kw": [],
+    "n_required": 3,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "sync": {
+    "kind": "func",
+    "line": 248,
+    "pos": [
+     "force"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_bg_sync": {
+    "kind": "func",
+    "line": 290,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "touch": {
+    "kind": "func",
+    "line": 302,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_INJECTED_MARKS": {
+    "kind": "var",
+    "line": 330
+   },
+   "_strip_injected": {
+    "kind": "func",
+    "line": 337,
+    "pos": [
+     "c"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_parse_trans_file": {
+    "kind": "func",
+    "line": 348,
+    "pos": [
+     "path",
+     "fn"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_trans_items": {
+    "kind": "func",
+    "line": 398,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_search_transcripts": {
+    "kind": "func",
+    "line": 446,
+    "pos": [
+     "query",
+     "top_k"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_label": {
+    "kind": "func",
+    "line": 505,
+    "pos": [
+     "it",
+     "sid"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "search": {
+    "kind": "func",
+    "line": 516,
+    "pos": [
+     "query",
+     "sid",
+     "top_k",
+     "min_vec",
+     "min_cov",
+     "with_transcripts",
+     "levels"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 7,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "status": {
+    "kind": "func",
+    "line": 626,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "rebuild": {
+    "kind": "func",
+    "line": 651,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "t": {
+    "kind": "var?",
+    "line": 96
+   },
+   "chars": {
+    "kind": "var?",
+    "line": 97
+   },
+   "c": {
+    "kind": "var?",
+    "line": 114
+   },
+   "b": {
+    "kind": "var?",
+    "line": 115
+   },
+   "key": {
+    "kind": "var?",
+    "line": 123
+   },
+   "items": {
+    "kind": "var?",
+    "line": 137
+   },
+   "long_n": {
+    "kind": "var?",
+    "line": 144
+   },
+   "parts": {
+    "kind": "var?",
+    "line": 168
+   },
+   "d": {
+    "kind": "var?",
+    "line": 179
+   },
+   "s": {
+    "kind": "var?",
+    "line": 339
+   },
+   "cut": {
+    "kind": "var?",
+    "line": 340
+   },
+   "out": {
+    "kind": "var?",
+    "line": 350
+   },
+   "files": {
+    "kind": "var?",
+    "line": 408
+   },
+   "scored": {
+    "kind": "var?",
+    "line": 453
+   },
+   "cand": {
+    "kind": "var?",
+    "line": 462
+   },
+   "lv": {
+    "kind": "var?",
+    "line": 506
+   },
+   "q": {
+    "kind": "var?",
+    "line": 520
+   },
+   "sid": {
+    "kind": "var?",
+    "line": 530
+   },
+   "st": {
+    "kind": "var?",
+    "line": 531
+   },
+   "vec_scores": {
+    "kind": "var?",
+    "line": 543
+   },
+   "n_mem": {
+    "kind": "var?",
+    "line": 609
+   },
+   "res": {
+    "kind": "var?",
+    "line": 610
+   },
+   "info": {
+    "kind": "var?",
+    "line": 628
+   },
+   "levels": {
+    "kind": "var?",
+    "line": 629
+   },
+   "t0": {
+    "kind": "var?",
+    "line": 662
+   },
+   "shorts": {
+    "kind": "var?",
+    "line": 141
+   },
+   "body": {
+    "kind": "var?",
+    "line": 146
+   },
+   "arr": {
+    "kind": "var?",
+    "line": 205
+   },
+   "keys": {
+    "kind": "var?",
+    "line": 206
+   },
+   "tmp": {
+    "kind": "var?",
+    "line": 233
+   },
+   "meta": {
+    "kind": "var?",
+    "line": 236
+   },
+   "tmp2": {
+    "kind": "var?",
+    "line": 240
+   },
+   "dsig": {
+    "kind": "var?",
+    "line": 252
+   },
+   "sig": {
+    "kind": "var?",
+    "line": 253
+   },
+   "cache": {
+    "kind": "var?",
+    "line": 263
+   },
+   "disk": {
+    "kind": "var?",
+    "line": 264
+   },
+   "missing": {
+    "kind": "var?",
+    "line": 268
+   },
+   "mat": {
+    "kind": "var?",
+    "line": 277
+   },
+   "i": {
+    "kind": "var?",
+    "line": 342
+   },
+   "txt": {
+    "kind": "var?",
+    "line": 356
+   },
+   "p": {
+    "kind": "var?",
+    "line": 412
+   },
+   "stamp": {
+    "kind": "var?",
+    "line": 429
+   },
+   "got": {
+    "kind": "var?",
+    "line": 430
+   },
+   "cov": {
+    "kind": "var?",
+    "line": 456
+   },
+   "vecs": {
+    "kind": "var?",
+    "line": 466
+   },
+   "qv": {
+    "kind": "var?",
+    "line": 467
+   },
+   "vec": {
+    "kind": "var?",
+    "line": 475
+   },
+   "score": {
+    "kind": "var?",
+    "line": 490
+   },
+   "mine": {
+    "kind": "var?",
+    "line": 511
+   },
+   "k": {
+    "kind": "var?",
+    "line": 597
+   },
+   "keep_short": {
+    "kind": "var?",
+    "line": 162
+   },
+   "rank_cov": {
+    "kind": "var?",
+    "line": 577
+   },
+   "mt": {
+    "kind": "var?",
+    "line": 189
+   },
+   "line": {
+    "kind": "var?",
+    "line": 366
+   },
+   "role": {
+    "kind": "var?",
+    "line": 373
+   },
+   "o": {
+    "kind": "var?",
+    "line": 370
+   }
+  },
+  "kb": {
+   "logger": {
+    "kind": "var",
+    "line": 22
+   },
+   "KB_DIR": {
+    "kind": "var",
+    "line": 24
+   },
+   "INDEX_FILE": {
+    "kind": "var",
+    "line": 25
+   },
+   "STOP_WORDS": {
+    "kind": "var",
+    "line": 27
+   },
+   "_tokenize": {
+    "kind": "func",
+    "line": 30,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_ensure_dir": {
+    "kind": "func",
+    "line": 47,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "ensure_dir": {
+    "kind": "func",
+    "line": 51,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_rel": {
+    "kind": "func",
+    "line": 71,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_is_hidden": {
+    "kind": "func",
+    "line": 76,
+    "pos": [
+     "rel"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_safe_rel": {
+    "kind": "func",
+    "line": 81,
+    "pos": [
+     "name"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_iter_docs": {
+    "kind": "func",
+    "line": 112,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_CN_DIGITS": {
+    "kind": "var",
+    "line": 135
+   },
+   "_cn_to_num": {
+    "kind": "func",
+    "line": 139,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_sort_key": {
+    "kind": "func",
+    "line": 161,
+    "pos": [
+     "rel"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_doc_id": {
+    "kind": "func",
+    "line": 175,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "find_doc_path": {
+    "kind": "func",
+    "line": 185,
+    "pos": [
+     "doc_id"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_RADICAL_MAP": {
+    "kind": "var",
+    "line": 209
+   },
+   "_norm_text": {
+    "kind": "func",
+    "line": 219,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_text_cache": {
+    "kind": "var",
+    "line": 245
+   },
+   "read_doc": {
+    "kind": "func",
+    "line": 248,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_read": {
+    "kind": "func",
+    "line": 275,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "list_documents": {
+    "kind": "func",
+    "line": 281,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "save_document": {
+    "kind": "func",
+    "line": 310,
+    "pos": [
+     "name",
+     "content"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "save_bytes": {
+    "kind": "func",
+    "line": 330,
+    "pos": [
+     "name",
+     "data"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "delete_document": {
+    "kind": "func",
+    "line": 355,
+    "pos": [
+     "name"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_remove_file": {
+    "kind": "func",
+    "line": 385,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "CHUNK_TARGET": {
+    "kind": "var",
+    "line": 410
+   },
+   "CHUNK_MIN": {
+    "kind": "var",
+    "line": 411
+   },
+   "CHUNK_MAX": {
+    "kind": "var",
+    "line": 412
+   },
+   "CHUNK_OVERLAP": {
+    "kind": "var",
+    "line": 413
+   },
+   "VEC_WEIGHT": {
+    "kind": "var",
+    "line": 416
+   },
+   "KW_WEIGHT": {
+    "kind": "var",
+    "line": 417
+   },
+   "MIN_VEC": {
+    "kind": "var",
+    "line": 433
+   },
+   "MIN_COV": {
+    "kind": "var",
+    "line": 434
+   },
+   "MIN_FINAL": {
+    "kind": "var",
+    "line": 435
+   },
+   "_INDEX_META": {
+    "kind": "var",
+    "line": 437
+   },
+   "_INDEX_VEC": {
+    "kind": "var",
+    "line": 438
+   },
+   "_INDEX_VERSION": {
+    "kind": "var",
+    "line": 445
+   },
+   "_DENY_EXT": {
+    "kind": "var",
+    "line": 450
+   },
+   "_SECRET_MARKS": {
+    "kind": "var",
+    "line": 457
+   },
+   "_split_long": {
+    "kind": "func",
+    "line": 464,
+    "pos": [
+     "par",
+     "limit"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_chunk_text": {
+    "kind": "func",
+    "line": 484,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_idx": {
+    "kind": "var",
+    "line": 565
+   },
+   "_idx_lock": {
+    "kind": "var",
+    "line": 566
+   },
+   "_idx_state": {
+    "kind": "var",
+    "line": 567
+   },
+   "_doc_scan": {
+    "kind": "func",
+    "line": 570,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_load_index": {
+    "kind": "func",
+    "line": 582,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_save_index": {
+    "kind": "func",
+    "line": 610,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_embed_chunks": {
+    "kind": "func",
+    "line": 630,
+    "pos": [
+     "texts"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_build_index": {
+    "kind": "func",
+    "line": 637,
+    "pos": [
+     "force"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "ensure_index": {
+    "kind": "func",
+    "line": 743,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "reindex": {
+    "kind": "func",
+    "line": 771,
+    "pos": [
+     "force"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "reload_from_store": {
+    "kind": "func",
+    "line": 790,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "index_status": {
+    "kind": "func",
+    "line": 824,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "chunk_counts": {
+    "kind": "func",
+    "line": 847,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_build_postings": {
+    "kind": "func",
+    "line": 867,
+    "pos": [
+     "tokens_list"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_bm25": {
+    "kind": "func",
+    "line": 880,
+    "pos": [
+     "q_tokens",
+     "tokens_list",
+     "post",
+     "lens",
+     "k1",
+     "b"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 6,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_coverage": {
+    "kind": "func",
+    "line": 901,
+    "pos": [
+     "q_tokens",
+     "n",
+     "post"
+    ],
+    "kw": [],
+    "n_required": 3,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "search": {
+    "kind": "func",
+    "line": 924,
+    "pos": [
+     "query",
+     "top_k",
+     "min_score"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "tree_text": {
+    "kind": "func",
+    "line": 1038,
+    "pos": [
+     "max_items",
+     "head_chars"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "build_rag_context": {
+    "kind": "func",
+    "line": 1072,
+    "pos": [
+     "query",
+     "top_k"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "tokens": {
+    "kind": "var?",
+    "line": 33
+   },
+   "readme": {
+    "kind": "var?",
+    "line": 58
+   },
+   "raw": {
+    "kind": "var?",
+    "line": 88
+   },
+   "parts": {
+    "kind": "var?",
+    "line": 94
+   },
+   "rel": {
+    "kind": "var?",
+    "line": 104
+   },
+   "full": {
+    "kind": "var?",
+    "line": 105
+   },
+   "root": {
+    "kind": "var?",
+    "line": 106
+   },
+   "out": {
+    "kind": "var?",
+    "line": 167
+   },
+   "want": {
+    "kind": "var?",
+    "line": 191
+   },
+   "stem": {
+    "kind": "var?",
+    "line": 192
+   },
+   "key": {
+    "kind": "var?",
+    "line": 261
+   },
+   "hit": {
+    "kind": "var?",
+    "line": 262
+   },
+   "text": {
+    "kind": "var?",
+    "line": 270
+   },
+   "docs": {
+    "kind": "var?",
+    "line": 288
+   },
+   "path": {
+    "kind": "var?",
+    "line": 322
+   },
+   "base": {
+    "kind": "var?",
+    "line": 370
+   },
+   "hits": {
+    "kind": "var?",
+    "line": 371
+   },
+   "_up": {
+    "kind": "var?",
+    "line": 501
+   },
+   "chunks": {
+    "kind": "var?",
+    "line": 545
+   },
+   "sig": {
+    "kind": "var?",
+    "line": 585
+   },
+   "vec_path": {
+    "kind": "var?",
+    "line": 597
+   },
+   "t0": {
+    "kind": "var?",
+    "line": 649
+   },
+   "files": {
+    "kind": "var?",
+    "line": 805
+   },
+   "info": {
+    "kind": "var?",
+    "line": 837
+   },
+   "n": {
+    "kind": "var?",
+    "line": 882
+   },
+   "avgdl": {
+    "kind": "var?",
+    "line": 887
+   },
+   "scores": {
+    "kind": "var?",
+    "line": 888
+   },
+   "qset": {
+    "kind": "var?",
+    "line": 911
+   },
+   "cov": {
+    "kind": "var?",
+    "line": 918
+   },
+   "query": {
+    "kind": "var?",
+    "line": 937
+   },
+   "q_tokens": {
+    "kind": "var?",
+    "line": 947
+   },
+   "kw": {
+    "kind": "var?",
+    "line": 954
+   },
+   "kw_max": {
+    "kind": "var?",
+    "line": 955
+   },
+   "kw_norm": {
+    "kind": "var?",
+    "line": 956
+   },
+   "vec": {
+    "kind": "var?",
+    "line": 960
+   },
+   "picked": {
+    "kind": "var?",
+    "line": 978
+   },
+   "cand_docs": {
+    "kind": "var?",
+    "line": 999
+   },
+   "per_doc": {
+    "kind": "var?",
+    "line": 1000
+   },
+   "used": {
+    "kind": "var?",
+    "line": 1001
+   },
+   "picked_texts": {
+    "kind": "var?",
+    "line": 1002
+   },
+   "results": {
+    "kind": "var?",
+    "line": 1003
+   },
+   "lines": {
+    "kind": "var?",
+    "line": 1052
+   },
+   "shown": {
+    "kind": "var?",
+    "line": 1053
+   },
+   "cal_map": {
+    "kind": "var?",
+    "line": 1087
+   },
+   "n_ok": {
+    "kind": "var?",
+    "line": 1099
+   },
+   "p": {
+    "kind": "var?",
+    "line": 96
+   },
+   "t": {
+    "kind": "var?",
+    "line": 146
+   },
+   "o": {
+    "kind": "var?",
+    "line": 234
+   },
+   "mtime": {
+    "kind": "var?",
+    "line": 258
+   },
+   "ext": {
+    "kind": "var?",
+    "line": 291
+   },
+   "s": {
+    "kind": "var?",
+    "line": 509
+   },
+   "prev_tail": {
+    "kind": "var?",
+    "line": 555
+   },
+   "vectors": {
+    "kind": "var?",
+    "line": 599
+   },
+   "tmp_vec": {
+    "kind": "var?",
+    "line": 617
+   },
+   "meta": {
+    "kind": "var?",
+    "line": 619
+   },
+   "tmp_meta": {
+    "kind": "var?",
+    "line": 623
+   },
+   "scan": {
+    "kind": "var?",
+    "line": 658
+   },
+   "old_files": {
+    "kind": "var?",
+    "line": 659
+   },
+   "old_chunks": {
+    "kind": "var?",
+    "line": 660
+   },
+   "old_vec": {
+    "kind": "var?",
+    "line": 661
+   },
+   "old_by_doc": {
+    "kind": "var?",
+    "line": 664
+   },
+   "has_vec": {
+    "kind": "var?",
+    "line": 711
+   },
+   "ready": {
+    "kind": "var?",
+    "line": 746
+   },
+   "r": {
+    "kind": "var?",
+    "line": 782
+   },
+   "did": {
+    "kind": "var?",
+    "line": 807
+   },
+   "cnt": {
+    "kind": "var?",
+    "line": 872
+   },
+   "plist": {
+    "kind": "var?",
+    "line": 890
+   },
+   "df": {
+    "kind": "var?",
+    "line": 893
+   },
+   "idf": {
+    "kind": "var?",
+    "line": 894
+   },
+   "tokens_list": {
+    "kind": "var?",
+    "line": 944
+   },
+   "qv": {
+    "kind": "var?",
+    "line": 962
+   },
+   "final": {
+    "kind": "var?",
+    "line": 968
+   },
+   "v": {
+    "kind": "var?",
+    "line": 981
+   },
+   "c": {
+    "kind": "var?",
+    "line": 982
+   },
+   "txt": {
+    "kind": "var?",
+    "line": 1009
+   },
+   "items": {
+    "kind": "var?",
+    "line": 1056
+   },
+   "tag": {
+    "kind": "var?",
+    "line": 1103
+   },
+   "idx": {
+    "kind": "var?",
+    "line": 1104
+   },
+   "ck": {
+    "kind": "var?",
+    "line": 1105
+   },
+   "ok": {
+    "kind": "var?",
+    "line": 1106
+   },
+   "mark": {
+    "kind": "var?",
+    "line": 1108
+   },
+   "head": {
+    "kind": "var?",
+    "line": 153
+   },
+   "tail": {
+    "kind": "var?",
+    "line": 154
+   },
+   "buf": {
+    "kind": "var?",
+    "line": 472
+   },
+   "cur": {
+    "kind": "var?",
+    "line": 536
+   },
+   "st": {
+    "kind": "var?",
+    "line": 575
+   },
+   "rec": {
+    "kind": "var?",
+    "line": 671
+   },
+   "reused": {
+    "kind": "var?",
+    "line": 672
+   },
+   "pieces": {
+    "kind": "var?",
+    "line": 685
+   },
+   "pending": {
+    "kind": "var?",
+    "line": 697
+   },
+   "vecs": {
+    "kind": "var?",
+    "line": 700
+   },
+   "keep": {
+    "kind": "var?",
+    "line": 713
+   },
+   "denom": {
+    "kind": "var?",
+    "line": 896
+   },
+   "pairs": {
+    "kind": "var?",
+    "line": 675
+   }
+  },
+  "ragchunk": {
+   "logger": {
+    "kind": "var",
+    "line": 30
+   },
+   "TARGET": {
+    "kind": "var",
+    "line": 33
+   },
+   "MAX_LEN": {
+    "kind": "var",
+    "line": 34
+   },
+   "MIN_LEN": {
+    "kind": "var",
+    "line": 35
+   },
+   "SIM_TH": {
+    "kind": "var",
+    "line": 38
+   },
+   "SIM_TH_SHORT": {
+    "kind": "var",
+    "line": 43
+   },
+   "TOPIC_TH": {
+    "kind": "var",
+    "line": 45
+   },
+   "split_sentences": {
+    "kind": "func",
+    "line": 48,
+    "pos": [
+     "par"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_norm": {
+    "kind": "func",
+    "line": 67,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_is_heading": {
+    "kind": "func",
+    "line": 72,
+    "pos": [
+     "line"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "split_paragraphs": {
+    "kind": "func",
+    "line": 80,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "paragraph_spans": {
+    "kind": "func",
+    "line": 109,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_split_long": {
+    "kind": "func",
+    "line": 138,
+    "pos": [
+     "par",
+     "limit"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_cos": {
+    "kind": "func",
+    "line": 157,
+    "pos": [
+     "a",
+     "b"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "embed_texts": {
+    "kind": "func",
+    "line": 165,
+    "pos": [
+     "texts"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "semantic_chunks": {
+    "kind": "func",
+    "line": 176,
+    "pos": [
+     "text",
+     "paras",
+     "vecs"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "cluster_topics": {
+    "kind": "func",
+    "line": 322,
+    "pos": [
+     "vectors",
+     "threshold"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "topic_summary": {
+    "kind": "func",
+    "line": 352,
+    "pos": [
+     "chunks",
+     "labels",
+     "top_n",
+     "words"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_STOP": {
+    "kind": "var",
+    "line": 375
+   },
+   "_word_counts": {
+    "kind": "func",
+    "line": 378,
+    "pos": [
+     "texts"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_top_words": {
+    "kind": "func",
+    "line": 396,
+    "pos": [
+     "cnt",
+     "docfreq",
+     "top_n",
+     "n_classes"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "label_words": {
+    "kind": "func",
+    "line": 413,
+    "pos": [
+     "texts",
+     "top_n",
+     "docfreq"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "classify_chunks": {
+    "kind": "func",
+    "line": 418,
+    "pos": [
+     "chunks",
+     "mat",
+     "prev",
+     "threshold"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "group_similar": {
+    "kind": "func",
+    "line": 491,
+    "pos": [
+     "vectors",
+     "threshold"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "s": {
+    "kind": "var?",
+    "line": 74
+   },
+   "text": {
+    "kind": "var?",
+    "line": 82
+   },
+   "t": {
+    "kind": "var?",
+    "line": 116
+   },
+   "na": {
+    "kind": "var?",
+    "line": 158
+   },
+   "nb": {
+    "kind": "var?",
+    "line": 159
+   },
+   "sp": {
+    "kind": "var?",
+    "line": 192
+   },
+   "heads": {
+    "kind": "var?",
+    "line": 198
+   },
+   "offs": {
+    "kind": "var?",
+    "line": 199
+   },
+   "mat": {
+    "kind": "var?",
+    "line": 233
+   },
+   "out": {
+    "kind": "var?",
+    "line": 234
+   },
+   "cur_len": {
+    "kind": "var?",
+    "line": 236
+   },
+   "cur_sim": {
+    "kind": "var?",
+    "line": 237
+   },
+   "fixed": {
+    "kind": "var?",
+    "line": 265
+   },
+   "merged": {
+    "kind": "var?",
+    "line": 280
+   },
+   "sent": {
+    "kind": "var?",
+    "line": 295
+   },
+   "edge": {
+    "kind": "var?",
+    "line": 296
+   },
+   "refixed": {
+    "kind": "var?",
+    "line": 306
+   },
+   "n": {
+    "kind": "var?",
+    "line": 327
+   },
+   "norms": {
+    "kind": "var?",
+    "line": 331
+   },
+   "unit": {
+    "kind": "var?",
+    "line": 333
+   },
+   "labels": {
+    "kind": "var?",
+    "line": 334
+   },
+   "cents": {
+    "kind": "var?",
+    "line": 335
+   },
+   "groups": {
+    "kind": "var?",
+    "line": 357
+   },
+   "cnt": {
+    "kind": "var?",
+    "line": 381
+   },
+   "items": {
+    "kind": "var?",
+    "line": 402
+   },
+   "m": {
+    "kind": "var?",
+    "line": 430
+   },
+   "prev": {
+    "kind": "var?",
+    "line": 436
+   },
+   "maxno": {
+    "kind": "var?",
+    "line": 450
+   },
+   "words": {
+    "kind": "var?",
+    "line": 476
+   },
+   "cnts": {
+    "kind": "var?",
+    "line": 477
+   },
+   "docfreq": {
+    "kind": "var?",
+    "line": 481
+   },
+   "sims": {
+    "kind": "var?",
+    "line": 504
+   },
+   "used": {
+    "kind": "var?",
+    "line": 505
+   },
+   "paras": {
+    "kind": "var?",
+    "line": 102
+   },
+   "lines": {
+    "kind": "var?",
+    "line": 119
+   },
+   "s0": {
+    "kind": "var?",
+    "line": 120
+   },
+   "e0": {
+    "kind": "var?",
+    "line": 120
+   },
+   "vecs": {
+    "kind": "var?",
+    "line": 202
+   },
+   "p": {
+    "kind": "var?",
+    "line": 239
+   },
+   "sim": {
+    "kind": "var?",
+    "line": 240
+   },
+   "th": {
+    "kind": "var?",
+    "line": 241
+   },
+   "too_long": {
+    "kind": "var?",
+    "line": 242
+   },
+   "cur_tail": {
+    "kind": "var?",
+    "line": 245
+   },
+   "need_more": {
+    "kind": "var?",
+    "line": 246
+   },
+   "lb": {
+    "kind": "var?",
+    "line": 359
+   },
+   "g": {
+    "kind": "var?",
+    "line": 360
+   },
+   "rel": {
+    "kind": "var?",
+    "line": 364
+   },
+   "lim": {
+    "kind": "var?",
+    "line": 404
+   },
+   "w": {
+    "kind": "var?",
+    "line": 440
+   },
+   "arr": {
+    "kind": "var?",
+    "line": 443
+   },
+   "nv": {
+    "kind": "var?",
+    "line": 444
+   },
+   "kk": {
+    "kind": "var?",
+    "line": 445
+   },
+   "mm": {
+    "kind": "var?",
+    "line": 452
+   },
+   "grp": {
+    "kind": "var?",
+    "line": 510
+   },
+   "buf": {
+    "kind": "var?",
+    "line": 56
+   },
+   "k": {
+    "kind": "var?",
+    "line": 122
+   },
+   "cur": {
+    "kind": "var?",
+    "line": 130
+   },
+   "cur_sum": {
+    "kind": "var?",
+    "line": 252
+   },
+   "base": {
+    "kind": "var?",
+    "line": 268
+   },
+   "cm": {
+    "kind": "var?",
+    "line": 338
+   },
+   "cn": {
+    "kind": "var?",
+    "line": 339
+   },
+   "j": {
+    "kind": "var?",
+    "line": 342
+   },
+   "i0": {
+    "kind": "var?",
+    "line": 222
+   },
+   "nc": {
+    "kind": "var?",
+    "line": 270
+   }
+  },
+  "ragstore": {
+   "logger": {
+    "kind": "var",
+    "line": 34
+   },
+   "DB_FILE": {
+    "kind": "var",
+    "line": 36
+   },
+   "_SCHEMA_VER": {
+    "kind": "var",
+    "line": 37
+   },
+   "_lock": {
+    "kind": "var",
+    "line": 38
+   },
+   "_conn": {
+    "kind": "var",
+    "line": 39
+   },
+   "db_path": {
+    "kind": "func",
+    "line": 42,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_migrate": {
+    "kind": "func",
+    "line": 46,
+    "pos": [
+     "c"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "init_schema": {
+    "kind": "func",
+    "line": 59,
+    "pos": [
+     "c"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_connect": {
+    "kind": "func",
+    "line": 71,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_SCHEMA": {
+    "kind": "var",
+    "line": 85
+   },
+   "conn": {
+    "kind": "func",
+    "line": 168,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "reset_conn": {
+    "kind": "func",
+    "line": 174,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "pack_vec": {
+    "kind": "func",
+    "line": 189,
+    "pos": [
+     "v"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "unpack_vec": {
+    "kind": "func",
+    "line": 194,
+    "pos": [
+     "b"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "sha1_text": {
+    "kind": "func",
+    "line": 198,
+    "pos": [
+     "text"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "sha1_file": {
+    "kind": "func",
+    "line": 202,
+    "pos": [
+     "path"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_file_map": {
+    "kind": "func",
+    "line": 216,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_put_doc": {
+    "kind": "func",
+    "line": 235,
+    "pos": [
+     "rel",
+     "doc_id",
+     "mtime",
+     "size",
+     "sha1",
+     "chunks",
+     "vectors",
+     "topic",
+     "chars",
+     "note"
+    ],
+    "kw": [],
+    "n_required": 7,
+    "n_pos": 10,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_delete_doc": {
+    "kind": "func",
+    "line": 275,
+    "pos": [
+     "rel"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_load": {
+    "kind": "func",
+    "line": 286,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_replace_all": {
+    "kind": "func",
+    "line": 320,
+    "pos": [
+     "chunks",
+     "vectors",
+     "files"
+    ],
+    "kw": [],
+    "n_required": 3,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_topics_load": {
+    "kind": "func",
+    "line": 350,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_topic_memo": {
+    "kind": "func",
+    "line": 367,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_topic_memo_save": {
+    "kind": "func",
+    "line": 379,
+    "pos": [
+     "pairs"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_set_topics": {
+    "kind": "func",
+    "line": 395,
+    "pos": [
+     "chunks",
+     "labels",
+     "centers",
+     "words"
+    ],
+    "kw": [],
+    "n_required": 4,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_stats": {
+    "kind": "func",
+    "line": 430,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "mem_replace": {
+    "kind": "func",
+    "line": 445,
+    "pos": [
+     "items",
+     "mat"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "mem_load": {
+    "kind": "func",
+    "line": 472,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "mem_stats": {
+    "kind": "func",
+    "line": 489,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "pending_add": {
+    "kind": "func",
+    "line": 503,
+    "pos": [
+     "kind",
+     "payload"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "pending_take": {
+    "kind": "func",
+    "line": 518,
+    "pos": [
+     "kind",
+     "limit"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "pending_done": {
+    "kind": "func",
+    "line": 543,
+    "pos": [
+     "ids"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "pending_count": {
+    "kind": "func",
+    "line": 556,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "job_start": {
+    "kind": "func",
+    "line": 569,
+    "pos": [
+     "kind"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "job_finish": {
+    "kind": "func",
+    "line": 582,
+    "pos": [
+     "job_id",
+     "ok",
+     "result",
+     "error"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 4,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "job_list": {
+    "kind": "func",
+    "line": 598,
+    "pos": [
+     "limit"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "info": {
+    "kind": "func",
+    "line": 618,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "p": {
+    "kind": "var?",
+    "line": 75
+   },
+   "c": {
+    "kind": "var?",
+    "line": 77
+   },
+   "a": {
+    "kind": "var?",
+    "line": 190
+   },
+   "h": {
+    "kind": "var?",
+    "line": 203
+   },
+   "out": {
+    "kind": "var?",
+    "line": 227
+   },
+   "n": {
+    "kind": "var?",
+    "line": 239
+   },
+   "files": {
+    "kind": "var?",
+    "line": 312
+   },
+   "cols": {
+    "kind": "var?",
+    "line": 49
+   },
+   "now": {
+    "kind": "var?",
+    "line": 243
+   },
+   "mat": {
+    "kind": "var?",
+    "line": 314
+   },
+   "rows": {
+    "kind": "var?",
+    "line": 221
+   },
+   "cnt": {
+    "kind": "var?",
+    "line": 406
+   },
+   "n_vec": {
+    "kind": "var?",
+    "line": 434
+   },
+   "n_file": {
+    "kind": "var?",
+    "line": 435
+   },
+   "dim": {
+    "kind": "var?",
+    "line": 436
+   },
+   "cur": {
+    "kind": "var?",
+    "line": 508
+   },
+   "res": {
+    "kind": "var?",
+    "line": 610
+   },
+   "v": {
+    "kind": "var?",
+    "line": 258
+   },
+   "lb": {
+    "kind": "var?",
+    "line": 402
+   },
+   "sim": {
+    "kind": "var?",
+    "line": 403
+   },
+   "arr": {
+    "kind": "var?",
+    "line": 416
+   },
+   "m": {
+    "kind": "var?",
+    "line": 454
+   },
+   "txt": {
+    "kind": "var?",
+    "line": 253
+   },
+   "tp": {
+    "kind": "var?",
+    "line": 255
+   },
+   "rel": {
+    "kind": "var?",
+    "line": 330
+   },
+   "cv": {
+    "kind": "var?",
+    "line": 415
+   }
+  },
+  "deepread": {
+   "logger": {
+    "kind": "var",
+    "line": 35
+   },
+   "_lock": {
+    "kind": "var",
+    "line": 37
+   },
+   "blank_state": {
+    "kind": "func",
+    "line": 40,
+    "pos": [
+     "kind"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_state": {
+    "kind": "var",
+    "line": 46
+   },
+   "set_state": {
+    "kind": "func",
+    "line": 52,
+    "pos": [
+     "kind"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": true,
+    "async_": false
+   },
+   "status": {
+    "kind": "func",
+    "line": 57,
+    "pos": [
+     "kind"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "scan_kb": {
+    "kind": "func",
+    "line": 68,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_NO_LEAD": {
+    "kind": "var",
+    "line": 84
+   },
+   "_NO_CN": {
+    "kind": "var",
+    "line": 86
+   },
+   "doc_no": {
+    "kind": "func",
+    "line": 89,
+    "pos": [
+     "rel"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "diff_kb": {
+    "kind": "func",
+    "line": 116,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "kb_todo": {
+    "kind": "func",
+    "line": 186,
+    "pos": [
+     "diff",
+     "force"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "process_kb_doc": {
+    "kind": "func",
+    "line": 200,
+    "pos": [
+     "f"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "apply_kb_topics": {
+    "kind": "func",
+    "line": 242,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "cos_sim": {
+    "kind": "func",
+    "line": 306,
+    "pos": [
+     "a",
+     "b"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_global_span": {
+    "kind": "func",
+    "line": 314,
+    "pos": [
+     "rel",
+     "quote",
+     "cache"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "calibrate_cites": {
+    "kind": "func",
+    "line": 345,
+    "pos": [
+     "items"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "verify_kb": {
+    "kind": "func",
+    "line": 452,
+    "pos": [
+     "sample"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "qa_kb": {
+    "kind": "func",
+    "line": 601,
+    "pos": [
+     "top_n"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "suggest_subagent": {
+    "kind": "func",
+    "line": 645,
+    "pos": [
+     "n_docs",
+     "n_chars",
+     "kind"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "sandbox_record": {
+    "kind": "func",
+    "line": 659,
+    "pos": [
+     "kind",
+     "trigger",
+     "t0",
+     "steps",
+     "artifacts",
+     "prompt"
+    ],
+    "kw": [],
+    "n_required": 4,
+    "n_pos": 6,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "run_kb": {
+    "kind": "func",
+    "line": 678,
+    "pos": [
+     "force",
+     "trigger"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "deep_read_kb": {
+    "kind": "func",
+    "line": 823,
+    "pos": [
+     "force",
+     "trigger",
+     "blocking"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "mem_items": {
+    "kind": "func",
+    "line": 842,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "verify_mem": {
+    "kind": "func",
+    "line": 848,
+    "pos": [
+     "sample"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "qa_mem": {
+    "kind": "func",
+    "line": 905,
+    "pos": [
+     "top_n"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "run_mem": {
+    "kind": "func",
+    "line": 946,
+    "pos": [
+     "force",
+     "trigger"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "deep_read_mem": {
+    "kind": "func",
+    "line": 1053,
+    "pos": [
+     "force",
+     "trigger",
+     "blocking"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "info": {
+    "kind": "func",
+    "line": 1069,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "out": {
+    "kind": "var?",
+    "line": 70
+   },
+   "base": {
+    "kind": "var?",
+    "line": 95
+   },
+   "m": {
+    "kind": "var?",
+    "line": 96
+   },
+   "old": {
+    "kind": "var?",
+    "line": 130
+   },
+   "cur": {
+    "kind": "var?",
+    "line": 131
+   },
+   "cur_rels": {
+    "kind": "var?",
+    "line": 142
+   },
+   "d": {
+    "kind": "var?",
+    "line": 153
+   },
+   "matched": {
+    "kind": "var?",
+    "line": 155
+   },
+   "text": {
+    "kind": "var?",
+    "line": 209
+   },
+   "chunks": {
+    "kind": "var?",
+    "line": 210
+   },
+   "texts": {
+    "kind": "var?",
+    "line": 212
+   },
+   "vecs": {
+    "kind": "var?",
+    "line": 213
+   },
+   "embedded": {
+    "kind": "var?",
+    "line": 214
+   },
+   "old_rel": {
+    "kind": "var?",
+    "line": 232
+   },
+   "n": {
+    "kind": "var?",
+    "line": 235
+   },
+   "na": {
+    "kind": "var?",
+    "line": 307
+   },
+   "nb": {
+    "kind": "var?",
+    "line": 308
+   },
+   "p": {
+    "kind": "var?",
+    "line": 320
+   },
+   "q": {
+    "kind": "var?",
+    "line": 336
+   },
+   "k": {
+    "kind": "var?",
+    "line": 339
+   },
+   "res": {
+    "kind": "var?",
+    "line": 357
+   },
+   "items": {
+    "kind": "var?",
+    "line": 358
+   },
+   "got": {
+    "kind": "var?",
+    "line": 365
+   },
+   "need": {
+    "kind": "var?",
+    "line": 374
+   },
+   "checks": {
+    "kind": "var?",
+    "line": 454
+   },
+   "ok_all": {
+    "kind": "var?",
+    "line": 455
+   },
+   "no_vec": {
+    "kind": "var?",
+    "line": 477
+   },
+   "dims": {
+    "kind": "var?",
+    "line": 479
+   },
+   "bad_sha": {
+    "kind": "var?",
+    "line": 488
+   },
+   "cnt": {
+    "kind": "var?",
+    "line": 490
+   },
+   "bad": {
+    "kind": "var?",
+    "line": 491
+   },
+   "lost": {
+    "kind": "var?",
+    "line": 497
+   },
+   "notopic": {
+    "kind": "var?",
+    "line": 513
+   },
+   "orphan": {
+    "kind": "var?",
+    "line": 514
+   },
+   "bad_cos": {
+    "kind": "var?",
+    "line": 519
+   },
+   "bad_near": {
+    "kind": "var?",
+    "line": 533
+   },
+   "step": {
+    "kind": "var?",
+    "line": 612
+   },
+   "picks": {
+    "kind": "var?",
+    "line": 613
+   },
+   "t0": {
+    "kind": "var?",
+    "line": 679
+   },
+   "job": {
+    "kind": "var?",
+    "line": 680
+   },
+   "steps": {
+    "kind": "var?",
+    "line": 681
+   },
+   "t": {
+    "kind": "var?",
+    "line": 833
+   },
+   "tail": {
+    "kind": "var?",
+    "line": 98
+   },
+   "tok": {
+    "kind": "var?",
+    "line": 105
+   },
+   "cn": {
+    "kind": "var?",
+    "line": 108
+   },
+   "no": {
+    "kind": "var?",
+    "line": 135
+   },
+   "sha": {
+    "kind": "var?",
+    "line": 138
+   },
+   "c": {
+    "kind": "var?",
+    "line": 148
+   },
+   "o": {
+    "kind": "var?",
+    "line": 168
+   },
+   "rec": {
+    "kind": "var?",
+    "line": 169
+   },
+   "prev": {
+    "kind": "var?",
+    "line": 252
+   },
+   "prev_c": {
+    "kind": "var?",
+    "line": 254
+   },
+   "words": {
+    "kind": "var?",
+    "line": 256
+   },
+   "memo": {
+    "kind": "var?",
+    "line": 257
+   },
+   "labels": {
+    "kind": "var?",
+    "line": 258
+   },
+   "rest": {
+    "kind": "var?",
+    "line": 259
+   },
+   "per": {
+    "kind": "var?",
+    "line": 286
+   },
+   "ds": {
+    "kind": "var?",
+    "line": 333
+   },
+   "sv": {
+    "kind": "var?",
+    "line": 391
+   },
+   "ev": {
+    "kind": "var?",
+    "line": 392
+   },
+   "sha_ok": {
+    "kind": "var?",
+    "line": 393
+   },
+   "tx": {
+    "kind": "var?",
+    "line": 395
+   },
+   "cos": {
+    "kind": "var?",
+    "line": 432
+   },
+   "vec_ok": {
+    "kind": "var?",
+    "line": 435
+   },
+   "ok": {
+    "kind": "var?",
+    "line": 436
+   },
+   "reason": {
+    "kind": "var?",
+    "line": 437
+   },
+   "edim": {
+    "kind": "var?",
+    "line": 482
+   },
+   "lb": {
+    "kind": "var?",
+    "line": 521
+   },
+   "cen": {
+    "kind": "var?",
+    "line": 522
+   },
+   "cs": {
+    "kind": "var?",
+    "line": 525
+   },
+   "v": {
+    "kind": "var?",
+    "line": 538
+   },
+   "srows": {
+    "kind": "var?",
+    "line": 555
+   },
+   "cal": {
+    "kind": "var?",
+    "line": 589
+   },
+   "nok": {
+    "kind": "var?",
+    "line": 590
+   },
+   "bads": {
+    "kind": "var?",
+    "line": 591
+   },
+   "coss": {
+    "kind": "var?",
+    "line": 594
+   },
+   "chunk_hit": {
+    "kind": "var?",
+    "line": 627
+   },
+   "doc_hit": {
+    "kind": "var?",
+    "line": 630
+   },
+   "diff": {
+    "kind": "var?",
+    "line": 685
+   },
+   "todo": {
+    "kind": "var?",
+    "line": 686
+   },
+   "processed": {
+    "kind": "var?",
+    "line": 693
+   },
+   "total_chars": {
+    "kind": "var?",
+    "line": 715
+   },
+   "topics": {
+    "kind": "var?",
+    "line": 719
+   },
+   "pending_processed": {
+    "kind": "var?",
+    "line": 724
+   },
+   "ver": {
+    "kind": "var?",
+    "line": 765
+   },
+   "qa": {
+    "kind": "var?",
+    "line": 770
+   },
+   "failed_docs": {
+    "kind": "var?",
+    "line": 795
+   },
+   "keys": {
+    "kind": "var?",
+    "line": 876
+   },
+   "stale": {
+    "kind": "var?",
+    "line": 877
+   },
+   "bad_scope": {
+    "kind": "var?",
+    "line": 881
+   },
+   "sc": {
+    "kind": "var?",
+    "line": 882
+   },
+   "head": {
+    "kind": "var?",
+    "line": 932
+   },
+   "hit": {
+    "kind": "var?",
+    "line": 933
+   },
+   "chars": {
+    "kind": "var?",
+    "line": 955
+   },
+   "groups": {
+    "kind": "var?",
+    "line": 969
+   },
+   "dup": {
+    "kind": "var?",
+    "line": 975
+   },
+   "pend": {
+    "kind": "var?",
+    "line": 979
+   },
+   "late": {
+    "kind": "var?",
+    "line": 1006
+   },
+   "kbst": {
+    "kind": "var?",
+    "line": 1072
+   },
+   "memst": {
+    "kind": "var?",
+    "line": 1076
+   },
+   "st": {
+    "kind": "var?",
+    "line": 73
+   },
+   "sub": {
+    "kind": "var?",
+    "line": 274
+   },
+   "sm": {
+    "kind": "var?",
+    "line": 275
+   },
+   "r": {
+    "kind": "var?",
+    "line": 276
+   },
+   "rel": {
+    "kind": "var?",
+    "line": 368
+   },
+   "idx": {
+    "kind": "var?",
+    "line": 369
+   },
+   "vv": {
+    "kind": "var?",
+    "line": 377
+   },
+   "full": {
+    "kind": "var?",
+    "line": 399
+   },
+   "block": {
+    "kind": "var?",
+    "line": 408
+   },
+   "rows": {
+    "kind": "var?",
+    "line": 465
+   },
+   "fmap": {
+    "kind": "var?",
+    "line": 469
+   },
+   "sims": {
+    "kind": "var?",
+    "line": 895
+   },
+   "mn": {
+    "kind": "var?",
+    "line": 897
+   },
+   "cv": {
+    "kind": "var?",
+    "line": 266
+   },
+   "sim": {
+    "kind": "var?",
+    "line": 267
+   },
+   "span": {
+    "kind": "var?",
+    "line": 411
+   },
+   "gpos": {
+    "kind": "var?",
+    "line": 412
+   },
+   "gspan": {
+    "kind": "var?",
+    "line": 413
+   },
+   "gs": {
+    "kind": "var?",
+    "line": 416
+   },
+   "v2": {
+    "kind": "var?",
+    "line": 985
+   },
+   "v3": {
+    "kind": "var?",
+    "line": 1012
+   },
+   "pp": {
+    "kind": "var?",
+    "line": 402
+   },
+   "k2": {
+    "kind": "var?",
+    "line": 429
+   },
+   "quote_ok": {
+    "kind": "var?",
+    "line": 430
+   },
+   "item": {
+    "kind": "var?",
+    "line": 739
+   },
+   "name": {
+    "kind": "var?",
+    "line": 740
+   },
+   "path": {
+    "kind": "var?",
+    "line": 743
+   }
+  },
+  "embed": {
+   "logger": {
+    "kind": "var",
+    "line": 30
+   },
+   "_LOG": {
+    "kind": "var",
+    "line": 32
+   },
+   "_MODEL_DIRS": {
+    "kind": "var",
+    "line": 40
+   },
+   "_MODEL_DIR": {
+    "kind": "var",
+    "line": 45
+   },
+   "BACKENDS": {
+    "kind": "var",
+    "line": 55
+   },
+   "ONNX_CANDIDATES": {
+    "kind": "var",
+    "line": 63
+   },
+   "_match_model": {
+    "kind": "func",
+    "line": 66,
+    "pos": [
+     "names",
+     "cand"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "BGE_QUERY_PREFIX": {
+    "kind": "var",
+    "line": 81
+   },
+   "_state": {
+    "kind": "var",
+    "line": 83
+   },
+   "_lock": {
+    "kind": "var",
+    "line": 91
+   },
+   "_onnx": {
+    "kind": "var",
+    "line": 92
+   },
+   "_ollama_url": {
+    "kind": "func",
+    "line": 96,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_http_json": {
+    "kind": "func",
+    "line": 104,
+    "pos": [
+     "url",
+     "payload",
+     "timeout"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_ollama_models": {
+    "kind": "func",
+    "line": 116,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_ollama_embed": {
+    "kind": "func",
+    "line": 131,
+    "pos": [
+     "texts",
+     "model"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_onnx_load": {
+    "kind": "func",
+    "line": 154,
+    "pos": [
+     "name"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "_onnx_embed": {
+    "kind": "func",
+    "line": 186,
+    "pos": [
+     "texts",
+     "loaded"
+    ],
+    "kw": [],
+    "n_required": 2,
+    "n_pos": 2,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "probe": {
+    "kind": "func",
+    "line": 207,
+    "pos": [
+     "force"
+    ],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 1,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "available": {
+    "kind": "func",
+    "line": 277,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "info": {
+    "kind": "func",
+    "line": 281,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "signature": {
+    "kind": "func",
+    "line": 288,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "embed_texts": {
+    "kind": "func",
+    "line": 296,
+    "pos": [
+     "texts",
+     "is_query",
+     "batch"
+    ],
+    "kw": [],
+    "n_required": 1,
+    "n_pos": 3,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "model_dir": {
+    "kind": "func",
+    "line": 339,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "install_hint": {
+    "kind": "func",
+    "line": 343,
+    "pos": [],
+    "kw": [],
+    "n_required": 0,
+    "n_pos": 0,
+    "kw_required": 0,
+    "vararg": false,
+    "kwarg": false,
+    "async_": false
+   },
+   "base": {
+    "kind": "var?",
+    "line": 70
+   },
+   "data": {
+    "kind": "var?",
+    "line": 106
+   },
+   "req": {
+    "kind": "var?",
+    "line": 109
+   },
+   "url": {
+    "kind": "var?",
+    "line": 133
+   },
+   "out": {
+    "kind": "var?",
+    "line": 145
+   },
+   "d": {
+    "kind": "var?",
+    "line": 157
+   },
+   "mpath": {
+    "kind": "var?",
+    "line": 164
+   },
+   "tpath": {
+    "kind": "var?",
+    "line": 165
+   },
+   "encs": {
+    "kind": "var?",
+    "line": 188
+   },
+   "ids": {
+    "kind": "var?",
+    "line": 189
+   },
+   "mask": {
+    "kind": "var?",
+    "line": 190
+   },
+   "feeds": {
+    "kind": "var?",
+    "line": 191
+   },
+   "vec": {
+    "kind": "var?",
+    "line": 197
+   },
+   "norm": {
+    "kind": "var?",
+    "line": 201
+   },
+   "st": {
+    "kind": "var?",
+    "line": 282
+   },
+   "texts": {
+    "kind": "var?",
+    "line": 302
+   },
+   "arr": {
+    "kind": "var?",
+    "line": 330
+   },
+   "cfg": {
+    "kind": "var?",
+    "line": 98
+   },
+   "embs": {
+    "kind": "var?",
+    "line": 136
+   },
+   "_cand": {
+    "kind": "var?",
+    "line": 159
+   },
+   "tok": {
+    "kind": "var?",
+    "line": 175
+   },
+   "sess": {
+    "kind": "var?",
+    "line": 178
+   },
+   "names": {
+    "kind": "var?",
+    "line": 179
+   },
+   "now": {
+    "kind": "var?",
+    "line": 215
+   },
+   "errs": {
+    "kind": "var?",
+    "line": 234
+   },
+   "ttl": {
+    "kind": "var?",
+    "line": 226
+   },
+   "part": {
+    "kind": "var?",
+    "line": 317
+   },
+   "vecs": {
+    "kind": "var?",
+    "line": 319
+   },
+   "loaded": {
+    "kind": "var?",
+    "line": 321
+   },
+   "model": {
+    "kind": "var?",
+    "line": 238
+   },
+   "v": {
+    "kind": "var?",
+    "line": 241
+   },
+   "dim": {
+    "kind": "var?",
+    "line": 242
+   }
+  }
+ },
+ "calls": [
+  {
+   "file": "main.py",
+   "line": 125,
+   "mod": "kb",
+   "sym": "ensure_dir",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 375,
+   "mod": "memory",
+   "sym": "build_context",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "query"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2661,
+   "mod": "memory",
+   "sym": "drop_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2663,
+   "mod": "memory",
+   "sym": "drop_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2664,
+   "mod": "memory",
+   "sym": "drop_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2664,
+   "mod": "memory",
+   "sym": "drop_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2678,
+   "mod": "memory",
+   "sym": "update_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2680,
+   "mod": "memory",
+   "sym": "update_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 3,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2682,
+   "mod": "memory",
+   "sym": "update_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [
+    "append_missing"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2684,
+   "mod": "memory",
+   "sym": "update_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 3,
+   "kws": [
+    "append_missing"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2686,
+   "mod": "memory",
+   "sym": "merge_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2793,
+   "mod": "memory",
+   "sym": "merge_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2793,
+   "mod": "memory",
+   "sym": "merge_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2879,
+   "mod": "memory",
+   "sym": "get_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 2880,
+   "mod": "memory",
+   "sym": "get_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 3069,
+   "mod": "kb",
+   "sym": "ensure_dir",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 9481,
+   "mod": "kb",
+   "sym": "build_rag_context",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "top_k"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 10848,
+   "mod": "memory",
+   "sym": "save_transcript",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 12948,
+   "mod": "kb",
+   "sym": "build_rag_context",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "top_k"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 13273,
+   "mod": "memory",
+   "sym": "save_transcript",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15121,
+   "mod": "memory",
+   "sym": "get_long_doc",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15122,
+   "mod": "memory",
+   "sym": "get_short_doc",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15137,
+   "mod": "deepread",
+   "sym": "status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15138,
+   "mod": "ragstore",
+   "sym": "pending_add",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15140,
+   "mod": "deepread",
+   "sym": "deep_read_mem",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "trigger"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15153,
+   "mod": "memory",
+   "sym": "set_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15159,
+   "mod": "memory",
+   "sym": "set_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15169,
+   "mod": "memory",
+   "sym": "set_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15175,
+   "mod": "memory",
+   "sym": "set_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15177,
+   "mod": "memory",
+   "sym": "release",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15185,
+   "mod": "memory",
+   "sym": "search_all",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "sid",
+    "top_k"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15194,
+   "mod": "memvec",
+   "sym": "status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15204,
+   "mod": "memvec",
+   "sym": "rebuild",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15271,
+   "mod": "memory",
+   "sym": "usage",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15272,
+   "mod": "memory",
+   "sym": "_load_shorts",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15398,
+   "mod": "memory",
+   "sym": "read_transcript",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "limit"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15429,
+   "mod": "memory",
+   "sym": "_transcript_path",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15431,
+   "mod": "memory",
+   "sym": "purge_transcript",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15510,
+   "mod": "memory",
+   "sym": "release",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15567,
+   "mod": "memory",
+   "sym": "read_transcript",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "limit",
+    "sample"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15603,
+   "mod": "memory",
+   "sym": "get_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15604,
+   "mod": "memory",
+   "sym": "get_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15648,
+   "mod": "memory",
+   "sym": "transcript_stem",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15699,
+   "mod": "memory",
+   "sym": "delete_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15712,
+   "mod": "kb",
+   "sym": "list_documents",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15717,
+   "mod": "kb",
+   "sym": "chunk_counts",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15730,
+   "mod": "deepread",
+   "sym": "status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15731,
+   "mod": "ragstore",
+   "sym": "pending_add",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15742,
+   "mod": "kb",
+   "sym": "save_document",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15800,
+   "mod": "kb",
+   "sym": "save_bytes",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15847,
+   "mod": "kb",
+   "sym": "delete_document",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15861,
+   "mod": "kb",
+   "sym": "search",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "top_k",
+    "min_score"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15873,
+   "mod": "kb",
+   "sym": "reindex",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "force"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15874,
+   "mod": "kb",
+   "sym": "index_status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15880,
+   "mod": "kb",
+   "sym": "index_status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15889,
+   "mod": "deepread",
+   "sym": "deep_read_kb",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "force",
+    "trigger"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15898,
+   "mod": "deepread",
+   "sym": "deep_read_mem",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "force",
+    "trigger"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15907,
+   "mod": "deepread",
+   "sym": "status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15908,
+   "mod": "deepread",
+   "sym": "info",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15923,
+   "mod": "deepread",
+   "sym": "deep_read_kb",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "force",
+    "trigger"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15924,
+   "mod": "deepread",
+   "sym": "deep_read_mem",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "force",
+    "trigger"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15936,
+   "mod": "kb",
+   "sym": "reindex",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [
+    "force"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15937,
+   "mod": "memvec",
+   "sym": "rebuild",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15939,
+   "mod": "kb",
+   "sym": "index_status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15946,
+   "mod": "deepread",
+   "sym": "status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 15946,
+   "mod": "deepread",
+   "sym": "status",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 16106,
+   "mod": "memory",
+   "sym": "migrate_legacy",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 16178,
+   "mod": "memory",
+   "sym": "delete_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "main.py",
+   "line": 16184,
+   "mod": "memory",
+   "sym": "purge_transcript",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 6956,
+   "mod": "memory",
+   "sym": "update_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 6961,
+   "mod": "memory",
+   "sym": "drop_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 6963,
+   "mod": "memory",
+   "sym": "merge_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 6976,
+   "mod": "memory",
+   "sym": "update_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 3,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 6981,
+   "mod": "memory",
+   "sym": "drop_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 6983,
+   "mod": "memory",
+   "sym": "merge_short",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 9913,
+   "mod": "kb",
+   "sym": "list_documents",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 9925,
+   "mod": "kb",
+   "sym": "tree_text",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 9933,
+   "mod": "kb",
+   "sym": "search",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "top_k"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "tools.py",
+   "line": 9955,
+   "mod": "memory",
+   "sym": "search_all",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 1,
+   "kws": [
+    "sid",
+    "top_k"
+   ],
+   "status": "OK"
+  },
+  {
+   "file": "self_iterate.py",
+   "line": 3711,
+   "mod": "memory",
+   "sym": "get_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "self_iterate.py",
+   "line": 8653,
+   "mod": "memory",
+   "sym": "get_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 0,
+   "kws": [],
+   "status": "OK"
+  },
+  {
+   "file": "self_iterate.py",
+   "line": 8664,
+   "mod": "memory",
+   "sym": "update_long",
+   "visible": true,
+   "has_star": false,
+   "has_dstar": false,
+   "npos": 2,
+   "kws": [],
+   "status": "OK"
+  }
+ ],
+ "uniq": [
+  {
+   "mod": "deepread",
+   "sym": "deep_read_kb",
+   "def_line": 823,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15889
+    ],
+    [
+     "main.py",
+     15923
+    ]
+   ]
+  },
+  {
+   "mod": "deepread",
+   "sym": "deep_read_mem",
+   "def_line": 1053,
+   "n_calls": 3,
+   "status": [
+    [
+     "OK",
+     3
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15140
+    ],
+    [
+     "main.py",
+     15898
+    ],
+    [
+     "main.py",
+     15924
+    ]
+   ]
+  },
+  {
+   "mod": "deepread",
+   "sym": "info",
+   "def_line": 1069,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15908
+    ]
+   ]
+  },
+  {
+   "mod": "deepread",
+   "sym": "status",
+   "def_line": 57,
+   "n_calls": 5,
+   "status": [
+    [
+     "OK",
+     5
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15137
+    ],
+    [
+     "main.py",
+     15730
+    ],
+    [
+     "main.py",
+     15907
+    ],
+    [
+     "main.py",
+     15946
+    ],
+    [
+     "main.py",
+     15946
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "build_rag_context",
+   "def_line": 1072,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     9481
+    ],
+    [
+     "main.py",
+     12948
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "chunk_counts",
+   "def_line": 847,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15717
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "delete_document",
+   "def_line": 355,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15847
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "ensure_dir",
+   "def_line": 51,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     125
+    ],
+    [
+     "main.py",
+     3069
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "index_status",
+   "def_line": 824,
+   "n_calls": 3,
+   "status": [
+    [
+     "OK",
+     3
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15874
+    ],
+    [
+     "main.py",
+     15880
+    ],
+    [
+     "main.py",
+     15939
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "list_documents",
+   "def_line": 281,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15712
+    ],
+    [
+     "tools.py",
+     9913
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "reindex",
+   "def_line": 771,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15873
+    ],
+    [
+     "main.py",
+     15936
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "save_bytes",
+   "def_line": 330,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15800
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "save_document",
+   "def_line": 310,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15742
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "search",
+   "def_line": 924,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15861
+    ],
+    [
+     "tools.py",
+     9933
+    ]
+   ]
+  },
+  {
+   "mod": "kb",
+   "sym": "tree_text",
+   "def_line": 1038,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "tools.py",
+     9925
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "_load_shorts",
+   "def_line": 695,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15272
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "_transcript_path",
+   "def_line": 1240,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15429
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "build_context",
+   "def_line": 1029,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     375
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "delete_short",
+   "def_line": 762,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15699
+    ],
+    [
+     "main.py",
+     16178
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "drop_long",
+   "def_line": 910,
+   "n_calls": 3,
+   "status": [
+    [
+     "OK",
+     3
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2661
+    ],
+    [
+     "main.py",
+     2664
+    ],
+    [
+     "tools.py",
+     6961
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "drop_short",
+   "def_line": 924,
+   "n_calls": 3,
+   "status": [
+    [
+     "OK",
+     3
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2663
+    ],
+    [
+     "main.py",
+     2664
+    ],
+    [
+     "tools.py",
+     6981
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "get_long",
+   "def_line": 388,
+   "n_calls": 4,
+   "status": [
+    [
+     "OK",
+     4
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2879
+    ],
+    [
+     "main.py",
+     15603
+    ],
+    [
+     "self_iterate.py",
+     3711
+    ],
+    [
+     "self_iterate.py",
+     8653
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "get_long_doc",
+   "def_line": 393,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15121
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "get_short",
+   "def_line": 709,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2880
+    ],
+    [
+     "main.py",
+     15604
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "get_short_doc",
+   "def_line": 700,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15122
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "merge_long",
+   "def_line": 456,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2793
+    ],
+    [
+     "tools.py",
+     6963
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "merge_short",
+   "def_line": 739,
+   "n_calls": 3,
+   "status": [
+    [
+     "OK",
+     3
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2686
+    ],
+    [
+     "main.py",
+     2793
+    ],
+    [
+     "tools.py",
+     6983
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "migrate_legacy",
+   "def_line": 1147,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     16106
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "purge_transcript",
+   "def_line": 1335,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15431
+    ],
+    [
+     "main.py",
+     16184
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "read_transcript",
+   "def_line": 1301,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15398
+    ],
+    [
+     "main.py",
+     15567
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "release",
+   "def_line": 1126,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15177
+    ],
+    [
+     "main.py",
+     15510
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "save_transcript",
+   "def_line": 1267,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     10848
+    ],
+    [
+     "main.py",
+     13273
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "search_all",
+   "def_line": 1050,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15185
+    ],
+    [
+     "tools.py",
+     9955
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "set_long",
+   "def_line": 402,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15153
+    ],
+    [
+     "main.py",
+     15169
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "set_short",
+   "def_line": 714,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15159
+    ],
+    [
+     "main.py",
+     15175
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "transcript_stem",
+   "def_line": 1218,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15648
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "update_long",
+   "def_line": 859,
+   "n_calls": 4,
+   "status": [
+    [
+     "OK",
+     4
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2678
+    ],
+    [
+     "main.py",
+     2682
+    ],
+    [
+     "tools.py",
+     6956
+    ],
+    [
+     "self_iterate.py",
+     8664
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "update_short",
+   "def_line": 886,
+   "n_calls": 3,
+   "status": [
+    [
+     "OK",
+     3
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     2680
+    ],
+    [
+     "main.py",
+     2684
+    ],
+    [
+     "tools.py",
+     6976
+    ]
+   ]
+  },
+  {
+   "mod": "memory",
+   "sym": "usage",
+   "def_line": 1113,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15271
+    ]
+   ]
+  },
+  {
+   "mod": "memvec",
+   "sym": "rebuild",
+   "def_line": 651,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15204
+    ],
+    [
+     "main.py",
+     15937
+    ]
+   ]
+  },
+  {
+   "mod": "memvec",
+   "sym": "status",
+   "def_line": 626,
+   "n_calls": 1,
+   "status": [
+    [
+     "OK",
+     1
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15194
+    ]
+   ]
+  },
+  {
+   "mod": "ragstore",
+   "sym": "pending_add",
+   "def_line": 503,
+   "n_calls": 2,
+   "status": [
+    [
+     "OK",
+     2
+    ]
+   ],
+   "spots": [
+    [
+     "main.py",
+     15138
+    ],
+    [
+     "main.py",
+     15731
+    ]
+   ]
+  }
+ ]
+}

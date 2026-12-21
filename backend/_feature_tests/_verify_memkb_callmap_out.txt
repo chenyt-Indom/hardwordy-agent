@@ -1,0 +1,458 @@
+# 调用点扫描输出  生成时间: 2026-12-22 03:07:41
+扫描 .py 文件数: 464
+别名调用点总数: 325
+
+======================================================================
+## memory.py  定义 59 个函数
+  [ok]_load_shorts           定义 L695   参数(0)=  调用2处
+        -> main.py:15272 pos=0 kw=[]
+        -> memvec.py:141 pos=0 kw=[]
+  [ok]_norm_point            定义 L320   参数(1)=p  调用1处
+        -> memvec.py:130 pos=1 kw=[]
+  [ok]_safe_sid              定义 L298   参数(1)=sid  调用1处
+        -> memvec.py:530 pos=1 kw=[]
+  [ok]_split_items           定义 L328   参数(1)=text  调用2处
+        -> memvec.py:138 pos=1 kw=[]
+        -> memvec.py:147 pos=1 kw=[]
+  [ok]_tokenize              定义 L372   参数(1)=text  调用1处
+        -> memvec.py:99 pos=1 kw=[]
+  [ok]_transcript_path       定义 L1240  参数(1)=session_id  调用1处
+        -> main.py:15429 pos=1 kw=[]
+  [ok]build_context          定义 L1029  参数(2)=sid,query  调用1处
+        -> main.py:375 pos=1 kw=['query']
+  [X] daily_briefing         定义不存在! 调用 2 处: [('_feature_tests\\_quarantine\\20261118_purge\\_pending_记忆预告片：每天首次打开时数字人播_30_秒「今天你可能要…」.py', 15), ('_feature_tests\\_quarantine\\20261118_purge\\_pending_记忆预告片：每天首次打开时数字人播_30_秒「今天你可能要…」.py', 19)]
+  [ok]delete_short           定义 L762   参数(1)=sid  调用2处
+        -> main.py:15699 pos=1 kw=[]
+        -> main.py:16178 pos=1 kw=[]
+  [ok]drop_long              定义 L910   参数(2)=point,threshold  调用3处
+        -> main.py:2661 pos=1 kw=[]
+        -> main.py:2664 pos=1 kw=[]
+        -> tools.py:6961 pos=1 kw=[]
+  [ok]drop_short             定义 L924   参数(3)=sid,point,threshold  调用3处
+        -> main.py:2663 pos=2 kw=[]
+        -> main.py:2664 pos=2 kw=[]
+        -> tools.py:6981 pos=2 kw=[]
+  [ok]get_long               定义 L388   参数(0)=  调用11处
+        -> iterhealth.py:58 pos=0 kw=[]
+        -> iterpanel.py:225 pos=0 kw=[]
+        -> main.py:2879 pos=0 kw=[]
+        -> main.py:15603 pos=0 kw=[]
+        -> mcp_hub.py:1732 pos=0 kw=[]
+        -> memtransfer.py:224 pos=0 kw=[]
+        -> memvec.py:138 pos=0 kw=[]
+        -> preview.py:51 pos=0 kw=[]
+        -> ... 共11处
+  [ok]get_long_doc           定义 L393   参数(0)=  调用1处
+        -> main.py:15121 pos=0 kw=[]
+  [ok]get_short              定义 L709   参数(1)=sid  调用5处
+        -> main.py:2880 pos=1 kw=[]
+        -> main.py:15604 pos=1 kw=[]
+        -> mcp_hub.py:1737 pos=1 kw=[]
+        -> memtransfer.py:231 pos=1 kw=[]
+        -> preview.py:70 pos=1 kw=[]
+  [ok]get_short_doc          定义 L700   参数(1)=sid  调用1处
+        -> main.py:15122 pos=1 kw=[]
+  [ok]merge_long             定义 L456   参数(1)=point  调用2处
+        -> main.py:2793 pos=1 kw=[]
+        -> tools.py:6963 pos=1 kw=[]
+  [ok]merge_short            定义 L739   参数(2)=sid,point  调用3处
+        -> main.py:2686 pos=2 kw=[]
+        -> main.py:2793 pos=2 kw=[]
+        -> tools.py:6983 pos=2 kw=[]
+  [ok]migrate_legacy         定义 L1147  参数(1)=active_sid  调用1处
+        -> main.py:16106 pos=1 kw=[]
+  [ok]purge_transcript       定义 L1335  参数(1)=session_id  调用2处
+        -> main.py:16184 pos=1 kw=[]
+        -> main.py:15431 pos=1 kw=[]
+  [ok]read_transcript        定义 L1301  参数(3)=session_id,limit,sample  调用2处
+        -> main.py:15567 pos=1 kw=['limit', 'sample']
+        -> main.py:15398 pos=1 kw=['limit']
+  [ok]release                定义 L1126  参数(2)=scope,session_id  调用2处
+        -> main.py:15177 pos=1 kw=[]
+        -> main.py:15510 pos=1 kw=[]
+  [ok]save_transcript        定义 L1267  参数(2)=session_id,messages  调用2处
+        -> main.py:10848 pos=2 kw=[]
+        -> main.py:13273 pos=2 kw=[]
+  [ok]search_all             定义 L1050  参数(3)=query,sid,top_k  调用3处
+        -> main.py:15185 pos=1 kw=['sid', 'top_k']
+        -> mcp_hub.py:1830 pos=1 kw=['sid', 'top_k']
+        -> tools.py:9955 pos=1 kw=['sid', 'top_k']
+  [ok]set_long               定义 L402   参数(1)=content  调用2处
+        -> main.py:15153 pos=1 kw=[]
+        -> main.py:15169 pos=1 kw=[]
+  [ok]set_short              定义 L714   参数(2)=sid,content  调用2处
+        -> main.py:15159 pos=2 kw=[]
+        -> main.py:15175 pos=2 kw=[]
+  [ok]transcript_stem        定义 L1218  参数(1)=session_id  调用1处
+        -> main.py:15648 pos=1 kw=[]
+  [ok]update_long            定义 L859   参数(4)=old_hint,new_point,threshold,append_missing  调用4处
+        -> main.py:2682 pos=2 kw=['append_missing']
+        -> main.py:2678 pos=2 kw=[]
+        -> self_iterate.py:8664 pos=2 kw=[]
+        -> tools.py:6956 pos=2 kw=[]
+  [ok]update_short           定义 L886   参数(5)=sid,old_hint,new_point,threshold,append_missing  调用3处
+        -> main.py:2684 pos=3 kw=['append_missing']
+        -> main.py:2680 pos=3 kw=[]
+        -> tools.py:6976 pos=3 kw=[]
+  [ok]usage                  定义 L1113  参数(0)=  调用1处
+        -> main.py:15271 pos=0 kw=[]
+======================================================================
+## memvec.py  定义 20 个函数
+  [ok]_collect_items         定义 L136   参数(0)=  调用1处
+        -> deepread.py:845 pos=0 kw=[]
+  [ok]rebuild                定义 L651   参数(0)=  调用4处
+        -> deepread.py:1000 pos=0 kw=[]
+        -> deepread.py:1021 pos=0 kw=[]
+        -> main.py:15937 pos=0 kw=[]
+        -> main.py:15204 pos=0 kw=[]
+  [ok]search                 定义 L516   参数(7)=query,sid,top_k,min_vec,min_cov,with_transcripts,levels  调用3处
+        -> deepread.py:926 pos=1 kw=['sid', 'top_k']
+        -> memory.py:1074 pos=1 kw=['sid', 'top_k']
+        -> memory.py:998 pos=1 kw=['sid', 'top_k', 'with_transcripts', 'levels']
+  [ok]status                 定义 L626   参数(0)=  调用1处
+        -> main.py:15194 pos=0 kw=[]
+  [ok]touch                  定义 L302   参数(0)=  调用1处
+        -> memory.py:267 pos=0 kw=[]
+======================================================================
+## kb.py  定义 37 个函数
+  [ok]_chunk_text            定义 L484   参数(1)=text  调用5处
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:42 pos=1 kw=[]
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:44 pos=1 kw=[]
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:46 pos=1 kw=[]
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:42 pos=1 kw=[]
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:45 pos=1 kw=[]
+  [ok]_doc_id                定义 L175   参数(1)=path  调用2处
+        -> deepread.py:76 pos=1 kw=[]
+        -> deepread.py:747 pos=1 kw=[]
+  [ok]_iter_docs             定义 L112   参数(0)=  调用1处
+        -> deepread.py:71 pos=0 kw=[]
+  [ok]_rel                   定义 L71    参数(1)=path  调用1处
+        -> deepread.py:747 pos=1 kw=[]
+  [ok]_tokenize              定义 L30    参数(1)=text  调用2处
+        -> intent_router.py:247 pos=1 kw=[]
+        -> intent_router.py:171 pos=1 kw=[]
+  [X] add_entity             定义不存在! 调用 2 处: [('_feature_tests\\_pending_记忆探针回显：每轮开头被动召回最近实体编号并强制出现在回复里.py', 20), ('_feature_tests\\_pending_记忆探针回显：每轮开头被动召回最近实体编号并强制出现在回复里.py', 21)]
+  [ok]build_rag_context      定义 L1072  参数(2)=query,top_k  调用7处
+        -> _feature_tests\_verify_memkb_kb.py:163 pos=1 kw=['top_k']
+        -> _feature_tests\_verify_memkb_kb.py:172 pos=1 kw=['top_k']
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:89 pos=1 kw=['top_k']
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:75 pos=1 kw=['top_k']
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:84 pos=1 kw=['top_k']
+        -> main.py:9481 pos=1 kw=['top_k']
+        -> main.py:12948 pos=1 kw=['top_k']
+  [ok]chunk_counts           定义 L847   参数(0)=  调用2处
+        -> _feature_tests\_verify_memkb_kb.py:84 pos=0 kw=[]
+        -> main.py:15717 pos=0 kw=[]
+  [ok]delete_document        定义 L355   参数(1)=name  调用1处
+        -> main.py:15847 pos=1 kw=[]
+  [ok]ensure_dir             定义 L51    参数(0)=  调用2处
+        -> main.py:125 pos=0 kw=[]
+        -> main.py:3069 pos=0 kw=[]
+  [ok]ensure_index           定义 L743   参数(0)=  调用1处
+        -> _feature_tests\test_kb_secret_and_threshold_20261128.py:57 pos=0 kw=[]
+  [ok]find_doc_path          定义 L185   参数(1)=doc_id  调用1处
+        -> deepread.py:743 pos=1 kw=[]
+  [ok]index_status           定义 L824   参数(0)=  调用6处
+        -> _feature_tests\_verify_memkb_kb.py:76 pos=0 kw=[]
+        -> _feature_tests\_verify_memkb_kb.py:182 pos=0 kw=[]
+        -> bootcheck.py:167 pos=0 kw=[]
+        -> main.py:15874 pos=0 kw=[]
+        -> main.py:15880 pos=0 kw=[]
+        -> main.py:15939 pos=0 kw=[]
+  [ok]list_documents         定义 L281   参数(0)=  调用4处
+        -> _feature_tests\_verify_memkb_kb.py:59 pos=0 kw=[]
+        -> bootcheck.py:278 pos=0 kw=[]
+        -> main.py:15712 pos=0 kw=[]
+        -> tools.py:9913 pos=0 kw=[]
+  [ok]read_doc               定义 L248   参数(1)=path  调用6处
+        -> _feature_tests\_verify_memkb_kb.py:100 pos=1 kw=[]
+        -> deepread.py:208 pos=1 kw=[]
+        -> deepread.py:326 pos=1 kw=[]
+        -> deepread.py:503 pos=1 kw=[]
+        -> deepread.py:566 pos=1 kw=[]
+        -> deepread.py:403 pos=1 kw=[]
+  [X] recent_entities        定义不存在! 调用 1 处: [('_feature_tests\\_pending_记忆探针回显：每轮开头被动召回最近实体编号并强制出现在回复里.py', 22)]
+  [ok]reindex                定义 L771   参数(1)=force  调用4处
+        -> _feature_tests\test_intent_router_20261127.py:165 pos=0 kw=['force']
+        -> _feature_tests\test_intent_router_20261127.py:201 pos=0 kw=['force']
+        -> main.py:15873 pos=0 kw=['force']
+        -> main.py:15936 pos=0 kw=['force']
+  [ok]reload_from_store      定义 L790   参数(0)=  调用2处
+        -> deepread.py:767 pos=0 kw=[]
+        -> deepread.py:778 pos=0 kw=[]
+  [ok]save_bytes             定义 L330   参数(2)=name,data  调用1处
+        -> main.py:15800 pos=2 kw=[]
+  [ok]save_document          定义 L310   参数(2)=name,content  调用1处
+        -> main.py:15742 pos=2 kw=[]
+  [ok]search                 定义 L924   参数(3)=query,top_k,min_score  调用15处
+        -> _feature_tests\_verify_memkb_kb.py:135 pos=1 kw=['top_k']
+        -> _feature_tests\_verify_memkb_kb.py:137 pos=1 kw=['top_k']
+        -> _feature_tests\_verify_memkb_kb.py:146 pos=1 kw=['top_k']
+        -> _feature_tests\_verify_memkb_kb.py:192 pos=1 kw=['top_k']
+        -> _feature_tests\_verify_memkb_kb.py:194 pos=1 kw=['top_k']
+        -> _feature_tests\_verify_memkb_kb.py:119 pos=1 kw=['top_k']
+        -> _feature_tests\test_intent_router_20261127.py:182 pos=2 kw=[]
+        -> _feature_tests\test_intent_router_20261127.py:194 pos=2 kw=[]
+        -> ... 共15处
+  [ok]tree_text              定义 L1038  参数(2)=max_items,head_chars  调用2处
+        -> _feature_tests\_verify_memkb_kb.py:68 pos=0 kw=[]
+        -> tools.py:9925 pos=0 kw=[]
+======================================================================
+## ragchunk.py  定义 16 个函数
+  [ok]classify_chunks        定义 L418   参数(4)=chunks,mat,prev,threshold  调用4处
+        -> _feature_tests\_verify_memkb_ragchunk.py:158 pos=2 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:164 pos=2 kw=['prev']
+        -> _feature_tests\_verify_memkb_ragchunk.py:168 pos=2 kw=[]
+        -> deepread.py:276 pos=2 kw=['prev']
+  [ok]cluster_topics         定义 L322   参数(2)=vectors,threshold  调用1处
+        -> _feature_tests\_verify_memkb_ragchunk.py:144 pos=1 kw=[]
+  [ok]embed_texts            定义 L165   参数(1)=texts  调用9处
+        -> _feature_tests\_verify_memkb_ragchunk.py:142 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:155 pos=1 kw=[]
+        -> deepread.py:213 pos=1 kw=[]
+        -> deepread.py:893 pos=1 kw=[]
+        -> deepread.py:377 pos=1 kw=[]
+        -> deepread.py:961 pos=1 kw=[]
+        -> deepread.py:985 pos=1 kw=[]
+        -> deepread.py:1012 pos=1 kw=[]
+        -> ... 共9处
+  [ok]group_similar          定义 L491   参数(2)=vectors,threshold  调用1处
+        -> deepread.py:972 pos=2 kw=[]
+  [ok]label_words            定义 L413   参数(3)=texts,top_n,docfreq  调用3处
+        -> _feature_tests\_verify_memkb_ragchunk.py:131 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:132 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:135 pos=1 kw=[]
+  [ok]paragraph_spans        定义 L109   参数(1)=text  调用1处
+        -> _feature_tests\_verify_memkb_ragchunk.py:183 pos=1 kw=[]
+  [ok]semantic_chunks        定义 L176   参数(3)=text,paras,vecs  调用5处
+        -> _feature_tests\_verify_memkb_ragchunk.py:80 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:120 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:114 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:114 pos=1 kw=[]
+        -> deepread.py:210 pos=1 kw=[]
+  [ok]split_paragraphs       定义 L80    参数(1)=text  调用4处
+        -> _feature_tests\_verify_memkb_ragchunk.py:50 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:56 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:58 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:58 pos=1 kw=[]
+  [ok]split_sentences        定义 L48    参数(1)=par  调用2处
+        -> _feature_tests\_verify_memkb_ragchunk.py:64 pos=1 kw=[]
+        -> _feature_tests\_verify_memkb_ragchunk.py:69 pos=1 kw=[]
+  [ok]topic_summary          定义 L352   参数(4)=chunks,labels,top_n,words  调用2处
+        -> _feature_tests\_verify_memkb_ragchunk.py:175 pos=2 kw=[]
+        -> deepread.py:296 pos=2 kw=['top_n', 'words']
+======================================================================
+## ragstore.py  定义 31 个函数
+  [ok]conn                   定义 L168   参数(0)=  调用6处
+        -> deepread.py:290 pos=0 kw=[]
+        -> deepread.py:362 pos=0 kw=[]
+        -> deepread.py:463 pos=0 kw=[]
+        -> deepread.py:604 pos=0 kw=[]
+        -> deepread.py:858 pos=0 kw=[]
+        -> deepread.py:909 pos=0 kw=[]
+  [ok]job_finish             定义 L582   参数(4)=job_id,ok,result,error  调用4处
+        -> deepread.py:804 pos=4 kw=[]
+        -> deepread.py:1034 pos=4 kw=[]
+        -> deepread.py:814 pos=4 kw=[]
+        -> deepread.py:1044 pos=4 kw=[]
+  [ok]job_start              定义 L569   参数(1)=kind  调用2处
+        -> deepread.py:680 pos=1 kw=[]
+        -> deepread.py:948 pos=1 kw=[]
+  [ok]kb_delete_doc          定义 L275   参数(1)=rel  调用2处
+        -> deepread.py:234 pos=1 kw=[]
+        -> deepread.py:712 pos=1 kw=[]
+  [ok]kb_file_map            定义 L216   参数(0)=  调用3处
+        -> deepread.py:130 pos=0 kw=[]
+        -> deepread.py:469 pos=0 kw=[]
+        -> deepread.py:222 pos=0 kw=[]
+  [ok]kb_load                定义 L286   参数(0)=  调用2处
+        -> deepread.py:249 pos=0 kw=[]
+        -> kb.py:802 pos=0 kw=[]
+  [ok]kb_put_doc             定义 L235   参数(10)=rel,doc_id,mtime,size,sha1,chunks,vectors,topic,chars,note  调用1处
+        -> deepread.py:235 pos=7 kw=['topic', 'chars', 'note']
+  [ok]kb_set_topics          定义 L395   参数(4)=chunks,labels,centers,words  调用1处
+        -> deepread.py:282 pos=4 kw=[]
+  [ok]kb_stats               定义 L430   参数(0)=  调用2处
+        -> _feature_tests\_verify_memkb_kb.py:180 pos=0 kw=[]
+        -> deepread.py:1072 pos=0 kw=[]
+  [ok]kb_topic_memo          定义 L367   参数(0)=  调用1处
+        -> deepread.py:257 pos=0 kw=[]
+  [ok]kb_topic_memo_save     定义 L379   参数(1)=pairs  调用1处
+        -> deepread.py:283 pos=1 kw=[]
+  [ok]kb_topics_load         定义 L350   参数(0)=  调用2处
+        -> deepread.py:252 pos=0 kw=[]
+        -> deepread.py:470 pos=0 kw=[]
+  [ok]mem_replace            定义 L445   参数(2)=items,mat  调用4处
+        -> deepread.py:962 pos=2 kw=[]
+        -> deepread.py:986 pos=2 kw=[]
+        -> deepread.py:1013 pos=2 kw=[]
+        -> memory.py:284 pos=2 kw=[]
+  [ok]mem_stats              定义 L489   参数(0)=  调用1处
+        -> deepread.py:1076 pos=0 kw=[]
+  [ok]pending_add            定义 L503   参数(2)=kind,payload  调用2处
+        -> main.py:15138 pos=2 kw=[]
+        -> main.py:15731 pos=2 kw=[]
+  [ok]pending_done           定义 L543   参数(1)=ids  调用3处
+        -> deepread.py:994 pos=1 kw=[]
+        -> deepread.py:757 pos=1 kw=[]
+        -> deepread.py:1017 pos=1 kw=[]
+  [ok]pending_take           定义 L518   参数(2)=kind,limit  调用3处
+        -> deepread.py:979 pos=1 kw=[]
+        -> deepread.py:1006 pos=1 kw=[]
+        -> deepread.py:734 pos=1 kw=[]
+  [ok]sha1_file              定义 L202   参数(1)=path  调用2处
+        -> deepread.py:78 pos=1 kw=[]
+        -> deepread.py:750 pos=1 kw=[]
+  [ok]sha1_text              定义 L198   参数(1)=text  调用5处
+        -> deepread.py:393 pos=1 kw=[]
+        -> deepread.py:261 pos=1 kw=[]
+        -> deepread.py:284 pos=1 kw=[]
+        -> deepread.py:488 pos=1 kw=[]
+        -> deepread.py:872 pos=1 kw=[]
+  [ok]unpack_vec             定义 L194   参数(1)=b  调用4处
+        -> deepread.py:538 pos=1 kw=[]
+        -> deepread.py:525 pos=1 kw=[]
+        -> deepread.py:434 pos=1 kw=[]
+        -> deepread.py:895 pos=1 kw=[]
+======================================================================
+## deepread.py  定义 24 个函数
+  [ok]calibrate_cites        定义 L345   参数(1)=items  调用1处
+        -> kb.py:1093 pos=1 kw=[]
+  [ok]deep_read_kb           定义 L823   参数(3)=force,trigger,blocking  调用2处
+        -> main.py:15889 pos=0 kw=['force', 'trigger']
+        -> main.py:15923 pos=0 kw=['force', 'trigger']
+  [ok]deep_read_mem          定义 L1053  参数(3)=force,trigger,blocking  调用3处
+        -> main.py:15898 pos=0 kw=['force', 'trigger']
+        -> main.py:15924 pos=0 kw=['force', 'trigger']
+        -> main.py:15140 pos=0 kw=['trigger']
+  [ok]info                   定义 L1069  参数(0)=  调用1处
+        -> main.py:15908 pos=0 kw=[]
+  [ok]mem_items              定义 L842   参数(0)=  调用1处
+        -> memory.py:275 pos=0 kw=[]
+  [ok]status                 定义 L57    参数(1)=kind  调用5处
+        -> main.py:15946 pos=1 kw=[]
+        -> main.py:15946 pos=1 kw=[]
+        -> main.py:15907 pos=1 kw=[]
+        -> main.py:15137 pos=1 kw=[]
+        -> main.py:15730 pos=1 kw=[]
+======================================================================
+## embed.py  定义 14 个函数
+  [ok]available              定义 L277   参数(0)=  调用10处
+        -> _feature_tests\test_mcp_20261128.py:90 pos=0 kw=[]
+        -> failvec.py:151 pos=0 kw=[]
+        -> hivevec.py:446 pos=0 kw=[]
+        -> intent_router.py:165 pos=0 kw=[]
+        -> mcp.py:1486 pos=0 kw=[]
+        -> mcp_hub.py:1625 pos=0 kw=[]
+        -> mcp_hub.py:1277 pos=0 kw=[]
+        -> mcp_hub.py:1799 pos=0 kw=[]
+        -> ... 共10处
+  [ok]embed_texts            定义 L296   参数(3)=texts,is_query,batch  调用39处
+        -> bootcheck.py:149 pos=1 kw=['is_query']
+        -> collab_room.py:1708 pos=1 kw=[]
+        -> failvec.py:190 pos=1 kw=['is_query']
+        -> failvec.py:258 pos=1 kw=['is_query']
+        -> featradar.py:209 pos=1 kw=[]
+        -> featradar.py:261 pos=1 kw=[]
+        -> featradar.py:383 pos=1 kw=[]
+        -> hivevec.py:386 pos=1 kw=['is_query']
+        -> ... 共39处
+  [ok]info                   定义 L281   参数(0)=  调用11处
+        -> _feature_tests\_verify_memkb_kb.py:53 pos=0 kw=[]
+        -> deepread.py:482 pos=0 kw=[]
+        -> failvec.py:154 pos=0 kw=[]
+        -> hivevec.py:447 pos=0 kw=[]
+        -> kb.py:837 pos=0 kw=[]
+        -> kb.py:705 pos=0 kw=[]
+        -> kb.py:734 pos=0 kw=[]
+        -> memvec.py:628 pos=0 kw=[]
+        -> ... 共11处
+  [ok]install_hint           定义 L343   参数(0)=  调用1处
+        -> kb.py:844 pos=0 kw=[]
+  [ok]probe                  定义 L207   参数(1)=force  调用3处
+        -> bootcheck.py:143 pos=0 kw=[]
+        -> bootcheck.py:408 pos=0 kw=['force']
+        -> kb.py:780 pos=0 kw=['force']
+  [ok]signature              定义 L288   参数(0)=  调用19处
+        -> failvec.py:160 pos=0 kw=[]
+        -> hivevec.py:231 pos=0 kw=[]
+        -> hivevec.py:343 pos=0 kw=[]
+        -> intent_router.py:147 pos=0 kw=[]
+        -> kb.py:585 pos=0 kw=[]
+        -> kb.py:651 pos=0 kw=[]
+        -> kb.py:811 pos=0 kw=[]
+        -> mcp.py:1435 pos=0 kw=[]
+        -> ... 共19处
+
+======================================================================
+## 问题汇总 (3)
+ - MISSING_DEF memory.daily_briefing  调用于 ('_feature_tests\\_quarantine\\20261118_purge\\_pending_记忆预告片：每天首次打开时数字人播_30_秒「今天你可能要…」.py', 15)
+ - MISSING_DEF kb.add_entity  调用于 ('_feature_tests\\_pending_记忆探针回显：每轮开头被动召回最近实体编号并强制出现在回复里.py', 20)
+ - MISSING_DEF kb.recent_entities  调用于 ('_feature_tests\\_pending_记忆探针回显：每轮开头被动召回最近实体编号并强制出现在回复里.py', 22)
+
+## unresolved: 0
+
+======================================================================
+## 关键符号定义/调用对照
+memvec    search                 def=L516   sites=3  deepread.py:926 memory.py:1074 memory.py:998
+memvec    sync                   def=L248   sites=0  
+memvec    touch                  def=L302   sites=1  memory.py:267
+memvec    rebuild                def=L651   sites=4  deepread.py:1000 deepread.py:1021 main.py:15937 main.py:15204
+memvec    status                 def=L626   sites=1  main.py:15194
+kb        search                 def=L924   sites=15  _feature_tests\_verify_memkb_kb.py:135 _feature_tests\_verify_memkb_kb.py:137 _feature_tests\_verify_memkb_kb.py:146 _feature_tests\_verify_memkb_kb.py:192
+kb        build_rag_context      def=L1072  sites=7  _feature_tests\_verify_memkb_kb.py:163 _feature_tests\_verify_memkb_kb.py:172 _feature_tests\test_kb_secret_and_threshold_20261128.py:89 _feature_tests\test_kb_secret_and_threshold_20261128.py:75
+kb        reindex                def=L771   sites=4  _feature_tests\test_intent_router_20261127.py:165 _feature_tests\test_intent_router_20261127.py:201 main.py:15873 main.py:15936
+kb        ensure_index           def=L743   sites=1  _feature_tests\test_kb_secret_and_threshold_20261128.py:57
+kb        tree_text              def=L1038  sites=2  _feature_tests\_verify_memkb_kb.py:68 tools.py:9925
+kb        index_status           def=L824   sites=6  _feature_tests\_verify_memkb_kb.py:76 _feature_tests\_verify_memkb_kb.py:182 bootcheck.py:167 main.py:15874
+kb        chunk_counts           def=L847   sites=2  _feature_tests\_verify_memkb_kb.py:84 main.py:15717
+kb        save_document          def=L310   sites=1  main.py:15742
+deepread  run_kb                 def=L678   sites=0  
+deepread  run_mem                def=L946   sites=0  
+deepread  verify_kb              def=L452   sites=0  
+deepread  verify_mem             def=L848   sites=0  
+deepread  status                 def=L57    sites=5  main.py:15946 main.py:15946 main.py:15907 main.py:15137
+deepread  info                   def=L1069  sites=1  main.py:15908
+deepread  deep_read_kb           def=L823   sites=2  main.py:15889 main.py:15923
+deepread  deep_read_mem          def=L1053  sites=3  main.py:15898 main.py:15924 main.py:15140
+deepread  qa_kb                  def=L601   sites=0  
+deepread  qa_mem                 def=L905   sites=0  
+deepread  scan_kb                def=L68    sites=0  
+deepread  diff_kb                def=L116   sites=0  
+ragstore  mem_replace            def=L445   sites=4  deepread.py:962 deepread.py:986 deepread.py:1013 memory.py:284
+ragstore  kb_replace_all         def=L320   sites=0  
+ragstore  kb_put_doc             def=L235   sites=1  deepread.py:235
+ragstore  kb_load                def=L286   sites=2  deepread.py:249 kb.py:802
+ragstore  mem_load               def=L472   sites=0  
+ragstore  pending_add            def=L503   sites=2  main.py:15138 main.py:15731
+ragstore  pending_take           def=L518   sites=3  deepread.py:979 deepread.py:1006 deepread.py:734
+ragstore  pending_done           def=L543   sites=3  deepread.py:994 deepread.py:757 deepread.py:1017
+ragchunk  semantic_chunks        def=L176   sites=5  _feature_tests\_verify_memkb_ragchunk.py:80 _feature_tests\_verify_memkb_ragchunk.py:120 _feature_tests\_verify_memkb_ragchunk.py:114 _feature_tests\_verify_memkb_ragchunk.py:114
+ragchunk  classify_chunks        def=L418   sites=4  _feature_tests\_verify_memkb_ragchunk.py:158 _feature_tests\_verify_memkb_ragchunk.py:164 _feature_tests\_verify_memkb_ragchunk.py:168 deepread.py:276
+ragchunk  group_similar          def=L491   sites=1  deepread.py:972
+ragchunk  topic_summary          def=L352   sites=2  _feature_tests\_verify_memkb_ragchunk.py:175 deepread.py:296
+ragchunk  paragraph_spans        def=L109   sites=1  _feature_tests\_verify_memkb_ragchunk.py:183
+ragchunk  embed_texts            def=L165   sites=9  _feature_tests\_verify_memkb_ragchunk.py:142 _feature_tests\_verify_memkb_ragchunk.py:155 deepread.py:213 deepread.py:893
+memory    get_long               def=L388   sites=11  iterhealth.py:58 iterpanel.py:225 main.py:2879 main.py:15603
+memory    set_long               def=L402   sites=2  main.py:15153 main.py:15169
+memory    merge_long             def=L456   sites=2  main.py:2793 tools.py:6963
+memory    update_long            def=L859   sites=4  main.py:2682 main.py:2678 self_iterate.py:8664 tools.py:6956
+memory    drop_long              def=L910   sites=3  main.py:2661 main.py:2664 tools.py:6961
+memory    get_short              def=L709   sites=5  main.py:2880 main.py:15604 mcp_hub.py:1737 memtransfer.py:231
+memory    set_short              def=L714   sites=2  main.py:15159 main.py:15175
+memory    merge_short            def=L739   sites=3  main.py:2686 main.py:2793 tools.py:6983
+memory    update_short           def=L886   sites=3  main.py:2684 main.py:2680 tools.py:6976
+memory    drop_short             def=L924   sites=3  main.py:2663 main.py:2664 tools.py:6981
+memory    build_context          def=L1029  sites=1  main.py:375
+memory    search_all             def=L1050  sites=3  main.py:15185 mcp_hub.py:1830 tools.py:9955
+memory    search_memories        def=L1106  sites=0  
+memory    save_transcript        def=L1267  sites=2  main.py:10848 main.py:13273
+memory    read_transcript        def=L1301  sites=2  main.py:15567 main.py:15398
+memory    search_transcripts     def=L1371  sites=0  
+memory    usage                  def=L1113  sites=1  main.py:15271
+memory    release                def=L1126  sites=2  main.py:15177 main.py:15510
+embed     embed_texts            def=L296   sites=39  bootcheck.py:149 collab_room.py:1708 failvec.py:190 failvec.py:258
+embed     probe                  def=L207   sites=3  bootcheck.py:143 bootcheck.py:408 kb.py:780
+embed     available              def=L277   sites=10  _feature_tests\test_mcp_20261128.py:90 failvec.py:151 hivevec.py:446 intent_router.py:165
+embed     info                   def=L281   sites=11  _feature_tests\_verify_memkb_kb.py:53 deepread.py:482 failvec.py:154 hivevec.py:447
+embed     signature              def=L288   sites=19  failvec.py:160 hivevec.py:231 hivevec.py:343 intent_router.py:147

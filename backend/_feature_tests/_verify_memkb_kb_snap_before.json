@@ -1,0 +1,10 @@
+{
+ "data\\kb\\hardwordy.pem": "9e2da648bd8f6fb45dcaf22252828b5dd3d91d22f7893559a51860895fbc85eb",
+ "data\\kb\\_vec.npy": "4a092aabedb4ec76769d935cce906a2f556749a1011dc73c7018ce06e06948fd",
+ "data\\kb\\_vec_meta.json": "85b23232e892c5656b0c596f185064091233dfcc69659a0adae2e5f726e33de5",
+ "data\\kb\\_说明.txt": "2c6e41500a45d23508d30d305a1427b24c9dc00bcabec594af2a5e2b55b0b30e",
+ "data\\kb\\入团申请书.pdf": "1d914cba88d9844963a84369383a4a84b86fb7a511ca6f80504a7e751b74b77d",
+ "rag_index.sqlite": "c87ea720e82d515b2f142b0b2b6f53429d2631ba02e8538712ffefa26e2be111",
+ "rag_index.sqlite-wal": "689d022655ee2389ca9b772ac32f841f54178ab93dedbc26b04858d6bece9d07",
+ "rag_index.sqlite-shm": "c86ed4885668c700e0785e95d994ff0502729f14070efdcfd5f27affebc2d8b2"
+}
