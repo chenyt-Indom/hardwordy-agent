@@ -15121,6 +15121,24 @@ def memory_get(session_id: str = ""):
             "long_cap": memory.LONG_CAP, "short_cap": memory.SHORT_CAP}
 
 
+def kick_mem_deepread(trigger: str = "save") -> dict:
+    """前端点「保存」后触发记忆库深度阅读（用户要求：保存即开始向量化更新）。
+
+    正在更新中时不再另起一轮，而是把这次写入记进待补队列（pending_write），
+    本轮更新结束时统一补向量化 —— 更新期间照样能存，不会卡住也不会丢。
+    """
+    try:
+        from . import deepread, ragstore
+        if deepread.status("mem").get("running"):
+            ragstore.pending_add("mem", {"trigger": trigger})
+            return {"started": False, "pending": True, "running": True}
+        r = deepread.deep_read_mem(trigger=trigger)
+        return {"started": bool(r.get("started")), "running": True}
+    except Exception as e:                                       # noqa: BLE001
+        logger.warning("触发记忆库深度阅读失败", exc_info=True)
+        return {"started": False, "error": str(e)}
+
+
 @app.post("/api/memory")
 def memory_set(body: dict):
     """保存记忆。scope=long 存长期记忆，否则存该对话的短期记忆。"""
@@ -15128,12 +15146,14 @@ def memory_set(body: dict):
     content = str((body or {}).get("content") or "")
     if scope in ("long", "global"):
         d = memory.set_long(content)
-        return {"ok": True, "scope": "long", "content": d["content"]}
+        return {"ok": True, "scope": "long", "content": d["content"],
+                "deepread": kick_mem_deepread("save")}
     sid = str((body or {}).get("session_id") or "").strip()
     if not sid:
         raise HTTPException(400, "缺少 session_id")
     d = memory.set_short(sid, content)
-    return {"ok": True, "scope": "short", "session_id": sid, "content": d["content"]}
+    return {"ok": True, "scope": "short", "session_id": sid, "content": d["content"],
+            "deepread": kick_mem_deepread("save")}
 
 
 @app.delete("/api/memory")
@@ -15698,6 +15718,18 @@ def kb_list():
             "enabled": bool(config.load_config().get("rag_enabled"))}
 
 
+def note_kb_write(name: str) -> bool:
+    """深度阅读进行中又往知识库写了新文件 → 记进待补队列，更新完统一补向量化。"""
+    try:
+        from . import deepread, ragstore
+        if deepread.status("kb").get("running"):
+            ragstore.pending_add("kb", {"name": name})
+            return True
+    except Exception:                                            # noqa: BLE001
+        logger.warning("记录知识库待补写入失败", exc_info=True)
+    return False
+
+
 @app.post("/api/kb")
 def kb_save(body: UploadBody):
     """保存一段文本到知识库。name 可带子文件夹，如 `课程A/第一章/笔记.md`。"""
@@ -15705,7 +15737,8 @@ def kb_save(body: UploadBody):
         doc = kb.save_document(body.name, body.content)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "document": doc}
+    return {"ok": True, "document": doc,
+            "pending": note_kb_write(doc.get("rel") or "")}
 
 
 @app.post("/api/local-file")
@@ -15762,7 +15795,8 @@ async def kb_upload(file: UploadFile):
         doc = kb.save_bytes(file.filename or "未命名", data)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "document": doc}
+    return {"ok": True, "document": doc,
+            "pending": note_kb_write(doc.get("rel") or "")}
 
 
 @app.post("/api/doc/extract")
@@ -15839,6 +15873,34 @@ def kb_reindex():
 def kb_index_status():
     """索引状态：后端 / 模型 / 维度 / 块数 / 是否可用。"""
     return {"ok": True, "status": kb.index_status()}
+
+
+# ---------- RAG 深度阅读（知识库 / 记忆库，2026-12-21）----------
+@app.post("/api/kb/deep_read")
+def kb_deep_read(body: dict = None):
+    """【深度阅读】知识库：比对指纹 → 只重读有变化的 → 语义切块 → 向量化 → 核对 → 质检。"""
+    from . import deepread
+    b = body or {}
+    return deepread.deep_read_kb(force=bool(b.get("force")),
+                                 trigger=str(b.get("trigger") or "manual"))
+
+
+@app.post("/api/memory/deep_read")
+def memory_deep_read(body: dict = None):
+    """【深度阅读】记忆库：条目收集 → 向量化 → 核对 → 质检（与知识库分开存）。"""
+    from . import deepread
+    b = body or {}
+    return deepread.deep_read_mem(force=bool(b.get("force")),
+                                  trigger=str(b.get("trigger") or "manual"))
+
+
+@app.get("/api/rag/deep_status")
+def rag_deep_status(kind: str = ""):
+    """深度阅读状态（前端轮询）：running / phase / 上次结果 / 最后更新时间。"""
+    from . import deepread
+    if kind:
+        return {"ok": True, "status": deepread.status(kind)}
+    return {"ok": True, **deepread.info()}
 
 
 # ---------- 本地文件读取 API ----------

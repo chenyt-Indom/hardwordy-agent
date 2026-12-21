@@ -744,14 +744,25 @@ def ensure_index():
     """确保索引可用（首次检索时自动构建）。"""
     with _idx_lock:
         ready = bool(_idx.get("chunks")) or bool(_idx.get("files"))
-        vectors = _idx.get("vectors")
     if not ready:
         _load_index()
     with _idx_lock:
         if not _idx.get("chunks"):
+            # 优先用「深度阅读」写进 SQLite 的语义块 —— 和 ragstore 保持一致。
+            # 否则一旦索引文件缺失，这里会退回旧的 _chunk_text 重建（粗粒度），
+            # 界面看着正常、检索却跟深度阅读核对过的那份分叉（复核 D1）。
+            try:
+                r = reload_from_store()
+                if r.get("ok"):
+                    return {"ok": True, "chunks": int(r.get("chunks") or 0),
+                            "docs": int(r.get("docs") or 0), "embedded": True, "ms": 0}
+            except Exception:                                    # noqa: BLE001
+                logging.getLogger("uvicorn.error").debug("ensure_index 回退 build", exc_info=True)
             return _build_index()
-        # 库里新增/删除了文档时也要重建（增量，很快）
-        if vectors is None:
+        # ⚠️ 这里要**重新取** vectors：原来是在 _load_index() 之前取的，
+        # 加载成功后 vectors 仍是 None → 又白跑一次 _build_index()，
+        # 而 _build_index 见磁盘 mtime/size 没变就复用旧块（复核 D1 附带发现）。
+        if _idx.get("vectors") is None:
             return _build_index()
     return {"ok": True, "chunks": len(_idx.get("chunks") or []),
             "docs": len(_idx.get("files") or {}), "embedded": True, "ms": 0}
@@ -762,6 +773,40 @@ def reindex(force: bool = True):
     if force:
         embed_mod.probe(force=True)
     return _build_index(force=force)
+
+
+def reload_from_store():
+    """【深度阅读】写进 SQLite 向量库之后，把内存检索索引换成库里最新的那份。
+
+    为什么要有这一条：检索走的是内存里的 _idx（块 + 向量 + 倒排），
+    而深度阅读是直接往 ragstore（SQLite）里写的 —— 不换一遍的话，
+    界面上显示"已更新"，检索却还是旧内容（实测最容易漏掉的一步）。
+    """
+    global _idx
+    try:
+        from . import ragstore
+    except Exception:                                        # noqa: BLE001
+        return {"ok": False, "error": "ragstore 不可用"}
+    chunks, mat, fmap = ragstore.kb_load()
+    if not chunks or mat is None:
+        return {"ok": False, "error": "向量库里没有可用数据"}
+    files = {}
+    for rel, f in (fmap or {}).items():
+        did = f.get("doc_id") or _doc_id(os.path.join(KB_DIR, rel))
+        files[did] = {"mtime": f.get("mtime") or 0, "size": f.get("size") or 0,
+                      "n": int(f.get("n_chunks") or 0), "rel": rel}
+    with _idx_lock:
+        _idx = {"sig": embed_mod.signature(), "files": files, "chunks": chunks,
+                "vectors": np.asarray(mat, dtype=np.float32),
+                "tokens": [_tokenize(c.get("text", "")) for c in chunks]}
+    # ⚠️ 必须落盘（2026-12-21 复核发现 D1）：只改内存的话，应用一重启
+    # _load_index() 找不到新索引 → 又用旧的 _chunk_text 重建，语义切块全丢
+    # （实测：4 块 → 1 块 411 字，界面显示"已更新完毕"但检索回到旧粒度）。
+    try:
+        _save_index()
+    except Exception:                                            # noqa: BLE001
+        logging.getLogger("uvicorn.error").warning("reload_from_store 落盘失败", exc_info=True)
+    return {"ok": True, "chunks": len(chunks), "docs": len(files)}
 
 
 def index_status():

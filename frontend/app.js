@@ -5953,6 +5953,122 @@
     });
   }
 
+  // ---------- 深度阅读（知识库 / 记忆库，2026-12-21）----------
+  // 点一下 → 后端比对指纹、只重读有变化的 → 语义切块 → 向量化 → 核对 → 质检；
+  // 前端轮询状态：正在更新… → 已更新完毕 + 结果 + 最后更新时间。
+  function fmtDeepTime(ts) {
+    if (!ts) return "";
+    const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, "0");
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  }
+  function deepSummary(kind, r) {
+    const v = r.verify || {}, q = r.qa || {};
+    const okn = (v.checks || []).filter((c) => c.ok).length, tot = (v.checks || []).length;
+    const rec = Math.round((q.recall || 0) * 100);
+    if (kind === "kb") {
+      return `重读 ${(r.processed || []).length} 篇（新增${r.added} 改动${r.changed} 改名${r.renamed} 删除${r.deleted}）` +
+        ` · 核对 ${okn}/${tot} · 召回率 ${rec}%`;
+    }
+    return `条目 ${r.items} 条 · 核对 ${okn}/${tot} · 召回率 ${rec}%`;
+  }
+  function deepText(kind, s) {
+    const label = kind === "kb" ? "知识库" : "记忆库";
+    if (s.running) return `⏳ ${label}正在更新：${s.phase || "处理中"}…`;
+    // ⚠️ 先判失败：last_ok=false 时 result 也可能有值（核对没过），
+    // 原来先判 result 会把「核对未通过」显示成 ✅ 已更新完毕（复核 D5）
+    if (s.last_ok === false || s.error) {
+      const why = s.error || "核对/质检未通过";
+      return `⚠️ ${label}更新未通过：${why}` +
+        (s.result ? ` · ${deepSummary(kind, s.result)}` : "");
+    }
+    if (s.result) {
+      const sug = s.result.suggest_subagent
+        ? ` · 建议派子智能体：${s.result.subagent_reason || ""}` : "";
+      return `✅ ${label}已更新完毕（${fmtDeepTime(s.finished_at)}）· ` +
+        deepSummary(kind, s.result) + sug;
+    }
+    return "";
+  }
+  // 沙箱里能看到深度阅读（非主对话任务也要能点开看）—— 只在沙箱当前不是别的活时才占
+  function sbxDeepOn() {
+    try {
+      const st = window.Sandbox && window.Sandbox._state;
+      const tl = st && st.tl;
+      return !!(tl && tl.live && String(tl.prompt || "").indexOf("深度阅读") === 0);
+    } catch (e) { return false; }
+  }
+  async function pollDeep(kind, btn, stat) {
+    const label = kind === "kb" ? "知识库" : "记忆库";
+    let lastPhase = "";
+    for (let i = 0; i < 300; i++) {
+      let d = null;
+      try { d = await api("/api/rag/deep_status?kind=" + kind); } catch (e) { /* 再等一轮 */ }
+      const s = (d && d.status) || {};
+      const t = deepText(kind, s);
+      if (t) { stat.hidden = false; stat.textContent = t; }
+      if (s.running && s.phase && s.phase !== lastPhase) {
+        lastPhase = s.phase;
+        if (sbxDeepOn()) window.Sandbox.event({ kind: "tool", label: "深度阅读·" + label, text: s.phase });
+      }
+      if (!s.running && (s.result || s.error)) {
+        if (sbxDeepOn()) {
+          window.Sandbox.event({ kind: "answer", text: t || ("深度阅读·" + label + " 结束") });
+          window.Sandbox.end();
+        }
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    if (btn) { btn.disabled = false; btn.textContent = "🔍 深度阅读"; }
+  }
+  async function startDeep(kind, btn, stat) {
+    const label = kind === "kb" ? "知识库" : "记忆库";
+    btn.disabled = true; btn.textContent = "⏳ 更新中…";
+    stat.hidden = false; stat.textContent = `⏳ ${label}正在更新…`;
+    // 在沙箱里开一条时间线（有别的活在跑就不抢）
+    try {
+      const sb = window.Sandbox, tl = sb && sb._state && sb._state.tl;
+      if (sb && !(tl && tl.live)) {
+        sb.begin("深度阅读 · " + label, {});
+        sb.event({ kind: "tool", label: "深度阅读·" + label, text: "开始比对文件指纹…" });
+      }
+    } catch (e) { /* 沙箱画不出来不影响深度阅读 */ }
+    try {
+      const url = kind === "kb" ? "/api/kb/deep_read" : "/api/memory/deep_read";
+      const r = await api(url, { method: "POST", body: JSON.stringify({ trigger: "button" }) });
+      if (r && r.busy) showToast(`${label}正在更新中，请稍候`, "warn");
+    } catch (e) {
+      showToast("启动深度阅读失败：" + (e.message || e), "warn");
+      btn.disabled = false; btn.textContent = "🔍 深度阅读";
+      return;
+    }
+    pollDeep(kind, btn, stat);
+  }
+  async function loadDeepLast(kind, stat) {
+    if (!stat) return;
+    try {
+      const d = await api("/api/rag/deep_status?kind=" + kind);
+      const s = (d && d.status) || {};
+      const t = deepText(kind, s);
+      if (t) { stat.hidden = false; stat.textContent = t; }
+    } catch (e) { /* 静默 */ }
+  }
+
+  // 保存记忆后：后端返回 deepread 字段 → 立刻显示「正在更新」并开始轮询
+  function showMemDeep(r) {
+    const stat = $("#memDeepStat");
+    if (!stat || !r || !r.deepread) return;
+    if (r.deepread.error) {
+      stat.hidden = false;
+      stat.textContent = "⚠️ 记忆库更新启动失败：" + r.deepread.error;
+      return;
+    }
+    stat.hidden = false;
+    stat.textContent = r.deepread.started ? "⏳ 记忆库正在更新…"
+      : "⏳ 记忆库更新中（本次写入已排队，更新完自动补上）…";
+    pollDeep("mem", null, stat);
+  }
+
   (function bindKbPanel() {
     const open = $("#kbOpenFolder");
     if (open) open.onclick = () =>
@@ -5998,6 +6114,9 @@
         loadKb();
       }
     };
+    const kd = $("#kbDeepRead"), kds = $("#kbDeepStat");
+    if (kd) kd.onclick = () => startDeep("kb", kd, kds);
+    loadDeepLast("kb", kds);
     loadKbIndexStatus();
   })();
 
@@ -7256,6 +7375,7 @@
       });
       showToast(r.ok ? "已保存长期记忆（所有对话通用）" : "保存失败", r.ok ? "ok" : "warn");
       loadMemory();
+      showMemDeep(r);
     };
     const ss = $("#memShortSave");
     if (ss) ss.onclick = async () => {
@@ -7266,6 +7386,7 @@
       });
       showToast(r.ok ? "已保存本次对话的短期记忆" : "保存失败", r.ok ? "ok" : "warn");
       loadMemory();
+      showMemDeep(r);
     };
     const sc = $("#memShortClear");
     if (sc) sc.onclick = async () => {
@@ -7302,6 +7423,9 @@
       vrb.disabled = false;
       loadMemVecStat();
     };
+    const md = $("#memDeepRead"), mds = $("#memDeepStat");
+    if (md) md.onclick = () => startDeep("mem", md, mds);
+    loadDeepLast("mem", mds);
   }
   bindMemoryPanel();
   // ---------- 记忆库 · 向量检索（状态 + 检索测试）----------

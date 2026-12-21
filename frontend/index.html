@@ -411,9 +411,11 @@
            默认不占高度。信息一条没少，只是不挡文档列表。 -->
       <div class="kb-menu" id="kbMenu" hidden>
         <div class="kb-menu-acts">
+          <button class="btn sm ghost" id="kbDeepRead" title="深度阅读：比对文件名/更新时间/大小，只重读有变化的文档，语义切块→向量化→核对→召回质检">🔍 深度阅读</button>
           <button class="btn sm ghost" id="kbReindex" title="把知识库重新切块并向量化。换了 embedding 模型、或一次改了很多文档时点一下">🧠 重建索引</button>
           <button class="btn sm ghost" id="kbRefresh" title="重新读取文档列表和索引状态">↻ 刷新</button>
         </div>
+        <div class="hint" id="kbDeepStat" hidden></div>
         <div class="hint" id="kbHint"></div>
         <div class="kb-path" id="kbPath" title="点击可复制路径"></div>
         <div class="kb-idx" id="kbIndexStatus"></div>
@@ -561,7 +563,10 @@
           <span class="mem-vec-stat" id="memVecStat">向量索引：读取中…</span>
           <button class="btn sm ghost" id="memVecRebuild"
                   title="换了向量模型、或怀疑索引不对时点这里全量重建">🧠 重建</button>
+          <button class="btn sm ghost" id="memDeepRead"
+                  title="深度阅读：记忆条目向量化 → 核对一一对应 → 召回质检">🔍 深度阅读</button>
         </div>
+        <div class="hint" id="memDeepStat" hidden></div>
         <div class="mem-vec-hits" id="memVecHits" hidden></div>
       </div>
 
