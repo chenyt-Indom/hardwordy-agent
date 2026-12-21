@@ -801,6 +801,12 @@ def run_kb(force=False, trigger="manual"):
             or float(qa.get("recall") or 0) >= 0.6
             or float(qa.get("loose_recall") or 0) >= 0.9)
         res["ok"] = bool(ok)        # 结果里带上成败，调用方（界面 / 测试）不用再猜
+        # 增量没通过（换过向量模型 / 切块算法升级 → 旧向量维度对不上）→ 自动全量重读一次：
+        # 「重建索引」已并进这一个按钮，不能只做增量、把全量重建的路丢了（复核 P1）
+        if not ok and not force:
+            ragstore.job_finish(job, False, res, "增量未通过，自动转全量重读")
+            logger.warning("深度阅读（知识库）增量未通过，自动全量重读一次")
+            return run_kb(force=True, trigger=str(trigger) + ":force")
         ragstore.job_finish(job, ok, res, "" if ok else "向量核对未通过")
         sandbox_record("kb", trigger, t0, steps,
                        artifacts=[{"type": "report", "title": "深度阅读报告",
