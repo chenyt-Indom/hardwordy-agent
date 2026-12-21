@@ -769,9 +769,21 @@ def ensure_index():
 
 
 def reindex(force: bool = True):
-    """手动重建索引（界面按钮用）。"""
+    """手动重建索引（界面按钮用）。
+
+    ⚠️ 语义块（精准切分 + s/e 偏移 + 归类）只存在于 SQLite 的 kb_vec 里。
+    原来这里无条件走 `_build_index(force=True)` → 用旧的 `_chunk_text` 粗切分重建，
+    内存块数（6）跟库里（7）分叉、s/e 全丢（复核 D3/AC-22）。
+    所以：库里**有**块就直接按库重载；库是空的才退回重建。
+    """
     if force:
         embed_mod.probe(force=True)
+    try:
+        r = reload_from_store()
+        if r.get("ok") and int(r.get("chunks") or 0) > 0:
+            return r
+    except Exception:                                            # noqa: BLE001
+        logging.getLogger("uvicorn.error").debug("reindex 重载失败", exc_info=True)
     return _build_index(force=force)
 
 
@@ -1011,6 +1023,8 @@ def search(query: str, top_k: int = 6, min_score: float = None):
             "kw_score": round(k, 4),      # 查询词覆盖率（0~1，绝对意义）
             "kw_bm25": round(bm, 4),      # BM25 归一化分（仅参考）
             "chunk": c.get("idx"),
+            "cite": "%s#%d" % (rel, int(c.get("idx") or 0)),   # 引用号：文件名 + 块号
+            "topic": c.get("topic") or "",                    # 按原意归的类标签
             "content": c.get("text", ""),
             "filename": os.path.basename(rel),
             "rel": rel,
@@ -1067,13 +1081,34 @@ def build_rag_context(query: str, top_k: int = 4) -> str:
     results = search(query, top_k)
     if not results:
         return ""
+    # 引用校准（2026-12-21）：注入上下文的每条都要过「引文 ↔ 块 ↔ 向量」核对 ——
+    # 引文必须是该块原文子串、块 sha1 对得上、库内向量与重算余弦 ≥0.99，
+    # 没过就明确标 ⚠，不让模型拿一条对不上号的引用去答题。
+    cal_map = {}
+    try:
+        from . import deepread
+        # 校**整块**（不是前 60 字）：只校开头的话，块尾被改动/分叉照样「通过」（复核 D7）
+        items = [{"rel": r.get("rel") or "", "idx": int(r.get("chunk") or 0),
+                  "quote": (r.get("content") or "")} for r in results]
+        for it, cr in zip(items, deepread.calibrate_cites(items)):
+            cal_map[(it["rel"], it["idx"])] = cr
+    except Exception:                                            # noqa: BLE001
+        logging.getLogger("uvicorn.error").debug("引用校准失败", exc_info=True)
     lines = ["【知识库资料】（来自用户导入的领域文档，**优先于联网结果采信**；"
              "回答时注明出自哪一篇）"]
+    n_ok = 0
     for i, r in enumerate(results, 1):
         # 显示完整相对路径（含文件夹），模型才能说清"出自哪一篇"，
         # 也能据此知道该去哪翻更多资料
         tag = r.get("rel") or r.get("filename")
-        lines.append(f"[资料{i}]({tag})\n{r['content']}")
+        idx = int(r.get("chunk") or 0)
+        ck = cal_map.get((r.get("rel") or "", idx)) or {}
+        ok = bool(ck.get("ok"))
+        n_ok += 1 if ok else 0
+        mark = "" if (ok or not ck) else " ⚠引用未校准：%s" % (ck.get("reason") or "")
+        lines.append(f"[资料{i}]({tag} #块{idx}{mark})\n{r['content']}")
+    lines.append("\n（引用校准：%d/%d 条通过「引文↔块↔向量」核对；引用时请带上 文件名 + 块号。）"
+                 % (n_ok, len(results)))
     lines.append("\n（以上是自动检索到的相关片段，通常够用。"
                  "若需要更多细节、或想先看看知识库里都有哪些资料，"
                  "可调用 search_knowledge 工具（list_all=true 列目录）；"

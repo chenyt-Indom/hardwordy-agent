@@ -1,0 +1,151 @@
+开始：2026-12-21 23:23:19 | mem_vec 127 条 指纹 06ccf1000d34
+
+──────── 场景 01 · 标题是块硬边界（标题不并进上一块） ────────
+  期望：正文 + 以「## 二、报销流程」开头的下一段 → 2 块，第 2 块以标题行开头、第 1 块不含标题
+  实际：fake(sim=1.0)→2 块；真实向量→2 块；第2块开头=「## 二、报销流程⏎报销的时」；两段真实余弦=0.7284
+   · 是否标题=[False, True]；边界=[(0, 62, '这次预算编制的流程'), (64, 143, '## 二、报销流程')]
+  结果：✅ 通过
+
+──────── 场景 02 · 短尾段不跨话题硬并（同话题才并） ────────
+  期望：13 字跨话题尾（余弦<0.50）独立成块 → 2 块、尾块 sim<0.50；对照同话题尾（余弦≥0.50）合并 → 1 块
+  实际：跨话题→2 块（尾块 13 字 sim=0.2290，真实余弦 0.2290）；正交向量→2 块；同话题→1 块(sim=0.7900)
+   · 各块=[(0, 97, 97, 1.0), (99, 112, 13, 0.229)]
+  结果：✅ 通过
+
+──────── 场景 03 · 每块 s/e 偏移回定位（原文 text[s:e] 去空白 == 块文本） ────────
+  期望：合成样本 + 库里全部块「原文 text[s:e] 去空白 == 块文本」，无缺偏移
+  实际：库内 7/7 块回定位成功，缺偏移 0，不一致 0
+   · 硬边界样本：2/2 块回定位成功
+   · 短尾样本：2/2 块回定位成功
+   · 库内 7 块：回定位成功 7 / 缺偏移 0 / 不一致 0 
+   · 样例 idx=0 s/e=(0, 404) text[:12]='[第1页]\n入团申请书\n'
+  结果：✅ 通过
+
+──────── 场景 04 · 两次 force 全量重读后归类标签完全一致（稳定） ────────
+  期望：force 重读 2 次：7 块 topic 逐块相同、kb_topics 不变、两次 verify 都 ok=True
+  实际：重读前=['T1', 'T2', 'T2', 'T3', 'T2', 'T1', 'T1']；第1次=['T1', 'T2', 'T2', 'T3', 'T2', 'T1', 'T1']；第2次=['T1', 'T2', 'T2', 'T3', 'T2', 'T1', 'T1']
+   · 1st processed=[{'rel': '入团申请书.pdf', 'chunks': 7, 'chars': 2379, 'embedded': True}] verify.ok=True ms=1085
+   · 2nd processed=[{'rel': '入团申请书.pdf', 'chunks': 7, 'chars': 2379, 'embedded': True}] verify.ok=True ms=958
+   · kb_topics(1)=[('T1', '自己、团组、组织、申请', 3), ('T2', '自己、明白、什么、东西', 3), ('T3', '自己、意思、平时、时虽', 1)]
+   · kb_topics(2)=[('T1', '自己、团组、组织、申请', 3), ('T2', '自己、明白、什么、东西', 3), ('T3', '自己、意思、平时、时虽', 1)]
+  结果：✅ 通过
+
+──────── 场景 05 · 篡改某块 vec（模拟串位）后 calibrate_cites 必须 ok=False 并给出原因 ────────
+  期望：篡改后 ok=False、cos<0.99、reason=「库内向量与该块文本重算不一致」；写回后 ok=True、verify_kb 通过
+  实际：篡改后 ok=False cos=0.7719 reason=「库内向量与该块文本重算不一致（cos=0.7719）」；还原后 ok=True cos=1.0；字节还原=True；verify_kb.ok=True
+   · 篡改后：{"ok": false, "rel": "入团申请书.pdf", "idx": 1, "cos": 0.7719, "sha_ok": true, "quote_ok": true, "span": [0, 24], "reason": "库内向量与该块文本重算不一致（cos=0.7719）"}
+   · 还原后：{"ok": true, "rel": "入团申请书.pdf", "idx": 1, "cos": 1.0, "sha_ok": true, "quote_ok": true, "span": [0, 24], "reason": ""}
+   · 原向量字节已原样写回：True（len=2048）
+  结果：✅ 通过
+
+──────── 场景 06 · 引文不在该块原文时 quote_ok=False ────────
+  期望：quote_ok=False、span=None、ok=False、reason=「引文不在该块原文里」；sha_ok/cos 仍为真
+  实际：ok=False quote_ok=False span=None sha_ok=True cos=1.0 reason=「引文不在该块原文里」
+   · 完整返回：{"ok": false, "rel": "入团申请书.pdf", "idx": 1, "cos": 1.0, "sha_ok": true, "quote_ok": false, "span": null, "reason": "引文不在该块原文里"}
+  结果：✅ 通过
+
+──────── 场景 07 · 向量条数≠块数时 kb_put_doc 不把向量安到错块，写后 verify 能报出来 ────────
+  期望：(a) 3 块 2 向量：idx0=v0/idx1=v1/idx2 无向量，verify_kb.ok=False 报「缺向量 1 条」；(b) 2 块 3 向量：只用前 2 条且对齐；清理后 verify_kb 恢复 ok=True、无残留
+  实际：(a) 对齐=True/True/末块空=True verify.ok=False；(b) 对齐=True；残留=0/0；清理后 verify.ok=True
+   · (a) 3 块+2 向量 → 3 行；idx0==v0:True idx1==v1:True idx2 无向量:True dim=[512, 512, 0]
+   · (a) 写后 verify_kb.ok=False；未过项=[('每条文本都有对应向量', '缺向量 1 条'), ('每块都有归类标签', '无标签 3 块'), ('块偏移可回定位（原文 text[s:e] 去空白 == 块文本）', '校验 7 块 / 不一致 0 / 缺偏移 3')]
+   · (b) 2 块+3 向量 → 2 行；逐块对齐=True
+   · 清理：残留 kb_vec=0 kb_files=0；清理后 verify_kb.ok=True (n=7)
+  结果：✅ 通过
+
+──────── 场景 08 · verify_kb 全项通过 ────────
+  期望：verify_kb(sample=8).ok=True，≥11 项检查全过（含新增 归类/偏移回定位/引用校准 三项），n>0
+  实际：ok=True，检查 11 项，通过 11 项，n=7
+   · [✅] 向量库可读 | 7 条
+   · [✅] 每条文本都有对应向量 | 缺向量 0 条
+   · [✅] 向量维度一致 | dims=[512]
+   · [✅] 维度与当前向量模型一致 | 库 [512] / 模型 512
+   · [✅] 文本与 sha1 一一对应（防串位） | 不一致 0 条
+   · [✅] 档案块数 = 实际向量行数 | 不一致：无
+   · [✅] 每块都有归类标签 | 无标签 0 块
+   · [✅] 归类标签都能查到类中心 | 孤儿标签：无
+   · [✅] 块偏移可回定位（原文 text[s:e] 去空白 == 块文本） | 校验 7 块 / 不一致 0 / 缺偏移 0
+   · [✅] 抽检：引用校准通过（引文↔块↔向量） | 7/7 通过；失败样例：无
+   · [✅] 抽检：库内向量与文本重算一致 | 抽 7 条，最小余弦 1.0000
+  结果：✅ 通过
+
+──────── 场景 09 · kb.search 结果带 cite 与 topic 字段 ────────
+  期望：每条结果都有 cite（rel#块号）与 topic（库内归类标签 T1/T2/T3）
+  实际：3 条结果；cite/topic 均非空、cite 与 rel#chunk 一致、topic ∈ ['T1', 'T2', 'T3']
+   · cite=入团申请书.pdf#0          topic=T1  chunk=0 score=0.513 [cite格式:True topic有效:True]
+   · cite=入团申请书.pdf#6          topic=T1  chunk=6 score=0.5084 [cite格式:True topic有效:True]
+   · cite=入团申请书.pdf#5          topic=T1  chunk=5 score=0.4766 [cite格式:True topic有效:True]
+  结果：✅ 通过
+
+──────── 场景 10 · build_rag_context 里有「#块N」和「引用校准：x/y 通过」 ────────
+  期望：上下文含 #块N 标记，末尾有「引用校准：x/y 条通过」且 x==y>0，无 ⚠引用未校准
+  实际：#块N 出现 3 次；正则命中=(3, 3)；⚠未校准=False
+   · 匹配：'引用校准：3/3 条通过'
+   · 开头：【知识库资料】（来自用户导入的领域文档，**优先于联网结果采信**；回答时注明出自哪一篇） ⏎ [资料1](入团申请书.pdf #块0) ⏎ [第1页] ⏎ 入团申请书 ⏎ 敬爱的团组织： ⏎ 我志愿加入中国共产主义青年团。 ⏎ 中国共产主义青
+   · 末尾：自动检索到的相关片段，通常够用。若需要更多细节、或想先看看知识库里都有哪些资料，可调用 search_knowledge 工具（list_all=true 列目录）；需要时效性信息时也可同时调用 web_search。）
+  结果：✅ 通过
+
+──────── 场景 11 · 引用校准能给出引文在块内的 span ────────
+  期望：calibrate_cites 返回 span=[起,止]，且 块文本去空白 span 区间 == 引文去空白（含换行的引文也行）
+  实际：span=[39, 88]（命中:True）；带空格引文 span=[10, 59]（命中:True）
+   · r1={"ok": true, "rel": "入团申请书.pdf", "idx": 1, "cos": 1.0, "sha_ok": true, "quote_ok": true, "span": [39, 88], "reason": ""}
+   · r2={"ok": true, "rel": "入团申请书.pdf", "idx": 1, "cos": 1.0, "sha_ok": true, "quote_ok": true, "span": [10, 59], "reason": ""}
+   · 引文1='着自学。那时候是真的什么都不懂，教材看不懂，网上的教\n程也讲得乱七八糟，我就一个字母一个字母地敲——'
+  结果：✅ 通过
+
+──────── 场景 12 · 记忆库 deepread.verify_mem 不受本次改动影响 ────────
+  期望：脚本全程 mem_vec 条数与内容哈希不变；verify_mem(sample=4).ok=True 且 7 项检查原样、n 不变
+  实际：mem_vec 127 条 指纹一致=True；verify_mem.ok=True；n=127；检查项一致=True
+   · 指纹 before=06ccf1000d34886a after=06ccf1000d34886a
+   · check names=['向量库可读', '每条记忆都有对应向量', '向量维度一致', '文本与 sha1 一一对应', '索引条目与当前记忆一致（无残留旧条目）', '长期 / 短期归属准确', '抽检：库内向量与记忆文本重算一致']
+  结果：✅ 通过
+
+──────── 场景 13 · embed 抛异常后 verify_kb 必须 ok=False（不得静默成功） ────────
+  期望：向量后端抛异常时跑一次 force 重读：verify_kb 必须 ok=False 且至少 1 项检查失败；不得出现「块被清空但 verify 仍 ok=True」
+  实际：故障前 7 块 verify.ok=True；embed 抛异常后 force 重读：库内 0 块 / kb_files.n_chunks=0，verify_kb.ok=True（8 项检查，0 项失败）
+   · run_kb(force=True) 的 processed=[{'rel': '入团申请书.pdf', 'chunks': 0, 'chars': 2379, 'embedded': False}]
+   · 未过检查=无（全部通过 ⇒ 静默成功）
+   · 故障解除后重跑（信息项）：processed=[{'rel': '入团申请书.pdf', 'chunks': 7, 'chars': 2379, 'embedded': True}] → verify.ok=True (n=7)
+  结果：❌ 不通过
+
+──────── 场景 14 · reindex(force=True) 后内存块数与 SQLite 一致 ────────
+  期望：reindex(force=True) 之后：内存 _idx 块数 == SQLite kb_vec 行数 == 从磁盘索引读回的块数，且逐块文本一致（内存与库同一套语义切块，不分叉）
+  实际：SQLite kb_vec 7 块；reindex 返回 {'ok': True, 'chunks': 6, 'docs': 1, 'embedded': True, 'error': None} → 内存 6 块 / 磁盘索引读回 6 块；逐块文本一致=False
+   · 内存块带 s/e 的 0 块、带 topic 的 0 块（语义块应带偏移）
+   · reindex 后 verify_kb.ok=True（n=7）未过项=无
+  结果：❌ 不通过
+
+──────── 场景 15 · qa_kb 对 chunk 0 的命中计数（0 号块不能被当成没命中） ────────
+  期望：qa_kb 块级召回质检：每个块（含 idx=0）拿自己当查询要能查回自己 → hits==n、recall=1.0、ok=True，idx=0 的 detail.hit 必须为 True（kb.search 独立旁证首条含块 0）
+  实际：qa_kb: ok=False recall=0.857 hits=6/7；块0明细 hit=[False]；kb.search(块0前60字) 前3条=[['入团申请书.pdf', 0, 0.8998], ['入团申请书.pdf', 6, 0.5089], ['入团申请书.pdf', 5, 0.4691]] ⇒ 块0在结果里=True
+   · qa_kb detail[idx=0]=[{"rel": "入团申请书.pdf", "idx": 0, "hit": false, "doc_hit": true, "top": "入团申请书.pdf"}]
+  结果：❌ 不通过
+
+
+================= 15 场景结果表 =================
+| # | 场景 | 期望 | 实际 | 通过 |
+|---|---|---|---|---|
+| 01 | 标题是块硬边界（标题不并进上一块） | 正文 + 以「## 二、报销流程」开头的下一段 → 2 块，第 2 块以标题行开头、第 1 块不含标题 | fake(sim=1.0)→2 块；真实向量→2 块；第2块开头=「## 二、报销流程⏎报销的时」；两段真实余弦=0.7284 | ✅ 通过 |
+| 02 | 短尾段不跨话题硬并（同话题才并） | 13 字跨话题尾（余弦<0.50）独立成块 → 2 块、尾块 sim<0.50；对照同话题尾（余弦≥0.50）合并 → 1 块 | 跨话题→2 块（尾块 13 字 sim=0.2290，真实余弦 0.2290）；正交向量→2 块；同话题→1 块(sim=0.7900) | ✅ 通过 |
+| 03 | 每块 s/e 偏移回定位（原文 text[s:e] 去空白 == 块文本） | 合成样本 + 库里全部块「原文 text[s:e] 去空白 == 块文本」，无缺偏移 | 库内 7/7 块回定位成功，缺偏移 0，不一致 0 | ✅ 通过 |
+| 04 | 两次 force 全量重读后归类标签完全一致（稳定） | force 重读 2 次：7 块 topic 逐块相同、kb_topics 不变、两次 verify 都 ok=True | 重读前=['T1', 'T2', 'T2', 'T3', 'T2', 'T1', 'T1']；第1次=['T1', 'T2', 'T2', 'T3', 'T2', 'T1', 'T1']；第2次=['T1', 'T2', 'T2', 'T3', 'T2', 'T1', 'T1'] | ✅ 通过 |
+| 05 | 篡改某块 vec（模拟串位）后 calibrate_cites 必须 ok=False 并给出原因 | 篡改后 ok=False、cos<0.99、reason=「库内向量与该块文本重算不一致」；写回后 ok=True、verify_kb 通过 | 篡改后 ok=False cos=0.7719 reason=「库内向量与该块文本重算不一致（cos=0.7719）」；还原后 ok=True cos=1.0；字节还原=True；verify_kb.ok=True | ✅ 通过 |
+| 06 | 引文不在该块原文时 quote_ok=False | quote_ok=False、span=None、ok=False、reason=「引文不在该块原文里」；sha_ok/cos 仍为真 | ok=False quote_ok=False span=None sha_ok=True cos=1.0 reason=「引文不在该块原文里」 | ✅ 通过 |
+| 07 | 向量条数≠块数时 kb_put_doc 不把向量安到错块，写后 verify 能报出来 | (a) 3 块 2 向量：idx0=v0/idx1=v1/idx2 无向量，verify_kb.ok=False 报「缺向量 1 条」；(b) 2 块 3 向量：只用前 2 条且对齐；清理后 verify_kb 恢复 ok=True、无残留 | (a) 对齐=True/True/末块空=True verify.ok=False；(b) 对齐=True；残留=0/0；清理后 verify.ok=True | ✅ 通过 |
+| 08 | verify_kb 全项通过 | verify_kb(sample=8).ok=True，≥11 项检查全过（含新增 归类/偏移回定位/引用校准 三项），n>0 | ok=True，检查 11 项，通过 11 项，n=7 | ✅ 通过 |
+| 09 | kb.search 结果带 cite 与 topic 字段 | 每条结果都有 cite（rel#块号）与 topic（库内归类标签 T1/T2/T3） | 3 条结果；cite/topic 均非空、cite 与 rel#chunk 一致、topic ∈ ['T1', 'T2', 'T3'] | ✅ 通过 |
+| 10 | build_rag_context 里有「#块N」和「引用校准：x/y 通过」 | 上下文含 #块N 标记，末尾有「引用校准：x/y 条通过」且 x==y>0，无 ⚠引用未校准 | #块N 出现 3 次；正则命中=(3, 3)；⚠未校准=False | ✅ 通过 |
+| 11 | 引用校准能给出引文在块内的 span | calibrate_cites 返回 span=[起,止]，且 块文本去空白 span 区间 == 引文去空白（含换行的引文也行） | span=[39, 88]（命中:True）；带空格引文 span=[10, 59]（命中:True） | ✅ 通过 |
+| 12 | 记忆库 deepread.verify_mem 不受本次改动影响 | 脚本全程 mem_vec 条数与内容哈希不变；verify_mem(sample=4).ok=True 且 7 项检查原样、n 不变 | mem_vec 127 条 指纹一致=True；verify_mem.ok=True；n=127；检查项一致=True | ✅ 通过 |
+| 13 | embed 抛异常后 verify_kb 必须 ok=False（不得静默成功） | 向量后端抛异常时跑一次 force 重读：verify_kb 必须 ok=False 且至少 1 项检查失败；不得出现「块被清空但 verify 仍 ok=True」 | 故障前 7 块 verify.ok=True；embed 抛异常后 force 重读：库内 0 块 / kb_files.n_chunks=0，verify_kb.ok=True（8 项检查，0 项失败） | ❌ 不通过 |
+| 14 | reindex(force=True) 后内存块数与 SQLite 一致 | reindex(force=True) 之后：内存 _idx 块数 == SQLite kb_vec 行数 == 从磁盘索引读回的块数，且逐块文本一致（内存与库同一套语义切块，不分叉） | SQLite kb_vec 7 块；reindex 返回 {'ok': True, 'chunks': 6, 'docs': 1, 'embedded': True, 'error': None} → 内存 6 块 / 磁盘索引读回 6 块；逐块文本一致=False | ❌ 不通过 |
+| 15 | qa_kb 对 chunk 0 的命中计数（0 号块不能被当成没命中） | qa_kb 块级召回质检：每个块（含 idx=0）拿自己当查询要能查回自己 → hits==n、recall=1.0、ok=True，idx=0 的 detail.hit 必须为 True（kb.search 独立旁证首条含块 0） | qa_kb: ok=False recall=0.857 hits=6/7；块0明细 hit=[False]；kb.search(块0前60字) 前3条=[['入团申请书.pdf', 0, 0.8998], ['入团申请书.pdf', 6, 0.5089], ['入团申请书.pdf', 5, 0.4691]] ⇒ 块0在结果里=True | ❌ 不通过 |
+
+**通过 12 / 15**
+
+总耗时 13.4s；通过 12/15
+结果表已写入：D:\local-multimodal-src\coop_v3\test_precise_result.md
+
+--- STDERR ---
+kb_put_doc _zz_test_mismatch_precise.md：向量数 2 ≠ 块数 3，多余/缺失的块按无向量存
+kb_put_doc _zz_test_mismatch_precise.md：向量数 3 ≠ 块数 2，多余/缺失的块按无向量存

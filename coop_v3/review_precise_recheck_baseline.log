@@ -1,0 +1,43 @@
+==============================================================================
+复核员 R1–R6 返工复验（沙箱 MM_DATA_DIR=tmp；线上库未动）  2026-12-21 23:27:40
+==============================================================================
+
+[FAIL] R1a         R1 / D2   embed 不可用（embed_texts→None）时 run_kb 不得清空块库  (1.1s)
+    rows_before=7 rows_after=0 n_chunks_after=0 sha1_same=True verify_after_restore_ok=True
+    detail: {"ok": false, "err": "", "rows_before": 7, "rows_after": 0, "n_chunks_after": 0, "sha1_same": true, "status_under_inject": {"phase": "done", "last_ok": true}, "verify_after_restore_ok": true, "rc": 0, "sec": 1.06}
+
+[FAIL] R1b         R1 / D2   读文失败（kb.read_doc→""）时 run_kb 不得清空块库  (0.8s)
+    rows_before=7 rows_after=0 n_chunks_after=0 sha1_same=True verify_under_inject_ok=True verify_after_restore_ok=True
+    detail: {"ok": false, "err": "", "rows_before": 7, "rows_after": 0, "n_chunks_after": 0, "sha1_same": true, "verify_under_inject_ok": true, "verify_after_restore_ok": true, "rc": 0, "sec": 0.79}
+
+[FAIL] R1c         R1 / D8   读文抛异常 / 返回空时 verify_kb 必须报红（不得「校验 0 块」仍 True）  (1.3s)
+
+    detail: {"raise": {"verify_ok": true, "offset_check_ok": true, "offset_detail": "校验 0 块 / 不一致 0 / 缺偏移 0"}, "empty": {"verify_ok": false, "offset_check_ok": false, "offset_detail": "校验 7 块 / 不一致 7 / 缺偏移 0"}, "ok": false, "rc": 0, "sec": 1.29}
+
+[FAIL] R2          R2 / D3   reindex(force=True) 后内存索引 == SQLite 逐块一致（块数+text+s/e）+ 重启不回退  (2.9s)
+    warn_count=0
+    detail: {"ok": false, "n_db": 7, "reindex": {"tag": "reindex", "mem_chunks": 6, "db_rows": 7, "text_equal": false, "se_equal": false, "reindex_ret": {"ok": true, "chunks": 6}}, "reload": {"tag": "reload", "mem_chunks": 7, "db_rows": 7, "text_equal": true, "se_equal": false}, "restart": {"ok": false, "mem_chunks": 7, "db_rows": 7, "text_equal": true, "se_equal": false, "ensure_ret": {"ok": true, "chunks": 7}}, "warn_count": 0, "rc": 0, "sec": 2.86}
+
+[FAIL] R4          R4 / D4   verify_kb 校「块↔类中心」；旧类中心按 n_chunks 加权  (2.0s)
+    verify_ok=True topic3_after=T1
+    detail: {"ok": false, "r4a": false, "r4b": false, "r4b_note": "classify_chunks 不接受带权 prev（ValueError('setting an array element with a sequence. The requested array has an inhomogeneous shape after 1 dimensions.）", "topic3_before": "T3", "memo_rows_polluted": 1, "topic3_after": "T1", "verify_ok": true, "fail_checks": [], "rc": 0, "sec": 1.98}
+
+[FAIL] R56         R5+R6   R5 qa_kb 块 0 命中；R6 span 原文坐标 / 校准覆盖块尾 / 后端不可用 reason  (2.4s)
+
+    detail: {"R5": {"ok": false, "recall": 0.857, "hits": 6, "n": 7, "detail0": {"rel": "入团申请书.pdf", "idx": 0, "hit": false, "doc_hit": true, "top": "入团申请书.pdf"}}, "R6a": {"ok": false, "good": 0, "tot": 7, "samples": [{"idx": 0, "quote_len": 30, "span": [17, 46], "gpos": null, "ok_i": false}, {"idx": 1, "quote_len": 30, "span": [20, 49], "gpos": null, "ok_i": false}, {"idx": 2, "quote_len": 30, "span": [20, 49], "gpos": null, "ok_i": false}]}, "R6b": {"ok": false, "cover": 0, "n": 3, "pairs": [{"content_len": 404, "quote_len": 60, "tail40": false, "ok_i": false}, {"content_len": 313, "quote_len": 60, "tail40": false, "ok_i": false}, {"content_len": 417, "quote_len": 60, "tail40": false, "ok_i": false}]}, "R6c": {"ok": false, "reason": "库内向量与该块文本重算不一致（cos=0.0000）", "cos": 0.0}, "R6d_info": {"raised": true, "err": "RuntimeError('recheck：模拟向量后端异常')"}, "ok": false, "rc": 0, "sec": 2.38}
+
+[FAIL] PURE        R3 + D10/D11   R3 块边界落句末；D10 合并后 ≤ MAX_LEN；D11 代表词首词互不相同  (1.5s)
+
+    detail: {"R3": {"ok": false, "chunks": 7, "lens": [404, 385, 388, 75, 392, 417, 313], "cut_in_sentence": [{"idx": 1, "tail": "偏，怕我以后没有出路。也是在", "len": 385}, {"idx": 3, "tail": "都忘了吃。我不觉得自己聪明，", "len": 75}, {"idx": 4, "tail": "也是站在别人的肩膀上。所以我", "len": 392}, {"idx": 5, "tail": "前走，也愿意在团组织的引导和", "len": 417}], "last_tail": "陈宇桐\n2026年9月10日"}, "D10": {"ok": false, "lens": [643], "max_len": 640}, "D11": {"ok": false, "topics": [{"label": "T1", "words": "自己、团组、组织、申请"}, {"label": "T2", "words": "自己、明白、什么、东西"}, {"label": "T3", "words": "自己、意思、平时、时虽"}], "first_words": ["自己", "自己", "自己"]}, "ok": false, "rc": 0, "sec": 1.46}
+
+==============================================================================
+汇总：
+  FAIL  R1a         R1 / D2  embed 不可用（embed_texts→None）时 run_kb 不得清空块库
+  FAIL  R1b         R1 / D2  读文失败（kb.read_doc→""）时 run_kb 不得清空块库
+  FAIL  R1c         R1 / D8  读文抛异常 / 返回空时 verify_kb 必须报红（不得「校验 0 块」仍 True）
+  FAIL  R2          R2 / D3  reindex(force=True) 后内存索引 == SQLite 逐块一致（块数+text+s/e）+ 重启不回退
+  FAIL  R4          R4 / D4  verify_kb 校「块↔类中心」；旧类中心按 n_chunks 加权
+  FAIL  R56         R5+R6  R5 qa_kb 块 0 命中；R6 span 原文坐标 / 校准覆盖块尾 / 后端不可用 reason
+  FAIL  PURE        R3 + D10/D11  R3 块边界落句末；D10 合并后 ≤ MAX_LEN；D11 代表词首词互不相同
+
+总耗时 12.4s ；结论：有 FAIL —— 返工未完成 / 不通过（退出码 1）

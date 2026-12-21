@@ -198,40 +198,103 @@ def kb_todo(diff, force=False):
 
 
 def process_kb_doc(f):
-    """读一篇文档 → 语义切块 → 向量化 → 写进 ragstore。"""
+    """读一篇文档 → 语义切块 → 向量化 → 写进 ragstore。
+
+    ⚠️ 向量化必须与块**一一对应**：先过滤空块（chunks 与 texts 同一份顺序），
+    再校验 `len(vecs) == len(chunks)`，不相等就当作「没向量化成功」——
+    绝不把第 i 个向量安到第 j 块文字上（那是最难查的错）。
+    块里带着 s/e 字符偏移一并落库，供引用回定位校准。
+    """
     text, note = kb.read_doc(f["path"])
     text = text or ""
     chunks = ragchunk.semantic_chunks(text) if text.strip() else []
-    texts = [str(c.get("text") or "") for c in chunks if str(c.get("text") or "").strip()]
+    chunks = [c for c in chunks if str(c.get("text") or "").strip()]
+    texts = [str(c.get("text") or "") for c in chunks]
     vecs = ragchunk.embed_texts(texts) if texts else None
+    embedded = vecs is not None
+    if embedded and len(vecs) != len(chunks):
+        logger.warning("deepread %s：向量数 %d ≠ 块数 %d，本次不写向量",
+                       f["rel"], len(vecs), len(chunks))
+        vecs, embedded = None, False
+    if not text.strip():
+        # 读不出文字（格式不支持 / read_doc 返回空）：这篇原来有块的话，
+        # 绝不能拿空结果去覆盖（会把这 7 块清成 0，复核 R1b）→ 保留旧数据。
+        old = ragstore.kb_file_map().get(f["rel"]) or {}
+        if int(old.get("n_chunks") or 0) > 0:
+            return {"rel": f["rel"], "chunks": 0, "chars": 0, "embedded": False,
+                    "error": "读不出文字（%s），保留旧数据未动" % (note or "空内容")}
+    if chunks and not embedded:
+        # ⚠️ 向量化失败（后端挂了 / 条数对不上）：**绝不能**照常写库 ——
+        # kb_put_doc 会先 DELETE 这篇的旧块，结果是旧数据被清成 0 块，
+        # 而 verify 在空集上全绿（复核 D2）。这里保留旧数据不动，把失败报出去。
+        return {"rel": f["rel"], "chunks": 0, "chars": len(text), "embedded": False,
+                "error": "向量化失败（%d 块），保留旧数据未动" % len(chunks)}
     old_rel = f.get("old_rel") or ""
     if old_rel and old_rel != f["rel"]:
         ragstore.kb_delete_doc(old_rel)          # 改名：旧 rel 的块一并清掉
     n = ragstore.kb_put_doc(f["rel"], f["doc_id"], f["mtime"], f["size"],
-                            f["sha1"], texts, vecs, topic="",
+                            f["sha1"], chunks, vecs, topic="",
                             chars=len(text), note=note or "")
     return {"rel": f["rel"], "chunks": int(n), "chars": len(text),
-            "embedded": vecs is not None}
+            "embedded": embedded}
 
 
 def apply_kb_topics():
-    """全库块聚类 → 给每篇文档打话题号（跨文件相近内容归同一类）。"""
+    """全库按**原意**归类：块级标签 + 文档主类（跨文件同类同标签）。
+
+    稳定化：沿用库里已有的类中心（kb_topics），新块相似度 ≥ TOPIC_TH 就归旧类，
+    重跑不会把同一类改名叫 T3/T7；只有确实不像任何旧类才新建（T{n+1}）。
+    """
     try:
         chunks, mat, _files = ragstore.kb_load()
         if mat is None or not len(chunks):
             return []
-        labels = ragchunk.cluster_topics(mat)
+        prev = ragstore.kb_topics_load()
+        # 旧类中心带上「类里有多少块」一起传（加权：大类中心不该被新块轻易拽偏，R4b）
+        prev_c = {k: (v["centroid"], max(int(v.get("n_chunks") or 0), 1))
+                  for k, v in prev.items() if v.get("centroid") is not None}
+        words = {k: (v.get("words") or "") for k, v in prev.items()}
+        memo = ragstore.kb_topic_memo()          # 块指纹 → 上次的标签
+        labels = [None] * len(chunks)
+        rest = []
+        for i, ch in enumerate(chunks):
+            lb = memo.get(ragstore.sha1_text(ch.get("text") or ""))
+            cen = prev_c.get(lb) if lb else None
+            if cen is not None:
+                # 沿用 memo 前必须**核对**：这块跟该类的中心像不像。
+                # 只看 memo 不看相似度的话，记忆被改坏/类中心漂了也照样沿用（复核 D4）。
+                cv = cen[0] if isinstance(cen, (tuple, list)) else cen
+                sim = cos_sim(np.asarray(mat[i], dtype=np.float32),
+                              np.asarray(cv, dtype=np.float32))
+                if sim >= ragchunk.TOPIC_TH - 0.02:
+                    labels[i] = {"label": lb, "sim": round(float(sim), 4)}
+                    continue
+            rest.append(i)
+        if rest:
+            sub = [chunks[i] for i in rest]
+            sm = np.asarray([mat[i] for i in rest], dtype=np.float32)
+            r = ragchunk.classify_chunks(sub, sm, prev=prev_c)
+            for k, i in enumerate(rest):
+                labels[i] = r["labels"][k]
+            for lb, cv in r["centers"].items():
+                prev_c[lb] = cv
+            words.update(r["words"] or {})
+        ragstore.kb_set_topics(chunks, labels, prev_c, words)
+        ragstore.kb_topic_memo_save(
+            [(ragstore.sha1_text(ch.get("text") or ""), labels[i]["label"])
+             for i, ch in enumerate(chunks)])
         per = {}
         for i, ch in enumerate(chunks):
-            per.setdefault(ch.get("rel") or "", Counter())[labels[i]] += 1
+            lb = labels[i]["label"] if i < len(labels) else ""
+            per.setdefault(ch.get("rel") or "", Counter())[lb] += 1
         c = ragstore.conn()
         with ragstore._lock:
             for rel, cnt in per.items():
-                lb = cnt.most_common(1)[0][0]
                 c.execute("UPDATE kb_files SET topic=? WHERE rel=?",
-                          ("T%d" % int(lb), rel))
+                          (cnt.most_common(1)[0][0], rel))
             c.commit()
-        return ragchunk.topic_summary(chunks, labels, top_n=8)
+        return ragchunk.topic_summary(chunks, [x["label"] for x in labels],
+                                      top_n=8, words=words)
     except Exception:                                            # noqa: BLE001
         logger.warning("deepread 话题归类失败", exc_info=True)
         return []
@@ -248,6 +311,144 @@ def cos_sim(a, b):
     return float(np.dot(a, b) / (na * nb))
 
 
+def _global_span(rel, quote, cache=None):
+    """引文在**原文**（规范化文本）里的全局字符区间 [s, e]；找不到返回 None。
+
+    复核 D1：块内 span 是「去空白坐标系」的，回推原文会错位。
+    这里在原文去空白后的文本里定位引文，再用字符映射还原成原文坐标。
+    """
+    p = os.path.join(kb.KB_DIR, (rel or "").replace("/", os.sep))
+    if not os.path.isfile(p):
+        return None
+    if cache is not None and rel in cache:
+        ds, mp = cache[rel]
+    else:
+        raw, _n = kb.read_doc(p)
+        t = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+        buf, mp = [], []
+        for i, ch in enumerate(t):
+            if not ch.isspace():
+                buf.append(ch)
+                mp.append(i)
+        ds = "".join(buf)
+        if cache is not None:
+            cache[rel] = (ds, mp)
+    q = re.sub(r"\s+", "", quote or "")
+    if not q:
+        return None
+    k = ds.find(q)
+    if k < 0:
+        return None
+    return [mp[k], mp[k + len(q) - 1] + 1]
+
+
+def calibrate_cites(items):
+    """【引用校准】一条引用（rel + 块号 idx + 引文 quote）必须能对回库里那条向量。
+
+    四道关：
+      ① 块在库里（rel + idx 查得到）；
+      ② 文本 sha1 与库里记录一致（防串位）；
+      ③ 引文（去空白后）确实是这块原文的子串，并回定位出它在这块里的偏移
+         （span=块内去空白坐标；gspan=原文里的全局字符区间）；
+      ④ 用当前向量模型重算这块文本的向量，与库里存的向量余弦 ≥ 0.99
+         （库里那条向量必须真的是这段文字的向量）。
+    返回每条 {"ok","rel","idx","cos","sha_ok","quote_ok","span","gspan","reason"}。
+    """
+    res = []
+    items = list(items or [])
+    if not items:
+        return res
+    try:
+        c = ragstore.conn()
+    except Exception as e:                                       # noqa: BLE001
+        return [{"ok": False, "reason": "读库失败：%s" % e} for _ in items]
+    got = []
+    with ragstore._lock:
+        for it in items:
+            rel = it.get("rel") or ""
+            idx = int(it.get("idx") or 0)
+            r = c.execute("SELECT text, vec, sha1, s, e FROM kb_vec WHERE rel=? AND idx=?",
+                          (rel, idx)).fetchone()
+            got.append((rel, idx, str(it.get("quote") or ""), r))
+    vecs = {}
+    need = [i for i, (_a, _b, _q, r) in enumerate(got) if r and r[1]]
+    if need:
+        try:
+            vv = ragchunk.embed_texts([got[i][3][0] or "" for i in need])
+        except Exception:                                        # noqa: BLE001
+            vv = None
+        if vv is not None and len(vv) == len(need):
+            for k, i in enumerate(need):
+                vecs[i] = vv[k]
+    gcache, fcache = {}, {}
+    for i, (rel, idx, quote, r) in enumerate(got):
+        if not r:
+            res.append({"ok": False, "rel": rel, "idx": idx, "cos": 0.0,
+                        "sha_ok": False, "quote_ok": False, "span": None,
+                        "gspan": None, "reason": "库里没有这块"})
+            continue
+        text, blob, sha = r[0] or "", r[1], r[2] or ""
+        sv = r[3] if len(r) > 3 else None
+        ev = r[4] if len(r) > 4 else None
+        sha_ok = ragstore.sha1_text(text) == sha
+        q = re.sub(r"\s+", "", quote)
+        tx = re.sub(r"\s+", "", text)
+        quote_ok, span, gpos, gspan = True, None, None, None
+        if q:
+            # span 用**原文坐标**（块内偏移），gpos 是引文在原文里的全局起点（复核 D1/R6a）
+            full = fcache.get(rel)
+            if full is None:
+                try:
+                    pp = os.path.join(kb.KB_DIR, rel.replace("/", os.sep))
+                    raw2, _n2 = kb.read_doc(pp) if os.path.isfile(pp) else ("", "")
+                    full = (raw2 or "").replace("\r\n", "\n").replace("\r", "\n")
+                except Exception:                                # noqa: BLE001
+                    full = ""
+                fcache[rel] = full
+            block = full[int(sv):int(ev)] if (sv is not None and ev is not None and full) else ""
+            k = block.find(quote) if (block and quote) else -1
+            if k >= 0:
+                span = [k, k + len(quote)]
+                gpos = int(sv) + k
+                gspan = [gpos, gpos + len(quote)]
+            else:
+                # 引文与原文空白不一致（如传进来的是去空白版）→ 退回按去空白文本定位
+                gs = None
+                try:
+                    gs = _global_span(rel, quote, gcache)
+                except Exception:                                # noqa: BLE001
+                    gs = None
+                if gs is not None and sv is not None and ev is not None:
+                    if int(sv) <= gs[0] and gs[1] <= int(ev):
+                        gpos = int(gs[0])
+                        span = [gpos - int(sv), int(gs[1]) - int(sv)]
+                        gspan = gs
+                    else:
+                        quote_ok = False      # 引文在原文里，但不在这一块里
+                else:
+                    k2 = tx.find(q)
+                    quote_ok = k2 >= 0
+                    span = [k2, k2 + len(q)] if k2 >= 0 else None
+        cos = 0.0
+        if i in vecs and blob:
+            cos = cos_sim(vecs[i], ragstore.unpack_vec(blob))
+        vec_ok = cos >= 0.99
+        ok = bool(sha_ok and quote_ok and vec_ok)
+        reason = ""
+        if not sha_ok:
+            reason = "文本与库里记录的 sha1 不符（疑似串位）"
+        elif not quote_ok:
+            reason = "引文不在该块原文里"
+        elif i not in vecs:
+            reason = "向量后端不可用，无法重算向量做校准"
+        elif not vec_ok:
+            reason = "库内向量与该块文本重算不一致（cos=%.4f）" % cos
+        res.append({"ok": ok, "rel": rel, "idx": idx, "cos": round(cos, 4),
+                    "sha_ok": bool(sha_ok), "quote_ok": bool(quote_ok),
+                    "span": span, "gpos": gpos, "gspan": gspan, "reason": reason})
+    return res
+
+
 def verify_kb(sample=8):
     """向量 ↔ 文本 一一对应校验。返回 {"ok", "checks":[{name,ok,detail}], "n"}。"""
     checks = []
@@ -262,9 +463,11 @@ def verify_kb(sample=8):
         c = ragstore.conn()
         with ragstore._lock:
             rows = c.execute(
-                "SELECT rel, idx, text, vec, dim, sha1 FROM kb_vec ORDER BY rel, idx"
+                "SELECT rel, idx, text, vec, dim, sha1, topic FROM kb_vec "
+                "ORDER BY rel, idx"
             ).fetchall()
             fmap = ragstore.kb_file_map()
+            topics = ragstore.kb_topics_load()
     except Exception as e:                                       # noqa: BLE001
         return {"ok": False, "checks": [{"name": "读库", "ok": False, "detail": str(e)}],
                 "n": 0}
@@ -289,19 +492,109 @@ def verify_kb(sample=8):
            if int(f.get("n_chunks") or 0) != cnt.get(rel, 0)]
     chk("档案块数 = 实际向量行数", not bad, "不一致：%s" % (bad[:3] or "无"))
 
+    # 丢块检查（复核 D2）：有文字的文档必须至少切出 1 块。
+    # 否则「向量化失败 → 块被清成 0」时，后面所有检查都在空集上判真。
+    lost = []
+    for rel, f in fmap.items():
+        if int(f.get("n_chunks") or 0) > 0:
+            continue
+        p = os.path.join(kb.KB_DIR, rel.replace("/", os.sep))
+        try:
+            tx, _n = kb.read_doc(p) if os.path.isfile(p) else ("", "")
+        except Exception:                                        # noqa: BLE001
+            lost.append(rel)
+            continue
+        if (tx or "").strip():
+            lost.append(rel)
+    chk("有文字的文档都至少切出 1 块（防丢块静默通过）", not lost,
+        "丢块文档：%s" % (lost[:3] or "无"))
+
+    # 归类：每块都要有标签，且标签在 kb_topics 里查得到类中心
+    notopic = [r for r in rows if not (r[6] or "")]
+    orphan = sorted({r[6] for r in rows if (r[6] or "") and r[6] not in topics})
+    chk("每块都有归类标签", not notopic, "无标签 %d 块" % len(notopic))
+    chk("归类标签都能查到类中心", not orphan, "孤儿标签：%s" % (orphan[:5] or "无"))
+
+    # 块 ↔ 类中心一致（复核 D4）：每块与所属类中心的余弦必须 ≥ TOPIC_TH − 0.02
+    bad_cos = []
+    for r in rows:
+        lb = r[6] or ""
+        cen = (topics.get(lb) or {}).get("centroid")
+        if cen is None or not r[3]:
+            continue
+        cs = cos_sim(ragstore.unpack_vec(r[3]), cen)
+        if cs < ragchunk.TOPIC_TH - 0.02:
+            bad_cos.append("%s#%s(%s cos=%.3f)" % (r[0], r[1], lb, cs))
+    chk("块与所属类中心一致（余弦 ≥ %.2f）" % (ragchunk.TOPIC_TH - 0.02),
+        not bad_cos, "偏离 %d 块：%s" % (len(bad_cos), bad_cos[:3] or "无"))
+
+    # 归类必须是「最像的那一类」（复核 D4）：所属类中心 == 相似度最高的类中心。
+    # 只看「像不像」不够 —— 被 memo 带偏到次像的类，余弦也过线。
+    bad_near = []
+    for r in rows:
+        lb = r[6] or ""
+        if not r[3] or not topics:
+            continue
+        v = ragstore.unpack_vec(r[3])
+        best, bs = "", -2.0
+        for k, tv in topics.items():
+            cen = tv.get("centroid")
+            if cen is None:
+                continue
+            cs = cos_sim(v, cen)
+            if cs > bs:
+                best, bs = k, cs
+        if best and lb and best != lb:
+            bad_near.append("%s#%s 标%s 但最像%s(%.3f)" % (r[0], r[1], lb, best, bs))
+    chk("每块归类都是最像的类中心（argmax 一致）", not bad_near,
+        "不符 %d 块：%s" % (len(bad_near), bad_near[:3] or "无"))
+
+    # 偏移回定位：去空白后 text[s:e] 必须与块文本完全一致（块边界落在原文真位置）
+    bad_span, miss_span, checked = 0, 0, 0
+    try:
+        srows = {}
+        with ragstore._lock:
+            for rel, idx, text, sv, ev in c.execute(
+                    "SELECT rel, idx, text, s, e FROM kb_vec").fetchall():
+                srows.setdefault(rel, []).append((idx, text or "", sv, ev))
+        for rel, lst in srows.items():
+            p = os.path.join(kb.KB_DIR, rel.replace("/", os.sep))
+            if not os.path.isfile(p):
+                miss_span += len(lst)
+                continue
+            try:
+                raw, _note = kb.read_doc(p)
+            except Exception:                                    # noqa: BLE001
+                bad_span += max(len(lst), 1)   # 读文失败 = 校验不通过（不许当空集真）
+                continue
+            t = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+            for _idx, text, sv, ev in lst:
+                if sv is None or ev is None:
+                    miss_span += 1
+                    continue
+                checked += 1
+                if re.sub(r"\s+", "", t[int(sv):int(ev)]) != re.sub(r"\s+", "", text):
+                    bad_span += 1
+    except Exception:                                            # noqa: BLE001
+        logger.debug("deepread 偏移校验失败", exc_info=True)
+    chk("块偏移可回定位（原文 text[s:e] 去空白 == 块文本）",
+        bad_span == 0 and miss_span == 0 and (checked > 0 or n == 0),
+        "校验 %d 块 / 不一致 %d / 缺偏移 %d" % (checked, bad_span, miss_span))
+
     if rows and sample > 0:
         step = max(1, len(rows) // int(sample))
         picks = rows[::step][:int(sample)]
-        texts = [r[2] or "" for r in picks]
-        vecs = ragchunk.embed_texts(texts)
-        if vecs is not None and len(vecs) == len(picks):
-            sims = [cos_sim(vecs[i], ragstore.unpack_vec(picks[i][3]))
-                    for i in range(len(picks)) if picks[i][3]]
-            mn = min(sims) if sims else 0.0
-            chk("抽检：库内向量与文本重算一致", mn >= 0.99,
-                "抽 %d 条，最小余弦 %.4f" % (len(sims), mn))
-        else:
-            chk("抽检：库内向量与文本重算一致", False, "向量后端不可用，无法抽检")
+        items = [{"rel": r[0], "idx": int(r[1] or 0),
+                  "quote": (r[2] or "")[:40]} for r in picks]
+        cal = calibrate_cites(items)
+        nok = sum(1 for x in cal if x.get("ok"))
+        bads = [x for x in cal if not x.get("ok")][:3]
+        chk("抽检：引用校准通过（引文↔块↔向量）", nok == len(cal),
+            "%d/%d 通过；失败样例：%s" % (nok, len(cal), bads or "无"))
+        coss = [float(x.get("cos") or 0) for x in cal if x.get("cos")]
+        if coss:
+            chk("抽检：库内向量与文本重算一致", min(coss) >= 0.99,
+                "抽 %d 条，最小余弦 %.4f" % (len(coss), min(coss)))
     return {"ok": bool(ok_all), "checks": checks, "n": n}
 
 
@@ -318,7 +611,7 @@ def qa_kb(top_n=8):
         return {"ok": True, "recall": 0.0, "n": 0, "hits": 0, "detail": []}
     step = max(1, len(rows) // max(1, int(top_n)))
     picks = rows[::step][:int(top_n)]
-    hits, detail = 0, []
+    hits, loose, detail = 0, 0, []
     for rel, idx, text in picks:
         q = (text or "").strip()[:60]
         if not q:
@@ -327,14 +620,23 @@ def qa_kb(top_n=8):
             res = kb.search(q, top_k=5)
         except Exception:                                        # noqa: BLE001
             res = []
-        hit = any((r.get("rel") == rel and int(r.get("chunk") or -1) == int(idx or 0))
-                  for r in res) or any(r.get("rel") == rel for r in res)
-        hits += 1 if hit else 0
-        detail.append({"rel": rel, "idx": int(idx or 0), "hit": bool(hit),
+        # 精准判据：要命中**这一块**（rel + 块号都对）才算命中；
+        # 只命中同一篇的别的块记为 loose（参考值，不算命中）。
+        # ⚠️ 不能用 `int(r.get("chunk") or -1)`：块号 0 是 falsy，会被当成 -1 →
+        # 0 号块永远判"没命中"（复核 D5）。
+        chunk_hit = any((r.get("rel") == rel and r.get("chunk") is not None
+                         and int(r.get("chunk")) == int(idx or 0))
+                        for r in res)
+        doc_hit = any(r.get("rel") == rel for r in res)
+        hits += 1 if chunk_hit else 0
+        loose += 1 if (chunk_hit or doc_hit) else 0
+        detail.append({"rel": rel, "idx": int(idx or 0), "hit": bool(chunk_hit),
+                       "doc_hit": bool(doc_hit),
                        "top": (res[0].get("rel") if res else "")})
     n = len(picks)
     return {"ok": hits == n, "recall": round(hits / float(n), 3) if n else 0.0,
-            "n": n, "hits": hits, "detail": detail}
+            "loose_recall": round(loose / float(n), 3) if n else 0.0,
+            "n": n, "hits": hits, "loose_hits": loose, "detail": detail}
 
 
 # =====================================================================
@@ -394,6 +696,10 @@ def run_kb(force=False, trigger="manual"):
             try:
                 r = process_kb_doc(f)
                 processed.append(r)
+                if r.get("error"):
+                    steps.append({"kind": "error", "label": f["rel"],
+                                  "text": "失败：%s" % r["error"], "red": True})
+                    continue
                 steps.append({"kind": "read", "label": f["rel"],
                               "text": "重读 %s：%d 字 → %d 块（%s）" % (
                                   f["rel"], r["chars"], r["chunks"],
@@ -485,8 +791,16 @@ def run_kb(force=False, trigger="manual"):
                "suggest_subagent": bool(sug), "subagent_reason": why,
                "ms": int((time.time() - t0) * 1000),
                "finished_at": time.time()}
+        # 本次有文档没读成（向量化失败等）→ 整体算失败（复核 D2：不许静默成功）
+        failed_docs = [x.get("rel") for x in processed if x.get("error")]
+        res["failed"] = failed_docs
         # 质检也计入 ok（复核 D2b）：召回率 < 60% 不该显示「已更新完毕」
-        ok = bool(ver.get("ok")) and (not qa.get("n") or float(qa.get("recall") or 0) >= 0.6)
+        # 块级召回 ≥60% 算过；块级没到但同篇命中 ≥90% 也放行（相邻块顶掉时仍算找得到）
+        ok = (not failed_docs) and bool(ver.get("ok")) and (
+            not qa.get("n")
+            or float(qa.get("recall") or 0) >= 0.6
+            or float(qa.get("loose_recall") or 0) >= 0.9)
+        res["ok"] = bool(ok)        # 结果里带上成败，调用方（界面 / 测试）不用再猜
         ragstore.job_finish(job, ok, res, "" if ok else "向量核对未通过")
         sandbox_record("kb", trigger, t0, steps,
                        artifacts=[{"type": "report", "title": "深度阅读报告",

@@ -43,10 +43,24 @@ def db_path() -> str:
     return os.path.join(config.data("data"), DB_FILE)
 
 
+def _migrate(c):
+    """老库补列（幂等）：kb_vec 缺 topic/topic_sim/s/e 就 ALTER 补上。"""
+    try:
+        cols = {r[1] for r in c.execute("PRAGMA table_info(kb_vec)").fetchall()}
+        for col, typ in (("topic", "TEXT"), ("topic_sim", "REAL"),
+                         ("s", "INTEGER"), ("e", "INTEGER")):
+            if col not in cols:
+                c.execute("ALTER TABLE kb_vec ADD COLUMN %s %s" % (col, typ))
+        c.commit()
+    except Exception:
+        logger.warning("ragstore 迁移 kb_vec 列失败", exc_info=True)
+
+
 def init_schema(c):
     """建表（幂等）。"""
     try:
         c.executescript(_SCHEMA)
+        _migrate(c)
         c.execute("INSERT OR IGNORE INTO meta(k, v) VALUES('schema_ver', ?)",
                   (str(_SCHEMA_VER),))
         c.commit()
@@ -78,9 +92,28 @@ CREATE TABLE IF NOT EXISTS kb_vec (
     vec BLOB,
     dim INTEGER,
     sha1 TEXT,
-    updated_at REAL
+    updated_at REAL,
+    topic TEXT DEFAULT '',
+    topic_sim REAL DEFAULT 0,
+    s INTEGER,
+    e INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_kb_vec_rel ON kb_vec(rel);
+
+CREATE TABLE IF NOT EXISTS kb_topics (
+    label TEXT PRIMARY KEY,
+    words TEXT,
+    n_chunks INTEGER,
+    centroid BLOB,
+    dim INTEGER,
+    updated_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS kb_topic_memo (
+    sha1 TEXT PRIMARY KEY,
+    topic TEXT,
+    updated_at REAL
+);
 
 CREATE TABLE IF NOT EXISTS kb_files (
     rel TEXT PRIMARY KEY,
@@ -210,14 +243,25 @@ def kb_put_doc(rel: str, doc_id: str, mtime: float, size: int, sha1: str,
         now = time.time()
         if vectors is not None and len(chunks):
             mat = np.asarray(vectors, dtype=np.float32)
+            if len(mat) != len(chunks):
+                # ⚠️ 条数对不上就是「向量串位」——宁可缺向量（verify 会报出来），
+                # 也不能把第 i 个向量安到第 j 块文字上。
+                logger.warning("kb_put_doc %s：向量数 %d ≠ 块数 %d，多余/缺失的块按无向量存",
+                               rel, len(mat), len(chunks))
             for i, ch in enumerate(chunks):
-                txt = ch.get("text", "") if isinstance(ch, dict) else str(ch)
+                if isinstance(ch, dict):
+                    txt = ch.get("text", "")
+                    sv, ev = ch.get("s"), ch.get("e")
+                    tp = ch.get("topic") or ""
+                else:
+                    txt, sv, ev, tp = str(ch), None, None, ""
                 v = mat[i] if i < len(mat) else None
                 c.execute(
-                    "INSERT INTO kb_vec(rel, doc_id, idx, text, vec, dim, sha1, updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO kb_vec(rel, doc_id, idx, text, vec, dim, sha1, updated_at, "
+                    "topic, topic_sim, s, e) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (rel, doc_id, i, txt, pack_vec(v) if v is not None else None,
-                     int(len(v)) if v is not None else 0, sha1_text(txt), now))
+                     int(len(v)) if v is not None else 0, sha1_text(txt), now,
+                     tp, 0.0, sv, ev))
                 n += 1
         c.execute(
             "INSERT OR REPLACE INTO kb_files(rel, doc_id, mtime, size, sha1, n_chunks, "
@@ -249,7 +293,7 @@ def kb_load():
         c = conn()
         with _lock:
             rows = c.execute(
-                "SELECT rel, doc_id, idx, text, vec, dim FROM kb_vec "
+                "SELECT rel, doc_id, idx, text, vec, dim, topic, s, e FROM kb_vec "
                 "ORDER BY rel, idx").fetchall()
     except Exception:
         logger.debug("kb_load 失败", exc_info=True)
@@ -257,9 +301,10 @@ def kb_load():
     if not rows:
         return [], None, {}
     chunks, vecs = [], []
-    for rel, doc_id, idx, text, blob, dim in rows:
+    for rel, doc_id, idx, text, blob, dim, topic, sv, ev in rows:
         chunks.append({"doc_id": doc_id, "rel": rel, "idx": idx or 0,
-                       "text": text or ""})
+                       "text": text or "", "topic": topic or "",
+                       "s": sv, "e": ev})
         if blob:
             vecs.append(unpack_vec(blob))
         else:
@@ -300,6 +345,86 @@ def kb_replace_all(chunks: list, vectors, files: dict) -> None:
             c.commit()
     except Exception:
         logger.warning("kb_replace_all 写 SQLite 失败（不影响内存索引）", exc_info=True)
+
+
+def kb_topics_load() -> dict:
+    """读回类别中心：{label: {"words","n_chunks","centroid"(np|None)}}。"""
+    try:
+        c = conn()
+        with _lock:
+            rows = c.execute(
+                "SELECT label, words, n_chunks, centroid FROM kb_topics").fetchall()
+    except Exception:
+        logger.debug("kb_topics_load 失败", exc_info=True)
+        return {}
+    out = {}
+    for lb, words, n, blob in rows:
+        out[lb] = {"words": words or "", "n_chunks": int(n or 0),
+                   "centroid": unpack_vec(blob) if blob else None}
+    return out
+
+
+def kb_topic_memo() -> dict:
+    """读回「块文本指纹 → 归类标签」记忆：{sha1: label}。"""
+    try:
+        c = conn()
+        with _lock:
+            rows = c.execute("SELECT sha1, topic FROM kb_topic_memo").fetchall()
+    except Exception:
+        logger.debug("kb_topic_memo 读取失败", exc_info=True)
+        return {}
+    return {r[0]: r[1] for r in rows if r[0] and r[1]}
+
+
+def kb_topic_memo_save(pairs) -> None:
+    """整表重写归类记忆（只保留当前库里还存在的块，不无限增长）。"""
+    try:
+        c = conn()
+        now = time.time()
+        with _lock:
+            c.execute("DELETE FROM kb_topic_memo")
+            for sha, lb in (pairs or []):
+                if sha and lb:
+                    c.execute("INSERT OR REPLACE INTO kb_topic_memo(sha1, topic, updated_at) "
+                              "VALUES(?,?,?)", (sha, lb, now))
+            c.commit()
+    except Exception:
+        logger.warning("kb_topic_memo_save 失败", exc_info=True)
+
+
+def kb_set_topics(chunks: list, labels: list, centers: dict, words: dict) -> int:
+    """把归类结果写回 kb_vec.topic / topic_sim，并重建 kb_topics（类中心 + 代表词）。"""
+    try:
+        c = conn()
+        now = time.time()
+        with _lock:
+            for i, ch in enumerate(chunks):
+                lb = labels[i].get("label") if i < len(labels) else ""
+                sim = float(labels[i].get("sim") or 0) if i < len(labels) else 0.0
+                c.execute("UPDATE kb_vec SET topic=?, topic_sim=? WHERE rel=? AND idx=?",
+                          (lb or "", sim, ch.get("rel") or "", int(ch.get("idx") or 0)))
+            cnt = {}
+            for x in labels:
+                cnt[x.get("label")] = cnt.get(x.get("label"), 0) + 1
+            c.execute("DELETE FROM kb_topics")
+            for lb, cv in (centers or {}).items():
+                if int(cnt.get(str(lb), 0)) <= 0:
+                    continue            # 0 块的空类不入表（否则残留词会顶在代表词里，D11）
+                if (isinstance(cv, (tuple, list)) and len(cv) == 2
+                        and not isinstance(cv[0], (int, float))):
+                    cv = cv[0]          # 带权形式 (向量, 块数) → 取向量
+                arr = np.asarray(cv, dtype=np.float32) if cv is not None else None
+                c.execute(
+                    "INSERT OR REPLACE INTO kb_topics(label, words, n_chunks, centroid, "
+                    "dim, updated_at) VALUES(?,?,?,?,?,?)",
+                    (str(lb), (words or {}).get(lb, ""), int(cnt.get(lb, 0)),
+                     pack_vec(arr) if arr is not None else None,
+                     int(arr.shape[0]) if arr is not None else 0, now))
+            c.commit()
+        return len(labels)
+    except Exception:
+        logger.warning("kb_set_topics 失败", exc_info=True)
+        return 0
 
 
 def kb_stats() -> dict:
