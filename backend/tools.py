@@ -1800,6 +1800,7 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
         #   —— 和 spawn_subagents 同一个闸：协同关掉就不暴露。
         schemas.append(_MEET_SUB_SCHEMA)      # meet_subagents：主动召集子智能体开会
         schemas.append(_REVISE_SUB_SCHEMA)    # revise_subagent：任务中微调某个子智能体
+        schemas.append(_TELL_SUB_SCHEMA)      # tell_subagent：主智能体→子智能体 递信息/提问
         schemas.append(_ADD_WORK_SCHEMA)      # add_work：给 1~N 个子智能体派新活（单人也能派）
         # ★ 2026-12-22（用户要求）：主智能体巡视 + 调整把关编制（同样只在协同开时暴露）
         schemas.append(_PATROL_SCHEMA)        # patrol_subagents：巡视全员 / 负载 / 告警 / 进行中的会
@@ -3811,6 +3812,29 @@ _REVISE_SUB_SCHEMA = {
     },
 }
 
+_TELL_SUB_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "tell_subagent",
+        "description": (
+            "【主智能体 → 子智能体 主动交流】给某个在岗子智能体递一条信息 / 问他一句"
+            "（不是改他的任务 —— 改任务用 revise_subagent）。\n"
+            "· 什么时候该用：要把自己掌握的资料 / 结论 / 约束分享给他、提醒他一个坑、"
+            "或者问他进展 / 缺什么 / 需要什么内容 —— 直接跟他说，不用另开会。\n"
+            "· 生效方式：在跑的员工下一次调完工具就能看到「主智能体跟你说：…」，它可用 tell_main 回你；"
+            "不在跑的员工记进指令队列，下次派活时生效。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "要跟哪个子智能体说话（填名字）"},
+                "message": {"type": "string", "description": "要跟他说的话：分享的信息 / 提问"},
+            },
+            "required": ["name", "message"],
+        },
+    },
+}
+
 _ADD_WORK_SCHEMA = {
     "type": "function",
     "function": {
@@ -4010,6 +4034,14 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         # 任务中微调某个子智能体的工作（新分工进名册 + 指令队列，同名员工下一轮生效）
         from . import subagent as _subagent_revise
         return _subagent_revise.revise(arguments, context, ui_events)
+    if name == "tell_subagent":
+        # ★ 2026-12-31：主智能体 → 子智能体 主动交流（递信息 / 提问，不改任务）
+        # ★ 2026-12-31 复核修复：dispatch 兜底守卫 —— 子智能体不许调它（会以「主智能体」名义
+        #   写群 + 给同伴下 directive，等于冒充主智能体）；找同伴请用 tell_peer。
+        if isinstance((context or {}).get("subagent") if isinstance(context, dict) else None, dict):
+            return "子智能体不能调用 tell_subagent（主智能体专用）；找同伴请用 tell_peer。"
+        from . import subagent as _subagent_tell
+        return _subagent_tell.tell_subagent(arguments, context, ui_events)
     if name == "add_work":
         # 给 1~N 个子智能体派新活（单人也能派）
         from . import subagent as _subagent_addwork

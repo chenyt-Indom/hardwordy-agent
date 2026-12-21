@@ -449,6 +449,17 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         #   也不洗在岗名单（被 @ 的员工必须留在岗）。
         #   ⚠️ 但若上一轮已经跑完（没有员工在跑），@ 了人只是新任务的抬头 →
         #      仍走正常判定：无关的照常撤下（prune_active 会因「名字命中 +10」把被 @ 的人留下）。
+        # ★ 2026-12-31（用户要求）：**子智能体在跑时，老板在协作室发话一律不打断** ——
+        #   原来只有「@ 了人」才按中途调整处理；没 @ 人时若判成新任务会走 prune_active
+        #   → _bump_gen → 在跑的员工线程立刻停手（= 被打断）。现在只要还有员工在跑，
+        #   一律 mid=True：不洗名单、不 bump gen，只把新要求转达（whisper）给在岗员工。
+        if not mid:
+            try:
+                from . import subagent as _sa_run0
+                if _sa_run0.active_runs() > 0:
+                    mid = True
+            except Exception:                               # noqa: BLE001
+                logger.debug("collab_room 判断子智能体是否在跑失败", exc_info=True)
         if not mid and _ms0:
             try:
                 from . import subagent as _sa_run

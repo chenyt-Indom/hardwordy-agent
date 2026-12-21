@@ -45,7 +45,10 @@ TOOL_NAME = "spawn_subagents"
 #   add_work）**只给主智能体用** —— 子智能体不许调用（add_work 会变成嵌套派活，
 #   revise_subagent 会让员工改同伴的任务）；子智能体之间的开会走它自己的 meet。
 _BLOCKED = {"spawn_subagents", "meet_subagents", "revise_subagent", "add_work",
-            "patrol_subagents", "adjust_staff"}
+             "patrol_subagents", "adjust_staff",
+             # ★ 2026-12-31（独立复核发现）：tell_subagent 以「主智能体」名义写群 + 下 directive，
+             #   子智能体若能调 = 冒充主智能体给同伴下指令 → 只许主智能体用（找同伴用 tell_peer）
+             "tell_subagent"}
 
 # =====================================================================
 # 2026-12-22（用户要求）：员工「偷听」用户中途指令 + 员工主动找主智能体对话
@@ -55,6 +58,64 @@ _BLOCKED = {"spawn_subagents", "meet_subagents", "revise_subagent", "add_work",
 _WHISPERS = []
 _WHISPER_LOCK = threading.Lock()
 _RUNS = {"active": 0}
+
+# ★ 2026-12-31（用户要求）：**主智能体收尾要断后** —— 本轮派生的所有后台线程
+#   （开会发言 / 质检员 / 中途巡检 / 分组监督员）都登记在这里，收尾时统一 join，
+#   不留「还在跑、还在写协作室」的孤儿线程。
+#   用法：派生后台线程一律走 _spawn_child(target, args, label)，收尾调 _drain_children()。
+_CHILD_THREADS = []
+_CHILD_LOCK = threading.Lock()
+
+
+def _spawn_child(target, args=(), label=""):
+    """派生一个受管理的后台线程（收尾时 _drain_children 会等它结束）。"""
+    lb = str(label or getattr(target, "__name__", "task"))
+    t = threading.Thread(target=target, args=tuple(args or ()), daemon=True,
+                         name="sub-" + lb)
+    with _CHILD_LOCK:
+        _CHILD_THREADS.append((t, lb))
+        for x in list(_CHILD_THREADS):
+            if x[0] is not t and x[0].ident is not None and not x[0].is_alive():
+                try:
+                    _CHILD_THREADS.remove(x)
+                except ValueError:
+                    continue
+    t.start()
+    return t
+
+
+def _drain_children(timeout=25.0):
+    """断后收尾：等所有派生线程结束（最多 timeout 秒）。返回 (未结束名列表, 已结束数)。"""
+    left, done = [], 0
+    # ★ 2026-12-31 修（独立复核员 FAIL）：入口只取**还活着的**线程 —— 上一批残留的
+    #   已结束条目先清掉，不许把它们算进本批的「断后：N 条已全部结束」。
+    with _CHILD_LOCK:
+        for x in list(_CHILD_THREADS):
+            if not x[0].is_alive():
+                try:
+                    _CHILD_THREADS.remove(x)
+                except ValueError:
+                    continue
+        items = [x for x in _CHILD_THREADS if x[0].is_alive()]
+    deadline = time.time() + max(0.0, float(timeout))
+    for t, lb in items:
+        try:
+            if t.is_alive():
+                t.join(timeout=max(0.0, deadline - time.time()))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("join 派生线程失败", exc_info=True)
+        if t.is_alive():
+            left.append(lb)
+        else:
+            done += 1
+    with _CHILD_LOCK:
+        for x in items:
+            if not x[0].is_alive():
+                try:
+                    _CHILD_THREADS.remove(x)
+                except ValueError:
+                    continue
+    return left, done
 
 
 # =====================================================================
@@ -231,6 +292,29 @@ _MEET_SCHEMA = {
                              "description": "关键步骤 / 关键改变 → true：会议结论自动请示主智能体"},
             },
             "required": ["topic"],
+        },
+    },
+}
+
+
+# ★ 2026-12-31（用户要求）：子智能体之间**自由交流信息**（不只是开会定方案）——
+#   向同伴要内容 / 问进展 / 分享自己的发现，对方当场回一句。
+_TELL_PEER_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "tell_peer",
+        "description": ("直接找同伴说话（不是开会定方案，是交流内容）：向他要材料 / 数据 / 结论，"
+                        "问他做到哪了，或者把你手上的信息分享给他。对方会当场回你一句（≤80 字），"
+                        "这条信息同时进他的收件箱。to 填同伴名字（可多个）。"),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "array", "items": {"type": "string"},
+                       "description": "找谁：同伴名字（可多个）"},
+                "message": {"type": "string",
+                            "description": "你要说的话：要什么内容 / 问什么 / 分享什么"},
+            },
+            "required": ["to", "message"],
         },
     },
 }
@@ -1053,9 +1137,8 @@ def main_meet(arguments, context, ui_events=None) -> str:
         def _run_one(m, _h=_hist):
             says[m["name"]] = _speak(m, _h)
 
-        _ths = [threading.Thread(target=_run_one, args=(m,), daemon=True) for m in members]
-        for _t in _ths:
-            _t.start()
+        _ths = [_spawn_child(_run_one, (m,), label="开会:%s" % (m.get("name") or ""))
+                for m in members]
         for _t in _ths:
             _t.join(timeout=40)
         for m in members:
@@ -1160,6 +1243,42 @@ def revise(arguments, context, ui_events=None) -> str:
            if live else
            "它当前不在跑（待机）：新分工已写进名册，下次给它派活（add_work / spawn_subagents）时生效。")
     return "已微调「%s」（角色：%s）：%s\n生效方式：%s" % (name, role, text, how)
+
+
+def tell_subagent(arguments, context, ui_events=None) -> str:
+    """★ 2026-12-31（用户要求）：主智能体 → 子智能体 主动交流（分享信息 / 提问）。
+
+    和 revise_subagent 的区别：revise = 改他的任务；tell_subagent = 递一条信息 / 问他一句。
+    在跑的员工下一次调完工具就能看到「主智能体跟你说：…」，可以按 tell_main 回你。
+    """
+    if _collab_off():
+        return _collab_blocked("tell_subagent")
+    args = arguments if isinstance(arguments, dict) else {}
+    name = clip_text(args.get("name") or args.get("who") or args.get("to") or "", 40)
+    msg = clip_text(args.get("message") or args.get("text") or args.get("content") or "", 400)
+    if not name:
+        return "[tell_subagent] 缺少 name：要跟哪个子智能体说话。"
+    if not msg:
+        return "[tell_subagent] 缺少 message：要跟他说什么。"
+    try:
+        from . import collab_room as _cr_t
+        _cr_t.post("主智能体", "协调", "→ 对「%s」说：%s" % (name, clip_text(msg, 300)),
+                   kind="dm", to=name)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("tell_subagent 写协作室失败", exc_info=True)
+    push_directive(name, "主智能体跟你说（信息 / 提问，不是改任务）：" + msg)
+    _ui_emit(context if isinstance(context, dict) else {}, ui_events, {
+        "type": "subagent", "id": "tell-main-%s" % name, "name": "主智能体 · 协调",
+        "role": "协调员", "state": "run",
+        "text": "对「%s」说：%s" % (name, clip_text(msg, 200)), "coord": True})
+    try:
+        live = name in (live_subs() or [])
+    except Exception:                                       # noqa: BLE001
+        live = False
+    return ("已跟「%s」说：%s\n生效方式：%s"
+            % (name, msg,
+               "它在跑 —— 下一次调完工具就会看到这条，它可以按 tell_main 回你。"
+               if live else "它当前不在跑 —— 已记进指令队列，下次派活时生效。"))
 
 
 def add_work(arguments, context, ui_events=None) -> str:
@@ -1674,6 +1793,66 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             logger.debug("tell_main 回写失败", exc_info=True)
         return "【主智能体的回复（授权 / 修正 —— 按它执行）】" + reply
 
+    # ★ 2026-12-31（用户要求）：子智能体之间**自由交流信息**（不只是开会定方案）——
+    #   要内容 / 问进展 / 分享发现 → 调 tell_peer，对方当场回一句；这条同时进对方收件箱。
+    def _tell_peer(spec, to_names, msg):
+        if not _alive(spec.get("name")):
+            return "（该员工已被撤下，不再发言）"
+        t = clip_text(msg, 400)
+        if not t:
+            return "（tell_peer：没有给 message）"
+        names = to_names if isinstance(to_names, (list, tuple)) else [to_names]
+        peers = []
+        for nm in names:
+            k = _match_key(nm, specs)
+            if k and k != spec["key"] and all(p["key"] != k for p in peers):
+                peers.append(spec_by_key[k])
+        if not peers:
+            return ("（tell_peer：没找到你说的同伴；同批伙伴有：%s）"
+                    % ("、".join(s["name"] for s in specs if s["key"] != spec["key"])[:200] or "无"))
+        out = []
+        for p in peers:
+            try:
+                with lock:
+                    inboxes.setdefault(p["key"], []).append({
+                        "from": spec["name"], "text": t, "t": time.time()})
+            except Exception:                               # noqa: BLE001
+                logger.debug("tell_peer 投递收件箱失败", exc_info=True)
+            rep = ""
+            try:
+                from . import deepseek_client as _ds
+                _sys = ("你是子智能体「%s」（%s）。同伴「%s」直接来问你 / 给你分享信息。"
+                        "请当场回一句：你要的内容 / 你的进展 / 你的看法（≤80 字，不要 Markdown）。"
+                        % (p["name"], p.get("role") or "成员", spec["name"]))
+                _ut = ("【同伴「%s」说】%s\n【你的分工】%s（交付：%s）\n请回复他。"
+                       % (spec["name"], t, clip_text(p["task"], 160),
+                          clip_text(p.get("deliverable") or "-", 60)))
+                _acc = []
+                for _k, _v in _ds.chat_stream_with_tools(
+                        [{"role": "user", "content": _ut}], _DEFAULT_MODEL, api_key, [],
+                        lambda _n, _a: "（回同伴一句话不需要调用工具）",
+                        max_rounds=1, temperature=0.3, max_tokens=220, thinking=False,
+                        system_prompt=_sys,
+                        should_stop=stop_cb if callable(stop_cb) else None):
+                    if _k == "content" and _v:
+                        _acc.append(str(_v))
+                rep = clip_text("".join(_acc), 300)
+            except Exception:                               # noqa: BLE001
+                logger.debug("tell_peer 对方回复失败", exc_info=True)
+            if not rep:
+                rep = "（对方没回上；信息已放进他的收件箱，他下一步会看到）"
+            try:
+                _room(spec["name"], spec.get("role") or "成员",
+                      "→ 对「%s」说：%s" % (p["name"], clip_text(t, 200)),
+                      kind="dm", to=p["name"], color=spec.get("color") or "")
+                _room(p["name"], p.get("role") or "成员",
+                      "→ 回「%s」：%s" % (spec["name"], clip_text(rep, 200)),
+                      kind="dm", to=spec["name"], color=p.get("color") or "")
+            except Exception:                               # noqa: BLE001
+                logger.debug("tell_peer 写协作室失败", exc_info=True)
+            out.append("【%s 回你】%s" % (p["name"], rep))
+        return "【已和同伴直接交流】\n" + "\n".join(out)
+
     # ★ 2026-12-24（用户要求）：子智能体之间可以随时开会（主智能体可以不在场）——
     #   任意两个 / 多个智能体都能协同开会交流；涉及关键步骤 / 关键改变 → ask_main=true
     #   会议结论自动请示主智能体。
@@ -1739,9 +1918,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             except Exception:                               # noqa: BLE001
                 logger.debug("子智能体开会同伴发言失败", exc_info=True)
 
-        _ths = [threading.Thread(target=_peer_say, args=(p,), daemon=True) for p in peers]
-        for _t in _ths:
-            _t.start()
+        _ths = [_spawn_child(_peer_say, (p,), label="同伴会:%s" % p["name"]) for p in peers]
         for _t in _ths:
             _t.join(timeout=40)
         _all = [host] + [p["name"] for p in peers]
@@ -2539,9 +2716,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         try:
             if not content or len(str(content).strip()) < 30:
                 return
-            _t = threading.Thread(target=_qc_check, args=(spec, stage, content), daemon=True)
+            _t = _spawn_child(_qc_check, (spec, stage, content),
+                              label="质检:%s" % (spec.get("name") or ""))
             _QC_THREADS.append(_t)
-            _t.start()
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 质检员线程启动失败", exc_info=True)
 
@@ -2808,6 +2985,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 return _tell_main(spec, _ta.get("message") or _ta.get("text")
                                   or _ta.get("say") or "")
             # ★ 2026-12-24（用户要求）：子智能体之间开会（主智能体可以不在场）
+            # ★ 2026-12-31（用户要求）：子智能体之间直接交流信息（不是开会定方案）
+            if tname == "tell_peer":
+                _ta = targs if isinstance(targs, dict) else {}
+                return _tell_peer(spec, _ta.get("to") or _ta.get("name") or [],
+                                  _ta.get("message") or _ta.get("text") or "")
             if tname == "meet":
                 _ta = targs if isinstance(targs, dict) else {}
                 _wm = _ta.get("with") or _ta.get("participants") or _ta.get("members") or []
@@ -2863,8 +3045,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                       kind="step", color=spec.get("color") or "")
                 if mid_n["n"] < 4 and len(_st) >= 60:
                     mid_n["n"] += 1
-                    threading.Thread(target=_mid_check, args=(spec, _step),
-                                     daemon=True).start()
+                    _spawn_child(_mid_check, (spec, _step),
+                                 label="中途质检:%s" % (spec.get("name") or ""))
                 # ★ 2026-12-26（用户要求）：刚有产出就及时质检 —— 一调产出类工具（文档/表格/
                 #   PPT/图片…），质检员马上看一眼效果（完整性 / 美观 / 排版 / 水印广告），
                 #   每个子智能体最多自动质检 3 次，不阻塞员工。
@@ -2950,6 +3132,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         pl.append("· 你有自己的想法 / 拿不准 / 想改做法 → 调 tell_main 跟主智能体说一句，"
                   "主智能体会当场回复（授权 / 修正 / 补充约束），你按它的回复执行 ——"
                   "最终执行听主智能体的，但你可以主动提想法。")
+        pl.append("· **需要同伴手上的内容 / 数据 / 结论，或想把自己的发现分享给同伴** → "
+                  "调 tell_peer（to=同伴名字，可多个）：对方当场回你一句，这条信息也会进他的收件箱 —— "
+                  "不用等开会，直接交流。")
         pl.append("· 需要和同伴对齐风格 / 内容 / 分工 / 做法 → 调 meet 开会："
                   "「with」填同伴名字（可多个，主智能体不在场也行）；"
                   "「with」留空 = 找主智能体开会。")
@@ -3026,6 +3211,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             for kind, val in _ds.chat_stream_with_tools(
                     msgs, spec["model"], api_key,
                     schemas_for(tool_schemas, spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA,
+                                                               _TELL_PEER_SCHEMA,
                                                                _PROPOSE_SCHEMA, _BLOCKER_SCHEMA], _exec,
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
                     max_tokens=8192, thinking=True,
@@ -3265,9 +3451,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             except Exception:                               # noqa: BLE001
                 logger.debug("分组监督员审核失败", exc_info=True)
 
-        _ths = [threading.Thread(target=_one, args=(grp,), daemon=True) for grp in _RVG]
-        for _t in _ths:
-            _t.start()
+        _ths = [_spawn_child(_one, (grp,), label="监督:%s" % (grp.get("name") or ""))
+                for grp in _RVG]
         for _t in _ths:
             _t.join(timeout=90)
         return outs
@@ -3520,6 +3705,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 等待质检员超时", exc_info=True)
 
+    # ★ 2026-12-31（用户要求）：**主智能体断后收尾** —— 收尾前把本轮派生的后台线程
+    #   （质检员 / 开会发言 / 中途巡检 / 分组监督员）全部等干净，不留孤儿线程。
+    _left_thr, _done_thr = _drain_children(timeout=20.0)
+    if _left_thr:
+        notes.append("断后：仍有 %d 条后台线程没结束（%s）—— 已放弃等待（都是 daemon，"
+                     "不会再往协作室写结论）" % (len(_left_thr), "、".join(_left_thr[:5])))
+
     results_list = []
     for sp in specs:
         r = results.get(sp["key"])
@@ -3567,6 +3759,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     if n_rev:
         head += "，审核打回重做 %d" % n_rev
     head += "）"
+    if _left_thr:
+        head += "｜断后：%d 条后台线程已结束，%d 条超时未结束（%s）" % (
+            _done_thr, len(_left_thr), "、".join(_left_thr[:5]))
+    else:
+        head += "｜断后：%d 条后台线程已全部结束" % _done_thr
     parts = [head]
     if _aborted:
         parts.append("（注意：本轮中途被中止 —— 用户点了停止或来了新任务；"
