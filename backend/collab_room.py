@@ -558,8 +558,9 @@ def on_user_task(text: str, mid: bool = False) -> dict | None:
         #   ⚠️ 只在「是任务」或「@ 了人」时才回 —— 闲聊 / 追问（「你好」「继续」）不刷屏。
         try:
             _ms = mention_names(t)
-            if tr.get("need") or _ms or picked:
-                ack_mentions(t, _ms or None)
+            # ★ 2026-12-31（用户要求）：中途指令（mid）没 @ 人 → 全体在岗员工 + 主智能体回「收到！」
+            if mid or tr.get("need") or _ms or picked:
+                ack_mentions(t, _ms or None, all_active=bool(mid and not _ms))
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room ack_mentions 失败", exc_info=True)
         with _HANDLED_LOCK:
@@ -805,8 +806,11 @@ def relevant_members(text: str) -> list:
     return hit
 
 
-def respond(text: str, mentions=None) -> list:
+def respond(text: str, mentions=None, all_active: bool = False) -> list:
     """老板在群里发话 → 让**在岗且相关**的员工回一句「收到！」。返回响应者名单。
+
+    ★ 2026-12-31（用户要求）：all_active=True（老板中途发指令、没 @ 人）→
+      **全体在岗员工 + 主智能体**都回「收到！」（指令也是发给全体的）。
 
     2026-12-22（用户要求）：
     · 一开始只有主智能体；没在岗的旧员工不介入、不回「收到！」；
@@ -829,6 +833,9 @@ def respond(text: str, mentions=None) -> list:
             add_active(nm)                      # 被老板点名 → 招进来
             if nm not in out:
                 out.append(nm)
+    elif all_active:
+        # ★ 2026-12-31（用户要求）：老板中途发指令没 @ 人 → 全体在岗员工 + 主智能体
+        out = [n for n in act if n]
     else:
         # 只在「在岗员工」里挑相关的；不在岗的旧员工不打扰
         rel = relevant_members(text)
@@ -848,7 +855,7 @@ def respond(text: str, mentions=None) -> list:
 _LAST_ACK = {"text": "", "t": 0.0}
 
 
-def ack_mentions(text: str, mentions=None) -> list:
+def ack_mentions(text: str, mentions=None, all_active: bool = False) -> list:
     """去重版 respond：同一条消息 15 秒内只回一次（协作室发送 + 主对话入口都会触发）。"""
     key = _clip(text, 300)
     now = time.time()
@@ -859,7 +866,7 @@ def ack_mentions(text: str, mentions=None) -> list:
     _LAST_ACK["text"] = key
     _LAST_ACK["t"] = now
     try:
-        return respond(key, mentions)
+        return respond(key, mentions, all_active=all_active)
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room respond 失败", exc_info=True)
         return []

@@ -3793,7 +3793,20 @@ def api_sandbox_room_send(payload: dict = Body(...)):
     # ★ 2026-12-22（用户要求）：走「主智能体先思考有没有关 → 按需招人 → 相关者才回收到」，
     #   不再无条件全员回「收到！」（on_user_task 内部 15 秒去重，主对话入口再调也不会重复）
     tr = collab_room.on_user_task(text, mid=mid)
+    # ★ 2026-12-31（用户要求）：任务在跑时老板在协作室发指令 → **不打断当前轮**，
+    #   直接定向转达给在岗员工偷听（@ 了谁只给谁；没 @ / @全员 = 全体在岗员工 + 主智能体）；
+    #   主智能体在下一轮工具轮开头会被注入「老板刚说的」（见 _BOSS_WHISPER_SEEN，本地/云两条通道都接了）。
+    _steered = []
+    try:
+        from . import subagent as _sa_w
+        if mid or _sa_w.active_runs() > 0:
+            _tgt = [n for n in (mentions or []) if n]
+            _sa_w.whisper(text, names=(_tgt or None))
+            _steered = _tgt or ["在岗全员"]
+    except Exception:                                       # noqa: BLE001
+        logger.debug("room/send 定向转达失败", exc_info=True)
     return {"ok": True, "item": rec, "mentions": mentions, "triage": tr,
+            "steered": _steered,
             "active": collab_room.active_members()}
 
 
@@ -8883,6 +8896,15 @@ def _ollama_loaded_models() -> set:
         return set()
 
 
+# ★ 2026-12-31 补（独立复核发现）：主智能体「上次真的读过老板中途指令」的时刻。
+#   原来每来一次请求就重置成 time.time() —— 老板在「最终答复流式输出」期间发来的指令，
+#   这一轮已经没有下一轮可注入，下一轮又被重置成当前时刻 → 指令永久丢失。
+#   改成模块级：记「上次实际注入的时间」，没读过的下一轮还会补读到（本地 / 云两条通道共用）。
+#   ⚠️ 2026-12-31 再补（独立复核指出）：按 session 分开记 —— 全局单值会让 A 会话的
+#      老板指令被 B 会话消费掉（多会话并发时串扰）。{session: 上次读到的时刻}
+_BOSS_WHISPER_SEEN: dict = {}
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest,
                x_image_key: str = Header(default=""),
@@ -8952,9 +8974,11 @@ async def chat(req: ChatRequest,
                     "表格里的名字与人数必须跟上面这份清单**完全一致、不多不少**"
                     "（含主智能体·协调 那一行；作用发挥得早的员工也要写上）。")
             # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到（下一次调完工具就看到）
+            # ★ 2026-12-31 补：这条只是「用户消息回声」→ for_main=False（不注入回主智能体，
+            #   否则每轮会把用户原话当成「老板中途指令」重复注入一遍）
             try:
                 from . import subagent as _sa_wh
-                _sa_wh.whisper(_ut_room)
+                _sa_wh.whisper(_ut_room, for_main=False)
             except Exception:
                 logger.debug("subagent whisper 失败", exc_info=True)
     except Exception:
@@ -9875,6 +9899,10 @@ async def chat(req: ChatRequest,
         #   用户要求「后续波次能读到前面波次的结论」：第 1 批查数据、第 2 批写大纲/成品时，
         #   第 2 批的子智能体能从进度板看到第 1 批得出的结论。
         _turn_board: dict = {}
+        # ★ 2026-12-31（用户要求）：老板在协作室发的中途指令（不打断）——
+        #   每轮工具轮开头看一眼有没有新指令，有就注入。
+        #   ⚠️ 2026-12-31 补：读到的时刻记在模块级 _BOSS_WHISPER_SEEN —— **不能每轮重置**，
+        #     否则「最终答复流式输出」期间来的指令这一轮读不到、下一轮又被重置 → 永久丢失。
         for _round in range(_max_rounds):
             # ★★ 每轮开头先看有没有被终止。用户点终止时后台可能正卡在工具里，
             #   工具一跑完就会走到这里；不检查的话它还会再调一次模型、再跑一轮工具。
@@ -9882,6 +9910,25 @@ async def chat(req: ChatRequest,
                 logger.warning("[stop] 已终止，不再继续（第 %d 轮）", _round)
                 yield json.dumps({"note": "已终止：不再继续调用模型。"}) + "\n"
                 break
+            # ★ 2026-12-31（用户要求）：老板在协作室发来中途指令 → **不打断当前轮**，
+            #   在下一轮工具轮开头注入「老板刚说的」，按新要求调整（并先开会对齐）。
+            try:
+                from . import subagent as _sa_bw
+                _bsk = session or ""
+                _bw = _sa_bw.whispers_since(_BOSS_WHISPER_SEEN.get(_bsk, 0.0), name="主智能体")
+                if _bw:
+                    _BOSS_WHISPER_SEEN[_bsk] = max(float(x.get("t") or 0) for x in _bw)
+                    working.append({"role": "user", "content": (
+                        "（系统提示）老板刚在协作室发来中途指令（**没有打断你**，接着干就行）：\n"
+                        + "\n".join("· " + str(x.get("text") or "") for x in _bw[-3:])
+                        + "\n请按老板的最新要求调整做法（已完成的部分不要推翻重做）；"
+                          "先召集在岗员工开会（meet_subagents，rounds≥2）对齐新要求，"
+                          "再按新分工继续干；收尾时确认全部子智能体线程都已结束。")})
+                    yield json.dumps({"note": (
+                        "收到老板在协作室的新指令（不打断），下一轮按新要求调整并开会对齐。")},
+                        ensure_ascii=False) + "\n"
+            except Exception:                                   # noqa: BLE001
+                logger.debug("老板中途指令注入失败", exc_info=True)
             # ★ 时间预算：轮次管不住"一轮很慢"的情况（读大文件、跑长脚本），
             #   所以再加一道墙钟上限。超了就收尾，但**不做静默退出**。
             if _round > 0 and (time.time() - _t_start) > _budget_s:
@@ -10458,6 +10505,25 @@ async def chat(req: ChatRequest,
                         "aspect 按用途给 9:16 / 16:9 / 1:1）；要现成真实照片 → web_image_search。"
                         "不要复述、不要再问、也不要解释，直接调用。")})
                     continue
+                # ★ 2026-12-31 补（独立复核发现）：最终答复流式输出期间老板刚发来的指令，
+                #   别等下一次对话才补 —— 这里看一眼：有新指令就再来一轮（下一轮开头会注入它）。
+                try:
+                    from . import subagent as _sa_bw2
+                    if (bool(_sa_bw2.whispers_since(
+                            _BOSS_WHISPER_SEEN.get(session or "", 0.0), name="主智能体"))
+                            and _round + 1 < _max_rounds):
+                        # 撤回这一轮已经流出去的正文（同「要图没画」那几个退回一轮的做法），
+                        # 免得旧答复和新答复叠在一起
+                        if len(final_text) > _round_text0:
+                            final_text = final_text[:_round_text0]
+                            yield json.dumps({"message": {"content_reset": True}},
+                                             ensure_ascii=False) + "\n"
+                        yield json.dumps({"note": (
+                            "收到老板在协作室的新指令（不打断），按新要求调整并开会对齐。")},
+                            ensure_ascii=False) + "\n"
+                        continue
+                except Exception:                               # noqa: BLE001
+                    logger.debug("老板中途指令补查失败", exc_info=True)
                 break  # 本轮无工具调用，得到最终答复
 
             # ---------- 执行工具（Agent loop）----------
@@ -12692,9 +12758,10 @@ async def chat_deepseek(req: ChatRequest,
                     "表格里的名字与人数必须跟上面这份清单**完全一致、不多不少**"
                     "（含主智能体·协调 那一行；作用发挥得早的员工也要写上）。")
             # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到
+            # ★ 2026-12-31 补：同本地通道 —— 这条只是「用户消息回声」→ for_main=False
             try:
                 from . import subagent as _sa_wh
-                _sa_wh.whisper(_ut_room)
+                _sa_wh.whisper(_ut_room, for_main=False)
             except Exception:
                 logger.debug("subagent whisper 失败", exc_info=True)
     except Exception:
@@ -13008,6 +13075,28 @@ async def chat_deepseek(req: ChatRequest,
             def put_nowait(self, msg):
                 q.put(("ui", msg))
 
+        def _ds_steer() -> str:
+            """★ 2026-12-31 补（独立复核发现）：云端通道的「老板中途指令」——
+            读 whispers_since（上次实际注入时刻起），有就返回要注入的一段系统提示。
+            原来这段只写在本地 /api/chat 主循环里，切到 DeepSeek 模型时主智能体收不到。
+            """
+            try:
+                from . import subagent as _sa_st
+                _bsk2 = session or ""
+                _w = _sa_st.whispers_since(_BOSS_WHISPER_SEEN.get(_bsk2, 0.0),
+                                           name="主智能体")
+                if not _w:
+                    return ""
+                _BOSS_WHISPER_SEEN[_bsk2] = max(float(x.get("t") or 0) for x in _w)
+                return ("（系统提示）老板刚在协作室发来中途指令（**没有打断你**，接着干就行）：\n"
+                        + "\n".join("· " + str(x.get("text") or "") for x in _w[-3:])
+                        + "\n请按老板的最新要求调整做法（已完成的部分不要推翻重做）；"
+                          "先召集在岗员工开会（meet_subagents，rounds≥2）对齐新要求，"
+                          "再按新分工继续干；收尾时确认全部子智能体线程都已结束。")
+            except Exception:                               # noqa: BLE001
+                logger.debug("云端老板中途指令读取失败", exc_info=True)
+                return ""
+
         def worker() -> None:
             ui_events: list = []                 # tools.dispatch 往里追加 UI 事件
             try:
@@ -13078,7 +13167,9 @@ async def chat_deepseek(req: ChatRequest,
                         guard=_ds_guard_factory(last_user),
                         # ★ 2026-11-23：每轮开头 / 每收到一片都查这个令牌，
                         #   置位就关掉上游连接 —— 云端通道的「终止」靠它生效
-                        should_stop=_stop_token.is_set):
+                        should_stop=_stop_token.is_set,
+                        # ★ 2026-12-31 补：每轮开头 / 收尾前读「老板中途指令」（同本地通道）
+                        steer=_ds_steer):
                     # 先把上一轮工具产生的 UI 事件排出去
                     while ui_events:
                         q.put(("ui", ui_events.pop(0)))

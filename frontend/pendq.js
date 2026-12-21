@@ -72,7 +72,7 @@
                '<span class="pendq-ttl" data-act="fold" title="点一下折叠 / 展开">' +
                  (it.st === "sent" ? "✅ 已发送 · " : "📝 待发送 · ") + esc(oneLine(it.text)) + '</span>' +
                (it.st === "wait"
-                 ? '<button type="button" class="pendq-b" data-act="send" title="立即发送（打断当前轮，保留记忆接着做）">✈</button>'
+                  ? '<button type="button" class="pendq-b" data-act="send" title="立即转达（不打断当前轮，智能体下一步就按新要求做）">✈</button>'
                  : "") +
                '<button type="button" class="pendq-b" data-act="edit" title="改一下这条指令">✎</button>' +
                '<button type="button" class="pendq-b" data-act="del" title="删掉">🗑</button>' +

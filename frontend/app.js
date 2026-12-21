@@ -8077,20 +8077,14 @@
     try { stopStreaming(); return true; } catch (e) { return false; }
   };
   window.__interjectText = function (text) {
+    // ★ 2026-12-31（用户要求）：✈ 立即发送 = **立刻转达，不打断当前轮** ——
+    //   真正的中断只有「■ 终止」按钮（__stopTask）才做，主对话 / 协作室统一这条规则。
+    //   转达由 PendingQ.sendItem 发 /api/sandbox/room/send（mid=1）完成：
+    //   后端 whisper 定向给在岗员工 + 主智能体下一轮工具轮开头注入「老板刚说的」。
     const t = String(text || "").trim();
     if (!t) return false;
     if (!streaming) return window.__sendChatText(t);
-    _interjectText = t;
-    aborted = true;
-    pausedNow = false;
-    try { abortCtl && abortCtl.abort(); } catch (e) { /* 忽略 */ }
-    try {
-      fetch("/api/chat/stop", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId }),
-      });
-    } catch (e) { /* 忽略 */ }
-    return true;
+    return true;   // 正在跑：不 abort、不调 /api/chat/stop，本轮继续跑完
   };
   async function send() {
     // ★ 2026-11-23：用户直接发新消息 → 上一次的「暂停断点」就作废了（按钮一并收起）

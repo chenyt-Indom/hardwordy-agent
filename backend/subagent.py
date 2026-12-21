@@ -236,30 +236,50 @@ _MEET_SCHEMA = {
 }
 
 
-def whisper(text: str) -> dict:
-    """用户中途发来一句话：记下来（在岗员工会「偷听」到），并在协作室广播一条。"""
+def whisper(text: str, names: list | None = None, for_main: bool = True) -> dict:
+    """用户中途发来一句话：记下来（在岗员工会「偷听」到），并在协作室广播一条。
+
+    ★ 2026-12-31（用户要求）：**定向转达** —— names 给了就只让这些员工偷听到
+      （老板 @ 了谁只给谁）；names 为空 = 全体在岗员工 + 主智能体。
+    ★ 2026-12-31 补（独立复核发现）：for_main=False = 这条只是「用户消息回声」
+      （主对话入口每轮把用户原话广播给在岗员工偷听）—— 员工照样听得见，
+      但**不当成「老板中途指令」注入回主智能体**，否则每轮都会重复注入一遍。
+    """
     t = clip_text(text, 400)
     if not t:
         return {}
-    rec = {"t": time.time(), "text": t}
+    _ns = [str(x).strip() for x in (names or []) if str(x).strip()]
+    rec = {"t": time.time(), "text": t, "names": _ns, "for_main": bool(for_main)}
     with _WHISPER_LOCK:
         _WHISPERS.append(rec)
         del _WHISPERS[:-20]          # 只留最近 20 条，别无限长
     try:
-        if int(_RUNS.get("active") or 0) > 0:
-            from . import collab_room as _cr
-            _cr.post("主智能体", "协调",
-                     "👂 转达用户中途指令（在岗员工已偷听）：" + t[:200], kind="whisper")
+        from . import collab_room as _cr
+        _cr.post("主智能体", "协调",
+                 "👂 转达用户中途指令（%s 已偷听）：%s"
+                 % ("、".join(_ns) if _ns else "在岗全员", t[:200]), kind="whisper")
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent whisper 广播失败", exc_info=True)
     return rec
 
 
-def whispers_since(t0: float) -> list:
-    """t0 之后用户说的话（员工「偷听」用）。"""
+def whispers_since(t0: float, name: str = "") -> list:
+    """t0 之后用户说的话（员工「偷听」用）。
+
+    ★ 2026-12-31（用户要求）：定向 —— 传了 name 就只返回「发给全体（names 为空）
+      或点名了 name」的条目；不传 name = 全部（老调用方行为不变）。
+    """
     try:
+        _nm = str(name or "").strip()
         with _WHISPER_LOCK:
-            return [w for w in _WHISPERS if float(w.get("t") or 0) > float(t0 or 0)]
+            out = [w for w in _WHISPERS if float(w.get("t") or 0) > float(t0 or 0)]
+        if _nm:
+            out = [w for w in out
+                   if (not w.get("names")) or (_nm in (w.get("names") or []))]
+            # ★ 2026-12-31 补：主智能体不重复吃「用户消息回声」（for_main=False）
+            if _nm == "主智能体":
+                out = [w for w in out if w.get("for_main", True)]
+        return out
     except Exception:                                       # noqa: BLE001
         return []
 
@@ -2874,7 +2894,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             # ★ 2026-12-22（用户要求）：员工**偷听**用户中途指令 —— 用户随时发话，
             #   员工下一次调完工具就能看到最新要求，按用户的最新说法调整做法。
             try:
-                _ws = whispers_since(w_seen["t"])
+                _ws = whispers_since(w_seen["t"], name=name)
                 if _ws:
                     w_seen["t"] = max(float(x.get("t") or 0) for x in _ws)
                     res = ("%s\n\n【用户刚说的（你偷听到了 —— 以用户最新要求为准，"
@@ -2963,7 +2983,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             utxt += "\n\n" + extra
         # ★ 2026-12-22（用户要求）：开跑前若用户已经中途发过话 → 先让它「偷听」到
         try:
-            _ws0 = whispers_since(w_seen["t"])
+            _ws0 = whispers_since(w_seen["t"], name=name)
             if _ws0:
                 w_seen["t"] = max(float(x.get("t") or 0) for x in _ws0)
                 utxt += ("\n\n【用户刚说的（你偷听到了 —— 以用户最新要求为准）】\n"

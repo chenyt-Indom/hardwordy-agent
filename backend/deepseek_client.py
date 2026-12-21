@@ -632,7 +632,7 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                            thinking: bool | None = None,
                            reasoning_effort: str | None = None,
                             system_prompt: str | None = None,
-                            guard=None, should_stop=None):
+                            guard=None, should_stop=None, steer=None):
     """**带工具调用**的流式对话（2026-11-08 新增）。
 
     为什么需要它
@@ -705,6 +705,18 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
             logger.warning("[ds] 轮次开始前已收到终止，直接收场")
             yield ("note", "已终止：不再继续调用模型。")
             return
+        # ★ 2026-12-31 补（独立复核发现）：老板在协作室发来的中途指令（不打断）——
+        #   每轮开头问一次 steer()：有新的就给模型追加一条「系统提示」用户消息。
+        #   （原来云端通道 /api/chat/deepseek 完全没接，切到 DeepSeek 模型时主智能体收不到）
+        if steer is not None:
+            try:
+                _st = steer()
+            except Exception:                               # noqa: BLE001
+                logger.debug("steer 回调失败", exc_info=True)
+                _st = ""
+            if _st:
+                msgs.append({"role": "user", "content": str(_st)})
+                yield ("note", "收到老板在协作室的新指令（不打断），这一轮按新要求调整并开会对齐。")
         body: dict = {
             "model": wire_model,
             "messages": msgs,
@@ -931,6 +943,17 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                                  "content": "".join(content_buf) or "（无正文）"})
                     msgs.append({"role": "user", "content": tip})
                     yield ("note", "还没看到成品产出，我让它真正做出来。")
+                    continue
+            # ★ 2026-12-31 补（独立复核发现）：最终答复流式输出期间老板刚发来的指令，
+            #   别等下一轮对话才补 —— 这里再问一次 steer()：有就再来一轮（下轮开头会注入它）。
+            if steer is not None and rnd + 1 < max_rounds:
+                try:
+                    _st2 = steer()
+                except Exception:                 # noqa: BLE001
+                    _st2 = ""
+                if _st2:
+                    msgs.append({"role": "user", "content": str(_st2)})
+                    yield ("note", "收到老板在协作室的新指令（不打断），这一轮按新要求调整并开会对齐。")
                     continue
             return
 
