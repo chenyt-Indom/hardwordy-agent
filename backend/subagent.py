@@ -688,6 +688,56 @@ def _on_duty_members() -> list:
     return out
 
 
+# ★ 2026-12-31（用户要求）：监督员 / 质检员「此刻正在监管 / 观察 / 质检哪几个智能体」的实时状态表 ——
+#   状态文案里必须写清**具体是哪几个名字**（不能只写「正在监督 3 个」），并随当前动作实时刷新；
+#   主智能体巡视（patrol_subagents）也读这一份。
+#   {staff_name: {"verb": "监管"/"观察"/"质检", "targets": [名字...], "state": "idle"/"run"/"done",
+#                 "gen": run_gen, "at": ts, "text": 状态文案, "mid": 上次巡检的子智能体名}}
+_WATCH = {}
+
+
+def _watch_set(name, verb, targets, state="run", gen=None, text=""):
+    """★ 2026-12-31（用户要求）：记录某位把关员工此刻在盯谁，返回可直接写进「状态」的文案。
+
+    state=idle → 「在岗待命｜负责监管：A、B」；state=run → 「正在监管：A、B」；
+    state=done → 「监管完成：A、B」。调用方要写更细的现场状态时，直接给 text。
+    """
+    tg = [str(x) for x in (targets or []) if str(x or "").strip()]
+    if not text:
+        _who = "、".join(tg) or "-"
+        if state == "idle":
+            text = "在岗待命｜负责%s：%s" % (verb, _who)
+        elif state == "done":
+            text = "%s完成：%s" % (verb, _who)
+        else:
+            text = "正在%s：%s" % (verb, _who)
+    try:
+        with _STAFF_LOCK:
+            _d = _WATCH.setdefault(str(name), {})
+            _d.update({"verb": verb, "targets": tg, "state": state,
+                       "gen": gen, "at": time.time(), "text": text})
+            if state != "run":
+                _d.pop("mid", None)
+    except Exception:                                       # noqa: BLE001
+        pass
+    return text
+
+
+def _watch_brief():
+    """★ 2026-12-31（用户要求）：把「谁此刻在监管 / 观察 / 质检谁」拼成一行（主智能体巡视用）。"""
+    try:
+        _g = _STAFF.get("run_gen")
+        with _STAFF_LOCK:
+            items = [(k, dict(v)) for k, v in _WATCH.items()
+                     if v.get("gen") == _g]
+        return "；".join(
+            "%s：%s" % (k, v.get("text") or ("正在%s：%s" % (
+                v.get("verb") or "监管", "、".join(v.get("targets") or []) or "-")))
+            for k, v in items)
+    except Exception:                                       # noqa: BLE001
+        return ""
+
+
 def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
     """★ 2026-12-22（用户要求）：主智能体**巡视** —— 一眼看清全员状态（含监督员 / 质检员）、
     把关负载、未处理告警、进行中的会议；发现问题就用 adjust_staff / meet_subagents / revise 调度。
@@ -727,6 +777,9 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             "%s 调用 %d 次（盯 %d 个）"
             % (x["name"], int(x.get("calls") or 0), int(x.get("specs") or 0))
             for x in _ld[:12]))
+    _wb = _watch_brief()
+    if _wb:
+        lines.append("· 把关实时状态（正在监管 / 观察 / 质检谁）：" + _wb)
     if _STAFF.get("rv") or _STAFF.get("qc") or _STAFF.get("extra"):
         lines.append("· 本轮编制：监督员 %s｜质检员 %s%s"
                      % ("、".join(_STAFF.get("rv") or []) or "-",
@@ -814,15 +867,23 @@ def adjust_staff(arguments, context=None, ui_events=None) -> str:
                 _nm = "%s·增派%d" % (_kind, _n)
                 _cur.append(_nm)
                 extra.append(_nm)
+                # ★ 2026-12-31（用户要求）：增派的把关员工也要写清「负责监管 / 质检哪几个」
+                _tgt = list(_STAFF.get("specs") or [])
+                _vb = "监管" if _kind == "监督员" else "质检"
+                _wtxt = _watch_set(
+                    _nm, _vb, _tgt, "idle", gen=_cr.room_gen(),
+                    text="主智能体增派｜负责%s：%s" % (_vb, "、".join(_tgt) or "-"))
                 try:
-                    _cr.upsert_member(_nm, role=_kind, task="主智能体增派（协助把关）",
+                    _cr.upsert_member(_nm, role=_kind,
+                                      task="负责%s：%s（增派）"
+                                           % (_vb, "、".join(_tgt) or "-"),
                                       gen=_cr.room_gen())
                     _cr.add_active(_nm, gen=_cr.room_gen())
                 except Exception:                           # noqa: BLE001
                     logger.debug("adjust_staff 登记增派员工失败", exc_info=True)
                 _ui_emit(ctx, ui_events, {
                     "type": "subagent", "id": "auto-" + _nm, "name": _nm, "role": _kind,
-                    "state": "idle", "text": "主智能体增派（协助把关）"})
+                    "state": "idle", "text": _wtxt})
         _STAFF["extra"] = _cur
         with _STAFF_LOCK:
             for a in _ALERTS:
@@ -1176,7 +1237,10 @@ def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
             logger.debug("quick_qc emit 失败", exc_info=True)
 
     _ev({"type": "subagent", "id": qid, "name": "质检员", "role": "质检员",
-         "state": "run", "text": "正在质检主智能体的产物（%s）…" % tool_name})
+         "state": "run",
+          "text": _watch_set("质检员", "质检", ["主智能体"], "run",
+                             gen=_STAFF.get("run_gen"),
+                             text="正在质检：主智能体的产物（%s）" % tool_name)})
     try:
         from . import deepseek_client as _ds
         ut = ("【产物来源】主智能体刚调用 %s 产出的东西%s\n【产物内容】\n%s"
@@ -1217,7 +1281,11 @@ def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
         ans = (("质检通过（%s 分）" % out["score"]) if out["pass"]
                else ("质检不通过：%d 处问题" % len(out["issues"])))
         _ev({"type": "subagent", "id": qid, "name": "质检员", "role": "质检员",
-             "state": "done" if out["pass"] else "error", "text": ans[:200], "answer": ans,
+             "state": "done" if out["pass"] else "error",
+              "text": _watch_set("质检员", "质检", ["主智能体"], "idle",
+                                 gen=_STAFF.get("run_gen"),
+                                 text="质检完：主智能体的产物（%s）｜%s" % (tool_name, ans))[:200],
+             "answer": ans,
              "review": {"round": 0, "pass": bool(out["pass"]), "score": out["score"],
                         "note": "", "confidence": None, "cannot_verify": [],
                         "rigor": "质检员：只查产物质量（完整性/排版/颜色/布局/流畅度/图片）",
@@ -2107,6 +2175,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         """★ 2026-12-26（用户要求）：这个子智能体的产物归哪个质检员查。"""
         return _QC_NAME.get(sp["key"], "质检员")
 
+    # ★ 2026-12-31（用户要求）：把「每位监督员 / 质检员分别盯哪几个子智能体」反查成名单 ——
+    #   状态里要精确写出名字（不是只写「盯 3 个」）。
+    _RV_TG = {g0["name"]: [x["name"] for x in g0["specs"]] for g0 in _RVG}
+    _QC_TG = {g1["name"]: [x["name"] for x in g1["specs"]] for g1 in _QCG}
+
     # ★ 2026-12-22：把本轮把关员工的编制 / 映射挂到模块级，供 patrol_subagents（巡视）
     #   和 adjust_staff（增派）随时查看与调整。
     try:
@@ -2167,21 +2240,29 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   正常路径永远不登记（在岗名单缺 质检员 / 监督员 的根因）。
     try:
         from . import collab_room as _cr_auto
-        _auto_gs = list(_RVG) if review_on else []
-        _auto_gs += list(_QCG)
+        # ★ 2026-12-31（用户要求）：把关员工的「状态」里必须写清**正在监管/质检哪几个**子智能体
+        #   （原来只写「自动派生（本轮质量把关）」，看不出盯的是谁）—— 开工时就按分组挂上名单。
+        _auto_gs = []
+        for _g0 in (_RVG if review_on else []):
+            _auto_gs.append({"name": _g0["name"], "role": "监督员", "verb": "监管",
+                             "targets": [x["name"] for x in _g0["specs"]]})
+        for _g1 in _QCG:
+            _auto_gs.append({"name": _g1["name"], "role": "质检员", "verb": "质检",
+                             "targets": [x["name"] for x in _g1["specs"]]})
         live_add([_ga["name"] for _ga in _auto_gs])   # ★ 自动派生的质量把关员工也算「正在跑」
         for _ga in _auto_gs:
             _an = _ga["name"]
+            _wtxt = _watch_set(_an, _ga["verb"], _ga["targets"], "idle", gen=run_gen)
             _seq0.setdefault(_an, int(_cr_auto.cancel_seq(_an)))
             _cr_auto.upsert_member(
-                _an, role=("监督员" if _an.startswith("监督员") else "质检员"),
-                task="自动派生（本轮质量把关）", gen=run_gen)
+                _an, role=_ga["role"],
+                task="负责%s：%s" % (_ga["verb"], "、".join(_ga["targets"]) or "-"),
+                gen=run_gen)
             _cr_auto.add_active(_an, gen=run_gen)
             # ★ 2026-12-20：自动派生员工也上「员工卡」面板 —— 面板 / 协作室名单 / 分工报告三处一致
             try:
                 _emit({"type": "subagent", "id": "auto-" + str(_an), "name": _an,
-                       "role": ("监督员" if _an.startswith("监督员") else "质检员"),
-                       "state": "idle", "text": "自动派生（本轮质量把关）"})
+                       "role": _ga["role"], "state": "idle", "text": _wtxt})
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 自动派生员工卡 emit 失败", exc_info=True)
     except Exception:                                       # noqa: BLE001
@@ -2273,6 +2354,19 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                   % (spec["name"], clip_text(step_text, 100)), kind="monitor")
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 巡检开始消息失败", exc_info=True)
+        # ★ 2026-12-31（用户要求）：监督员的实时状态要写清「正在看谁」—— 巡检某一步时同步刷到员工卡
+        try:
+            with _STAFF_LOCK:
+                _lastmid = (_WATCH.get(_rn) or {}).get("mid")
+            if _lastmid != spec["name"]:
+                _wtxt = _watch_set(_rn, "观察", [spec["name"]], "run", gen=run_gen,
+                                   text="正在观察：%s（巡检这一步）" % spec["name"])
+                with _STAFF_LOCK:
+                    _WATCH.setdefault(_rn, {})["mid"] = spec["name"]
+                _emit({"type": "subagent", "id": "auto-" + _rn, "name": _rn,
+                       "role": "监督员", "state": "run", "text": _wtxt})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 监督员巡检状态 emit 失败", exc_info=True)
         try:
             from . import deepseek_client as _ds
             sys = ("你是「监督员」，正在中途巡检。下面是一个子智能体刚完成的一步，"
@@ -2342,9 +2436,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 质检开始消息失败", exc_info=True)
         try:
+            _qall = _QC_TG.get(qn) or [spec["name"]]
+            _qwt = _watch_set(qn, "质检", [spec["name"]], "run", gen=run_gen,
+                              text="正在质检：%s 的产物（%s）｜负责：%s"
+                                   % (spec["name"], clip_text(stage, 30), "、".join(_qall)))
             _emit({"type": "subagent", "id": qid, "name": qn, "role": "质检员",
-                   "state": "run",
-                   "text": "正在质检「%s」的产物（%s）…" % (spec["name"], stage)})
+                   "state": "run", "text": _qwt})
             from . import deepseek_client as _ds
             ut = ("【子任务】%s\n【角色】%s\n【交付物要求】%s\n【产物（来自 %s）】\n%s"
                   "\n（JSON 里可加 \"raise\": \"要上报主智能体的话\"、\"load_high\": true 表示你忙不过来）"
@@ -2389,9 +2486,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             qc_strict(out)
             ans = (("质检通过（%s 分）" % out["score"]) if out["pass"]
                    else ("质检不通过：%d 处问题" % len(out["issues"])))
+            _qwt2 = _watch_set(qn, "质检", _QC_TG.get(qn) or [spec["name"]], "idle",
+                               gen=run_gen,
+                               text="质检完：%s｜%s｜负责：%s"
+                                    % (spec["name"], ans,
+                                       "、".join(_QC_TG.get(qn) or [spec["name"]])))
             _emit({"type": "subagent", "id": qid, "name": qn, "role": "质检员",
                    "state": "done" if out["pass"] else "error",
-                   "text": ans[:200], "answer": ans,
+                   "text": _qwt2[:200], "answer": ans,
                    "review": {"round": 0, "pass": bool(out["pass"]), "score": out["score"],
                               "note": "", "confidence": None, "cannot_verify": [],
                               "rigor": "质检员：只查产物质量（完整性/排版/颜色/布局/流畅度/图片）",
@@ -2438,8 +2540,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _cr_qcf.add_active(qn, gen=run_gen)
         except Exception:                                   # noqa: BLE001
             logger.debug("终检员登记在岗名单失败", exc_info=True)
+        _fn = [sp["name"] for sp in specs]
+        _fwt = _watch_set(qn, "质检", _fn, "run", gen=run_gen,
+                          text="正在终检：%s（全部交付物，第 %d 轮）" % ("、".join(_fn) or "-", rnd))
         _emit({"type": "subagent", "id": "qc-final-%d" % rnd, "name": qn, "role": "质检员",
-               "state": "run", "text": "终检：正在逐项核查全部交付物（第 %d 轮）…" % rnd})
+               "state": "run", "text": _fwt})
         try:
             _room(qn, "质检员", "🔍 终检（第 %d 轮）：逐项核查全部交付物 …" % rnd, kind="review")
         except Exception:                                   # noqa: BLE001
@@ -2520,8 +2625,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         qc_strict(out)
         ans = (("终检通过（%s 分）" % out["score"]) if out["pass"]
                else ("终检不通过：%d 处问题" % len(out["issues"])))
+        _fwt2 = _watch_set(qn, "质检", [sp["name"] for sp in specs], "done", gen=run_gen,
+                           text="终检完：%s｜%s" % ("、".join(sp["name"] for sp in specs) or "-",
+                                                    ans))
         _emit({"type": "subagent", "id": "qc-final-%d" % rnd, "name": qn, "role": "质检员",
-               "state": "done" if out["pass"] else "error", "text": ans[:200], "answer": ans,
+               "state": "done" if out["pass"] else "error", "text": _fwt2[:200], "answer": ans,
                "review": {"round": rnd, "pass": bool(out["pass"]), "score": out["score"],
                           "note": "", "confidence": None, "cannot_verify": [],
                           "rigor": "质检员终检：完整性/紧凑度/排版/颜色/布局/流畅度/内容/图片",
@@ -3050,9 +3158,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             # ★ 2026-12-20（用户要求：三处名单一致）：分组监督员也发一张员工卡 ——
             #   否则协作室在岗名单里有它，「智能体」面板却没有。
             try:
+                _gwt = _watch_set(gname, "监管", [x["name"] for x in gspecs], "run",
+                                  gen=run_gen,
+                                  text="正在监管：%s（审交付物，第 %d 轮）"
+                                       % ("、".join(x["name"] for x in gspecs), rnd))
                 _emit({"type": "subagent", "id": "auto-" + gname,
                        "name": gname, "role": "监督员", "state": "run",
-                       "text": "正在监督 %d 个子智能体…" % len(gspecs)})
+                       "text": _gwt})
             except Exception:                               # noqa: BLE001
                 pass
             try:
@@ -3116,11 +3228,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 except Exception:                           # noqa: BLE001
                     pass
                 try:
+                    _gnames = "、".join(x["name"] for x in gspecs) or "-"
+                    _gwt2 = _watch_set(
+                        gname, "监管", [x["name"] for x in gspecs],
+                        "done" if _o["pass"] else "idle", gen=run_gen,
+                        text=("监管通过：%s" % _gnames) if _o["pass"]
+                        else ("监管不通过：%s｜%d 处问题" % (_gnames, len(_o["issues"]))))
                     _emit({"type": "subagent", "id": "auto-" + gname,
                            "name": gname, "role": "监督员",
                            "state": "done" if _o["pass"] else "error",
-                           "text": ("监督通过｜%d 个子智能体" % len(gspecs)) if _o["pass"]
-                                   else ("监督不通过：%d 处问题" % len(_o["issues"])),
+                           "text": _gwt2[:200],
                            "answer": ("通过" if _o["pass"]
                                       else "不通过（%d 处）" % len(_o["issues"]))})
                 except Exception:                           # noqa: BLE001
@@ -3141,9 +3258,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         #   和自动派生登记的那张卡同名，却用了另一个 id（rv1）→ 画布上出现两张同名卡。
         rid = ("auto-监督员" if rnd == 1 else "rv%d" % rnd)
         rname = "监督员" if rnd == 1 else "监督员（复核 %d）" % rnd
+        _rnames = [sp["name"] for sp in specs]
+        _rwt = _watch_set(rname, "监管", _rnames, "run", gen=run_gen,
+                          text="正在监管：%s（审交付物，第 %d 轮）"
+                               % ("、".join(_rnames) or "-", rnd))
         _emit({"type": "subagent", "id": rid, "name": rname, "state": "run",
-               "role": "监督员",
-               "text": "正在审查 %d 个子智能体的交付物…" % len(specs)})
+               "role": "监督员", "text": _rwt})
         # ★ 2026-12-22（用户要求）：监督员审核的实时情况也进协作室
         try:
             _room("监督员", "监督员",
@@ -3251,9 +3371,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             ans += "｜把握 %d%%" % int(round(out["confidence"] * 100))
         if out.get("cannot_verify"):
             ans += "｜无法核实 %d 项" % len(out["cannot_verify"])
+        _rwt2 = _watch_set(rname, "监管", [sp["name"] for sp in specs],
+                           "done" if out["pass"] else "idle", gen=run_gen,
+                           text="监管完：%s｜%s"
+                                % ("、".join(sp["name"] for sp in specs) or "-", ans))
         _emit({"type": "subagent", "id": rid, "name": rname, "role": "监督员",
                "state": "done" if out["pass"] else "error",
-               "text": ans[:200], "answer": ans,
+               "text": _rwt2[:200], "answer": ans,
                # ★ 2026-12-21：把审核明细（谁 / 问题 / 建议 + 严谨度）一起发给前端，
                #   质检不通过时用户能在沙箱列表里逐条看到到底哪里有问题
                "review": {"round": rnd, "pass": bool(out["pass"]),
@@ -3518,9 +3642,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _cr_ret.retire_auto_derived(_ret)
             for _rn in _ret:
                 try:
+                    _w = dict(_WATCH.get(_rn) or {})
+                    _wtg = "、".join(_w.get("targets") or []) or "-"
                     _emit({"type": "subagent", "id": "auto-" + str(_rn), "name": _rn,
                            "role": ("监督员" if _rn.startswith("监督员") else "质检员"),
-                           "state": "removed", "text": "本轮已收工（下一轮按需重新派）"})
+                           "state": "removed",
+                           "text": "本轮已收工｜%s过：%s（下一轮按需重新派）"
+                                   % (_w.get("verb") or "监管", _wtg)})
                 except Exception:                           # noqa: BLE001
                     pass
     except Exception:                                       # noqa: BLE001
