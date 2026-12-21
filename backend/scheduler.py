@@ -747,7 +747,36 @@ def _run_selfidle(job: dict) -> dict:
     return {"answer": answer, "model": "selfidle", "channel": "builtin", "session": sid}
 
 
+# ★ 2026-12-21：单条定时任务最长执行时间（秒）。
+#   实测踩到的坑：09:00 那条用户任务在 _loop 里一卡就是 12 小时
+#   （_STATE["running"] 一直挂着那个 id、last_tick 停在 0.0），整个调度线程
+#   从此不再 tick，之后每天的任务全哑了。所以给每条任务套一层超时：
+#   到点没结束就放弃这一轮，照常算下一次排期。
+SCHED_JOB_TIMEOUT = 1200
+
+
 def _run_once(job: dict) -> dict:
+    """真的跑一次（带超时保护，真正的实现在 _run_once_inner）。"""
+    box: dict = {}
+
+    def _work() -> None:
+        try:
+            box["r"] = _run_once_inner(job)
+        except Exception as _e:                          # noqa: BLE001
+            box["e"] = _e
+
+    t = threading.Thread(target=_work, daemon=True, name="sched-job")
+    t.start()
+    t.join(SCHED_JOB_TIMEOUT)
+    if t.is_alive():
+        raise TimeoutError("任务跑了超过 %d 秒还没结束，已放弃这一轮（下次排期照常）"
+                           % SCHED_JOB_TIMEOUT)
+    if "e" in box:
+        raise box["e"]
+    return box.get("r") or {}
+
+
+def _run_once_inner(job: dict) -> dict:
     """真的跑一次：自动挑通道（本机 / 云端）+ 工具循环，结果写回会话。"""
     from . import tools as T
 
