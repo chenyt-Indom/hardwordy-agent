@@ -41,7 +41,10 @@ TOOL_NAME = "spawn_subagents"
 # ★ 2026-12-25（用户要求）：ask_user 放开了 —— 沙箱里的子智能体缺关键信息时也能问老板，
 #   走主通道弹「询问卡片」（主界面 + 协作室都看得到）；它阻塞的只是自己这条线程，
 #   主流程那边还在轮询 live_ui，卡片能正常弹出来、答完就接着做。
-_BLOCKED = {"spawn_subagents"}
+# ★ 2026-12-28（用户要求）：主智能体新增的 3 个工具（meet_subagents / revise_subagent /
+#   add_work）**只给主智能体用** —— 子智能体不许调用（add_work 会变成嵌套派活，
+#   revise_subagent 会让员工改同伴的任务）；子智能体之间的开会走它自己的 meet。
+_BLOCKED = {"spawn_subagents", "meet_subagents", "revise_subagent", "add_work"}
 
 # =====================================================================
 # 2026-12-22（用户要求）：员工「偷听」用户中途指令 + 员工主动找主智能体对话
@@ -51,6 +54,42 @@ _BLOCKED = {"spawn_subagents"}
 _WHISPERS = []
 _WHISPER_LOCK = threading.Lock()
 _RUNS = {"active": 0}
+
+
+# =====================================================================
+# ★ 2026-12-28（用户要求）：主智能体在任务中**微调子智能体 / 加活 / 主动开会** ——
+#   · _DIRECTIVES：主智能体给某个员工下的「任务调整指令」队列（只对同名员工生效；
+#     员工下一次调完工具就能在结果里看到「主智能体刚调整了你的任务（以这个为准）」）；
+#   · main_meet / revise / add_work → tools.dispatch 的 meet_subagents / revise_subagent / add_work。
+# =====================================================================
+_DIRECTIVES = []
+_DIRECTIVE_LOCK = threading.Lock()
+_DIRECTIVES_MAX = 30          # 只留最近 30 条，别无限长
+
+
+def push_directive(name: str, text: str) -> dict:
+    """记一条「主智能体调整了 X 的任务」指令（只对同名员工生效，只留最近 30 条）。"""
+    nm = clip_text(name, 40)
+    tx = clip_text(text, 400)
+    if not nm or not tx:
+        return {}
+    rec = {"t": time.time(), "name": nm, "text": tx}
+    with _DIRECTIVE_LOCK:
+        _DIRECTIVES.append(rec)
+        del _DIRECTIVES[:-_DIRECTIVES_MAX]
+    return rec
+
+
+def directives_since(t0: float, name: str = "") -> list:
+    """t0 之后下给 `name` 的调整指令（name 留空 = 全部；同名员工才收到）。"""
+    nm = str(name or "").strip()
+    try:
+        with _DIRECTIVE_LOCK:
+            return [d for d in _DIRECTIVES
+                    if float(d.get("t") or 0) > float(t0 or 0)
+                    and (not nm or str(d.get("name") or "") == nm)]
+    except Exception:                                       # noqa: BLE001
+        return []
 
 # ★ 2026-12-21（用户要求）：**正在跑的子智能体**登记表 —— collab_room.team() 用它做并集，
 #   保证三套名单（左侧「子智能体名单」/ 右侧「智能体」tab / 协作室成员条）里
@@ -570,6 +609,296 @@ def _parse_json_obj(text):
             return None
 
 
+# =====================================================================
+# ★ 2026-12-28（用户要求）：主智能体的 3 个新工具（tools.py 里同名暴露）
+#   · main_meet    → meet_subagents     主智能体召集在岗子智能体开会（不要为鸡毛蒜皮开会）
+#   · revise       → revise_subagent    任务中微调某个子智能体的工作
+#   · add_work     → add_work           给 1~N 个子智能体派新活（**单人也能派**）
+# =====================================================================
+def _collab_off() -> bool:
+    """前端【协同】开关是不是关掉了（关 → 这三个工具一律拦截，照 run() 的写法）。"""
+    try:
+        from . import config as _cfg_c
+        return not bool((_cfg_c.load_config() or {}).get("collab_enabled", True))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("协同开关检查失败，按开启处理", exc_info=True)
+        return False
+
+
+def _collab_blocked(tag: str) -> str:
+    return ("[%s] 已拦截：用户在前端把【协同】开关**关掉了** —— "
+            "本轮不允许调用任何子智能体。请主智能体自己独立完成全部工作"
+            "（不要再调本工具，也不要在回复里写「智能体分工报告」）。" % tag)
+
+
+def _ui_emit(context, ui_events, ev) -> None:
+    """推一条 ui 事件给前端（优先 context['emit_ui']，其次 ui_events 列表）。"""
+    try:
+        ctx0 = context if isinstance(context, dict) else {}
+        cb = ctx0.get("emit_ui")
+        if callable(cb):
+            cb(ev)
+        elif isinstance(ui_events, list):
+            ui_events.append(ev)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 新增工具 emit 失败", exc_info=True)
+
+
+def _on_duty_members() -> list:
+    """本轮**在岗**的子智能体（不含主智能体 / 老板）。
+
+    以 collab_room.team()（本轮在岗名单：active_members + 正在跑的人，角色/分工取自 roster()）
+    为准；team() 拿不到时退回 collab_room.roster()。
+    """
+    try:
+        from . import collab_room as _cr
+    except Exception:                                       # noqa: BLE001
+        return []
+    out, ok = [], False
+    try:
+        for m in (_cr.team() or []):
+            ok = True
+            nm = str(m.get("name") or "").strip()
+            if nm and nm not in ("主智能体", "老板", "用户"):
+                out.append({"name": nm, "role": str(m.get("role") or "成员").strip(),
+                            "task": str(m.get("task") or ""),
+                            "deliverable": str(m.get("deliverable") or "")})
+    except Exception:                                       # noqa: BLE001
+        ok = False
+    if (not out) and (not ok):
+        try:
+            for m in (_cr.roster() or []):
+                nm = str(m.get("name") or "").strip()
+                if nm and nm not in ("主智能体", "老板", "用户"):
+                    out.append({"name": nm, "role": str(m.get("role") or "成员").strip(),
+                                "task": str(m.get("task") or ""),
+                                "deliverable": str(m.get("deliverable") or "")})
+        except Exception:                                   # noqa: BLE001
+            logger.debug("读取在岗名单失败", exc_info=True)
+    return out
+
+
+def main_meet(arguments, context, ui_events=None) -> str:
+    """★ 2026-12-28（用户要求）：主智能体召集在岗子智能体开会（工具 meet_subagents）。
+
+    · topic（必填）：议题；with（名字数组，留空=全部在岗子智能体，不含主智能体）；
+      message（可选）：主智能体在会上要讨论什么；
+    · 每个成员各自就议题发言（≤150 字）→ 写协作室（kind="meet"）+ 推 ui 事件；
+    · 返回：议题 + 每人发言 + 一句「请主智能体据此定结论，并落到谁去做什么」。
+    """
+    if _collab_off():
+        return _collab_blocked("meet_subagents")
+    args = arguments if isinstance(arguments, dict) else {}
+    ctx = context if isinstance(context, dict) else {}
+    topic = clip_text(args.get("topic") or args.get("title") or "", 80)
+    if not topic:
+        return "[meet_subagents] 缺少 topic：请写清这次要讨论的议题（一句话）。"
+    msg = clip_text(args.get("message") or args.get("say") or "", 400)
+    try:
+        from . import collab_room as _cr
+    except Exception:                                       # noqa: BLE001
+        return "（开会失败：协作室不可用）"
+
+    on = _on_duty_members()
+    by = {m["name"]: m for m in on}
+    names_all = [m["name"] for m in on]
+    want = args.get("with") or args.get("members") or args.get("participants") or []
+    if isinstance(want, str):
+        want = [x for x in re.split(r"[,，、\s]+", want) if x]
+    want = [str(x).strip() for x in (want or []) if str(x).strip()]
+    missing = [w for w in want if w not in by]
+    members = [by[w] for w in want if w in by] if want else list(on)
+    miss_txt = ""
+    if missing:
+        miss_txt = ("\n⚠️ 不在岗：%s；在岗的有：%s"
+                    % ("、".join(missing), "、".join(names_all) or "（无）"))
+    if not members:
+        return ("[meet_subagents] 现在没有在岗的子智能体可开会。%s\n"
+                "要先有人手：用 spawn_subagents / add_work 派活，员工在岗后再开会。"
+                % (miss_txt or "（在岗名单为空）"))
+    api_key = str(ctx.get("ds_key") or "").strip()
+    if not api_key:
+        return ("[meet_subagents] 没有可用的 DeepSeek Key —— 子智能体走云端模型，没法开会发言；"
+                "请先让用户在右上角 🔑 填入 Key。" + miss_txt)
+
+    try:
+        _cr.post("主智能体", "协调",
+                 "召集开会 · 议题：%s（参与：%s）%s"
+                 % (topic, "、".join(m["name"] for m in members),
+                    ("｜" + clip_text(msg, 200)) if msg else ""), kind="meet")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("主智能体开会·开群消息失败", exc_info=True)
+
+    def _speak(m):
+        try:
+            from . import deepseek_client as _ds
+            _sys = ("你是子智能体「%s」（%s），主智能体召集你开会，议题「%s」。"
+                    "结合你的分工，用 1~3 句话（不超过 150 字）说你的看法 / 风险 / 建议，"
+                    "直接说要点，不要 Markdown，不要自我介绍。"
+                    % (m["name"], m.get("role") or "成员", topic))
+            _ut = ("【议题】%s\n【主智能体要讨论的】%s\n【你的分工】%s（交付：%s）\n请发言。"
+                   % (topic, msg or "（主智能体没补充说明，围绕议题说你的意见）",
+                      clip_text(m.get("task") or "-", 200),
+                      clip_text(m.get("deliverable") or "-", 80)))
+            _acc = []
+            for _k, _v in _ds.chat_stream_with_tools(
+                    [{"role": "user", "content": _ut}], _DEFAULT_MODEL, api_key, [],
+                    lambda _n, _a: "（开会不需要调用工具）", max_rounds=1,
+                    temperature=0.4, max_tokens=300, thinking=False,
+                    system_prompt=_sys):
+                if _k == "content" and _v:
+                    _acc.append(str(_v))
+            return clip_text("".join(_acc), 300) or "（没补充意见）"
+        except Exception:                                   # noqa: BLE001
+            logger.debug("主智能体开会·员工发言失败", exc_info=True)
+            return "（发言失败）"
+
+    says = {}
+
+    def _speak_fill(m):
+        says[m["name"]] = _speak(m)
+
+    _ths = [threading.Thread(target=_speak_fill, args=(m,), daemon=True) for m in members]
+    for _t in _ths:
+        _t.start()
+    for _t in _ths:
+        _t.join(timeout=40)
+
+    lines = []
+    for m in members:
+        t = says.get(m["name"]) or "（没发言）"
+        try:
+            _cr.post(m["name"], m.get("role") or "成员",
+                     "【开会】议题：%s｜发言：%s" % (topic, t), kind="meet")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("主智能体开会·员工发言写群失败", exc_info=True)
+        _ui_emit(ctx, ui_events, {
+            "type": "subagent", "id": "meet-main-%s" % m["name"],
+            "name": m["name"], "role": m.get("role") or "成员",
+            "state": "run", "text": "【开会·%s】%s" % (topic, clip_text(t, 200))})
+        lines.append("· %s（%s）：%s" % (m["name"], m.get("role") or "成员", t))
+    return ("【开会 · 议题】%s%s\n%s\n%s\n请主智能体据此定结论，并落到谁去做什么。"
+            % (topic, ("\n【主智能体要讨论的】" + msg) if msg else "",
+               "\n".join(lines), miss_txt))
+
+
+def revise(arguments, context, ui_events=None) -> str:
+    """★ 2026-12-28（用户要求）：任务中微调某个子智能体的工作（工具 revise_subagent）。
+
+    · name（必填）/ task（可选，新任务）/ deliverable（可选）/ note（可选，为什么改）；
+    · 更新名册里该员工的分工（原 role 保留）；把「任务调整指令」压进 _DIRECTIVES 队列
+      （在跑的同名员工下一次调完工具就会看到「主智能体刚调整了你的任务（以这个为准）」）；
+    · 往协作室写一条主智能体的调整说明。
+    """
+    if _collab_off():
+        return _collab_blocked("revise_subagent")
+    args = arguments if isinstance(arguments, dict) else {}
+    ctx = context if isinstance(context, dict) else {}
+    name = clip_text(args.get("name") or args.get("who") or "", 40)
+    if not name:
+        return "[revise_subagent] 缺少 name：请写清要调整哪个子智能体（填它的名字）。"
+    task = clip_text(args.get("task") or args.get("new_task") or "", 600)
+    deliverable = clip_text(args.get("deliverable") or args.get("new_deliverable") or "", 200)
+    note = clip_text(args.get("note") or args.get("reason") or "", 200)
+    if not (task or deliverable or note):
+        return "[revise_subagent] 至少给 task / deliverable / note 里的一项 —— 说清要改什么。"
+    try:
+        from . import collab_room as _cr
+    except Exception:                                       # noqa: BLE001
+        return "（调整失败：协作室不可用）"
+    old = {}
+    try:
+        for m in (_cr.roster() or []):
+            if str(m.get("name") or "") == name:
+                old = m
+                break
+    except Exception:                                       # noqa: BLE001
+        old = {}
+    role = str(old.get("role") or "").strip() or "成员"
+    new_task = task or str(old.get("task") or "")            # 没给的沿用旧值（不清空）
+    new_deliv = deliverable or str(old.get("deliverable") or "")
+    try:
+        _cr.upsert_member(name, role=role, task=new_task, deliverable=new_deliv,
+                          gen=_cr.room_gen())
+    except Exception:                                       # noqa: BLE001
+        logger.debug("revise_subagent 更新名册失败", exc_info=True)
+
+    parts = []
+    if task:
+        parts.append("新任务：%s" % task)
+    if deliverable:
+        parts.append("新交付物要求：%s" % deliverable)
+    if note:
+        parts.append("主智能体说明：%s" % note)
+    text = "；".join(parts)
+    push_directive(name, text)
+    try:
+        _cr.post("主智能体", "协调",
+                 "任务调整 → 「%s」：%s" % (name, clip_text(text, 300)), kind="msg")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("revise_subagent 写协作室失败", exc_info=True)
+    _ui_emit(ctx, ui_events, {
+        "type": "subagent", "id": "revise-main-%s" % name, "name": "主智能体 · 协调",
+        "role": "协调员", "state": "run",
+        "text": "调整「%s」的任务：%s" % (name, clip_text(text, 200)), "coord": True})
+    try:
+        live = name in (live_subs() or [])
+    except Exception:                                       # noqa: BLE001
+        live = False
+    how = ("它在跑：下一次调完工具就会在结果里看到「主智能体刚调整了你的任务（以这个为准）」，按新要求继续。"
+           if live else
+           "它当前不在跑（待机）：新分工已写进名册，下次给它派活（add_work / spawn_subagents）时生效。")
+    return "已微调「%s」（角色：%s）：%s\n生效方式：%s" % (name, role, text, how)
+
+
+def add_work(arguments, context, ui_events=None) -> str:
+    """★ 2026-12-28（用户要求）：给 1~N 个子智能体派新活 —— **单人也能派**（工具 add_work）。
+
+    · 两种传参：{name, task, deliverable?} 单人；或
+      {tasks: [{name, task, deliverable?, role?, depends_on?, send_to?}, …]} 多人；
+      其余参数（shared / review / model）原样透传给 _run_impl；
+    · 内部开关 "_allow_single": True 只在这里加 —— spawn_subagents 的 ≥2 限制原封不动。
+    """
+    if _collab_off():
+        return _collab_blocked("add_work")
+    args = arguments if isinstance(arguments, dict) else {}
+    raw = args.get("tasks")
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not raw and (args.get("name") or args.get("task")):
+        raw = [{"name": args.get("name") or "", "task": args.get("task") or "",
+                "deliverable": args.get("deliverable") or "",
+                "role": args.get("role") or ""}]
+    if isinstance(raw, str):
+        raw = [{"task": raw}]
+    if not isinstance(raw, list) or not raw:
+        return ("[add_work] 没有给出要派的活。单人：{name, task, deliverable?}；"
+                "多人：tasks=[{name, task, deliverable?, role?, depends_on?, send_to?}, …]。")
+    norm = []
+    for t in raw:
+        if isinstance(t, str):
+            t = {"task": t}
+        if isinstance(t, dict) and str(t.get("task") or t.get("prompt") or "").strip():
+            norm.append(dict(t))
+    if not norm:
+        return "[add_work] tasks 里没有一条有效的活（每项要有 task 字段）。"
+    _a = {"tasks": norm}
+    for k in ("shared", "review", "model"):
+        if args.get(k) is not None:
+            _a[k] = args.get(k)
+    _a["_allow_single"] = True        # ★ 内部开关：只有 add_work 能放行「单人派活」
+    _RUNS["active"] = int(_RUNS.get("active") or 0) + 1
+    try:
+        out = _run_impl(_a, context, ui_events)
+    finally:
+        _RUNS["active"] = max(0, int(_RUNS.get("active") or 0) - 1)
+        live_clear()
+    names = "、".join(str((t or {}).get("name") or "").strip() or "（未命名）" for t in norm)
+    if isinstance(out, str) and out.startswith("["):
+        return out                    # 被 _run_impl 拦下 → 原因原样返回
+    return "已派新活：%s\n\n%s" % (names, out)
+
+
 def run(arguments, context, ui_events=None) -> str:
     """主智能体调用 spawn_subagents 的入口（外层：维护「在岗员工批次」计数）。"""
     # ★ 2026-12-21（用户要求）：前端【协同】开关关掉 → 硬拦截，不许调用任何子智能体。
@@ -736,7 +1065,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return "[spawn_subagents] tasks 里没有一条有效的子任务（每条要有 task 字段）。"
 
     # ★ 2026-12-20（用户要求，调度规则①）：**至少 2 个互不依赖的子任务才允许派**。
-    if len(specs) < 2:
+    # ★ 2026-12-28（用户要求）：**add_work 例外** —— 给单个员工派新活 / 加活时，
+    #   add_work 会在 arguments 里塞内部开关 "_allow_single": True 放行单人；
+    #   spawn_subagents 本身的「≥2」限制**不动**（它没有这个开关，照样被拦）。
+    if len(specs) < 2 and not bool(args.get("_allow_single")):
         return ("[spawn_subagents] 只给了 %d 个子任务 —— 单个任务没有并行收益，不要派子智能体。\n"
                 "请主智能体**自己直接调用工具**完成这件事。\n"
                 "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
@@ -1940,6 +2272,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         seen_inbox = {"n": 0}
         # ★ 2026-12-22：这一轮员工「偷听」到哪儿了（用户中途说的话，下一次调完工具就附上）
         w_seen = {"t": run_t0}
+        # ★ 2026-12-28（用户要求）：这一轮员工「听」到主智能体任务调整到哪儿了（只认同名员工的指令）
+        d_seen = {"t": run_t0}
 
         def _inbox_all():
             with lock:
@@ -2056,6 +2390,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                            % (str(res), "\n".join("· " + x["text"] for x in _ws[-3:])))
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 偷听附加失败", exc_info=True)
+            # ★ 2026-12-28（用户要求）：主智能体在任务中微调了你的任务 → 下一次调完工具就生效
+            #   （只认同名员工的指令：directives_since(t0, name)）
+            try:
+                _ds = directives_since(d_seen["t"], name)
+                if _ds:
+                    d_seen["t"] = max(float(x.get("t") or 0) for x in _ds)
+                    res = ("%s\n\n【主智能体刚调整了你的任务（以这个为准）】\n%s"
+                           % (str(res), "\n".join("· " + x["text"] for x in _ds[-3:])))
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 任务调整附加失败", exc_info=True)
             return res
 
         inbox_items = _inbox_all()
@@ -2134,6 +2478,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                          + "\n".join("· " + x["text"] for x in _ws0[-3:]))
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 开工偷听附加失败", exc_info=True)
+        # ★ 2026-12-28（用户要求）：开跑前主智能体刚调整过你的任务 → 开工就按新要求做
+        #   （只认同名员工的指令：directives_since(t0, name)）
+        try:
+            _ds0 = directives_since(d_seen["t"], name)
+            if _ds0:
+                d_seen["t"] = max(float(x.get("t") or 0) for x in _ds0)
+                utxt += ("\n\n【主智能体刚调整了你的任务（以这个为准）】\n"
+                         + "\n".join("· " + x["text"] for x in _ds0[-3:]))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 开工任务调整附加失败", exc_info=True)
         msgs = history + [{"role": "user", "content": utxt}]
 
         _ev("start", clip_text(task_text, 120), task=task_text[:400], model=spec["model"])

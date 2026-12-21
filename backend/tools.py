@@ -1796,6 +1796,11 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
             collab_enabled = True
     if collab_enabled:
         schemas.append(_SPAWN_SCHEMA)
+        # ★ 2026-12-28（用户要求）：主智能体主动开会 / 任务中微调某个子智能体 / 给子智能体加活
+        #   —— 和 spawn_subagents 同一个闸：协同关掉就不暴露。
+        schemas.append(_MEET_SUB_SCHEMA)      # meet_subagents：主动召集子智能体开会
+        schemas.append(_REVISE_SUB_SCHEMA)    # revise_subagent：任务中微调某个子智能体
+        schemas.append(_ADD_WORK_SCHEMA)      # add_work：给 1~N 个子智能体派新活（单人也能派）
     # ★ 2026-12-20（用户要求）：清点子智能体清单（只撤下跟本次任务毫无关联的）
     schemas.append(_PRUNE_SCHEMA)
     # ---------- 「眼睛」：截图 / 看图（2026-11-08）----------
@@ -3725,6 +3730,120 @@ _SPAWN_SCHEMA = {
 }
 
 
+# =====================================================================
+# ★ 2026-12-28（用户要求）：主智能体的 3 个协同新工具
+#   · meet_subagents   主动召集子智能体开会（积极开会，但别为鸡毛蒜皮开）
+#   · revise_subagent  任务中微调某个子智能体的工作
+#   · add_work         给 1~N 个子智能体派新活（**单人也能派**）
+#   三者都只在【协同】开关打开时暴露（见 make_schemas 的 if collab_enabled 块）。
+# =====================================================================
+_MEET_SUB_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "meet_subagents",
+        "description": (
+            "【主智能体召集子智能体开会】把在岗的子智能体叫到一起，就一个议题各自发言（每人 ≤150 字），"
+            "你据此定结论、再落到谁去做什么。\n"
+            "· **什么时候该用（积极开会交流，但别开冗余会）**："
+            "① 一批子任务的结果刚回来、要定下一步之前；② 要打回返工之前（先对齐到底改什么）；"
+            "③ 两个人的交付 / 结论打架、口径对不上；④ 收尾核对前（确认没漏项、没矛盾）；"
+            "⑤ 用户中途改了要求，要快速对齐新口径。\n"
+            "· **什么时候别用**：一句话就能说清的小事、没有分歧也没有新信息、纯走过场 —— "
+            "别因为鸡毛蒜皮开会（工具调用白花时间）。\n"
+            "· 参数：topic 必填（议题一句话）；with 填参会子智能体名字（留空 = 全部在岗子智能体，"
+            "不含主智能体）；message 写这次要讨论什么。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "议题（一句话）"},
+                "with": {"type": "array", "items": {"type": "string"},
+                         "description": "要叫来开会的子智能体名字（可多个）；留空 = 全部在岗子智能体"},
+                "message": {"type": "string",
+                            "description": "会上要讨论什么（背景 / 具体问题 / 你想听什么意见）"},
+            },
+            "required": ["topic"],
+        },
+    },
+}
+
+_REVISE_SUB_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "revise_subagent",
+        "description": (
+            "【任务中微调某个子智能体的工作】改某个在岗子智能体的任务 / 交付物要求（不用重新派活、"
+            "不打断别人）。\n"
+            "· 什么时候该用：发现它跑偏了、口径要改、交付物要求要加严 / 换内容、用户中途提了新要求 —— "
+            "直接改这个人的活，别推倒重来。\n"
+            "· 生效方式：在跑的人下一次调完工具就会看到「主智能体刚调整了你的任务（以这个为准）」；"
+            "待机的人写进名册，下次派活时生效。\n"
+            "· 参数：name 必填（改谁）；task（新任务）/ deliverable（新交付物要求）/ note（为什么改）"
+            "至少给一个；没给的项保持原样。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "要调整的子智能体名字（必填）"},
+                "task": {"type": "string", "description": "新任务（可选）"},
+                "deliverable": {"type": "string", "description": "新交付物要求（可选）"},
+                "note": {"type": "string", "description": "为什么改（可选，会一起转达给该员工）"},
+            },
+            "required": ["name"],
+        },
+    },
+}
+
+_ADD_WORK_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "add_work",
+        "description": (
+            "【给子智能体加活 / 派新活】**单人也能派**（spawn_subagents 要求 ≥2 个任务，这个不用）。\n"
+            "· 什么时候该用：任务进行中又冒出新的活、要增派人手、要给某个已有员工追加 / 追加一轮工作、"
+            "或只需 1 个人去干一件事（spawn_subagents 会被拒）—— 都走这个。\n"
+            "· 两种传参：单人 {name, task, deliverable?}；"
+            "多人 {tasks: [{name, task, deliverable?, role?, depends_on?, send_to?}, …]}；"
+            "shared / review / model 和 spawn_subagents 一样原样透传。\n"
+            "· 返回该批活的汇总（结论 + 审核意见），和 spawn_subagents 一样读。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "单人加活：这个子智能体的名字"},
+                "task": {"type": "string", "description": "单人加活：要它做的事（写清要求与产出）"},
+                "deliverable": {"type": "string", "description": "单人加活：交付物要求（可选）"},
+                "role": {"type": "string", "description": "单人加活：角色（可选）"},
+                "tasks": {
+                    "type": "array",
+                    "description": "多人加活：要派的活列表（1 个或多个）",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": "子智能体名字"},
+                            "role": {"type": "string", "description": "角色（可选）"},
+                            "task": {"type": "string", "description": "要它做的事"},
+                            "deliverable": {"type": "string", "description": "交付物要求（可选）"},
+                            "depends_on": {"type": "array", "items": {"type": "string"},
+                                           "description": "依赖哪些子智能体（填 name）"},
+                            "send_to": {"type": "array", "items": {"type": "string"},
+                                        "description": "做完把结论定向交给谁（填 name）"},
+                        },
+                        "required": ["task"],
+                    },
+                },
+                "shared": {"type": "string",
+                           "description": "可选：所有子任务共同的约束 / 前提（原样附给每个子智能体）"},
+                "review": {"type": "object",
+                           "description": "可选：质量监督员审核设置（同 spawn_subagents）"},
+                "model": {"type": "string", "description": "可选：统一用的云端模型"},
+            },
+            "required": [],
+        },
+    },
+}
+
+
 def _skill_schemas():
     """始终可用的技能工具：新建/修改 + 删除。
 
@@ -3815,6 +3934,19 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         # 并行子智能体（2026-12-19 用户要求）：主智能体决定派几个
         from . import subagent as _subagent
         return _subagent.run(arguments, context, ui_events)
+    # ★ 2026-12-28（用户要求）：主智能体的 3 个协同新工具（显式 == 写法，项目自检只认 ==）
+    if name == "meet_subagents":
+        # 主动召集在岗子智能体开会（协同关掉时 main_meet 里也会拦截）
+        from . import subagent as _subagent_meet
+        return _subagent_meet.main_meet(arguments, context, ui_events)
+    if name == "revise_subagent":
+        # 任务中微调某个子智能体的工作（新分工进名册 + 指令队列，同名员工下一轮生效）
+        from . import subagent as _subagent_revise
+        return _subagent_revise.revise(arguments, context, ui_events)
+    if name == "add_work":
+        # 给 1~N 个子智能体派新活（单人也能派）
+        from . import subagent as _subagent_addwork
+        return _subagent_addwork.add_work(arguments, context, ui_events)
     if name == "prune_subagents":
         # ★ 2026-12-20（用户要求）：主智能体亲自清点清单 —— 只撤下跟本次任务毫无关联的
         from . import collab_room as _cr_prune

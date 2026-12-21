@@ -5997,7 +5997,7 @@
       return !!(tl && tl.live && String(tl.prompt || "").indexOf("深度阅读") === 0);
     } catch (e) { return false; }
   }
-  async function pollDeep(kind, btn, stat) {
+  async function pollDeep(kind, btn, stat, btnLabel) {
     const label = kind === "kb" ? "知识库" : "记忆库";
     let lastPhase = "";
     for (let i = 0; i < 300; i++) {
@@ -6019,30 +6019,32 @@
       }
       await new Promise((r) => setTimeout(r, 1200));
     }
-    if (btn) { btn.disabled = false; btn.textContent = "🔍 深度阅读"; }
+    if (btn) { btn.disabled = false; btn.textContent = btnLabel || "🔍 深度阅读（知识库+记忆库）"; }
   }
-  async function startDeep(kind, btn, stat) {
-    const label = kind === "kb" ? "知识库" : "记忆库";
+  // 统一入口（2026-12-22）：一个按钮同时跑知识库 + 记忆库
+  const DEEP_ALL_LABEL = "🔍 深度阅读（知识库+记忆库）";
+  async function startDeepAll(btn, kbStat, memStat) {
     btn.disabled = true; btn.textContent = "⏳ 更新中…";
-    stat.hidden = false; stat.textContent = `⏳ ${label}正在更新…`;
+    [kbStat, memStat].forEach((s) => { if (s) { s.hidden = false; s.textContent = "⏳ 知识库+记忆库正在更新…"; } });
     // 在沙箱里开一条时间线（有别的活在跑就不抢）
     try {
       const sb = window.Sandbox, tl = sb && sb._state && sb._state.tl;
       if (sb && !(tl && tl.live)) {
-        sb.begin("深度阅读 · " + label, {});
-        sb.event({ kind: "tool", label: "深度阅读·" + label, text: "开始比对文件指纹…" });
+        sb.begin("深度阅读 · 知识库+记忆库", {});
+        sb.event({ kind: "tool", label: "深度阅读·知识库+记忆库", text: "开始比对文件指纹…" });
       }
     } catch (e) { /* 沙箱画不出来不影响深度阅读 */ }
     try {
-      const url = kind === "kb" ? "/api/kb/deep_read" : "/api/memory/deep_read";
-      const r = await api(url, { method: "POST", body: JSON.stringify({ trigger: "button" }) });
-      if (r && r.busy) showToast(`${label}正在更新中，请稍候`, "warn");
+      const r = await api("/api/rag/deep_read_all", { method: "POST", body: JSON.stringify({ trigger: "button" }) });
+      const busy = r && (r.busy || (r.kb && r.kb.busy) || (r.mem && r.mem.busy));
+      if (busy) showToast("知识库/记忆库正在更新中，请稍候", "warn");
     } catch (e) {
       showToast("启动深度阅读失败：" + (e.message || e), "warn");
-      btn.disabled = false; btn.textContent = "🔍 深度阅读";
+      btn.disabled = false; btn.textContent = DEEP_ALL_LABEL;
       return;
     }
-    pollDeep(kind, btn, stat);
+    await Promise.all([pollDeep("kb", null, kbStat), pollDeep("mem", null, memStat)]);  // 两库各自轮询，互不阻塞
+    btn.disabled = false; btn.textContent = DEEP_ALL_LABEL;
   }
   async function loadDeepLast(kind, stat) {
     if (!stat) return;
@@ -6096,13 +6098,15 @@
       rx.disabled = true;
       rx.textContent = "⏳ 构建中…";
       try {
-        const d = await api("/api/kb/reindex", { method: "POST" });
-        const s = (d && d.stats) || {};
-        if (s.ok) {
-          showToast("索引已重建：" + s.chunks + " 块 / " + s.docs + " 篇 / " + s.ms + "ms",
-                    "ok");
+        // 统一入口：知识库 + 记忆库一次重建（2026-12-22 合并两个按钮）
+        const d = await api("/api/rag/reindex_all", { method: "POST" });
+        const kb = (d && d.kb) || {}, mem = (d && d.mem) || {};
+        if (kb.ok) {
+          const noVec = mem.indexed ? "" : `（无向量模型 ${mem.backend || "无"}，走关键词兜底）`;
+          showToast(`索引已重建：知识库 ${kb.chunks || 0} 块 / 记忆库 ${mem.items || 0} 条${noVec}`,
+                    mem.indexed ? "ok" : "warn");
         } else {
-          showToast("重建失败：" + (s.error || "未知原因"), "warn");
+          showToast("重建失败：" + (kb.error || "未知原因"), "warn");
         }
       } catch (e) {
         showToast("重建失败：" + String(e.message || e), "warn");
@@ -6112,10 +6116,11 @@
         loadKbIndexStatus();
         // 重建后每篇的块数会变，列表必须一起刷，否则卡片上还是旧块数
         loadKb();
+        loadMemVecStat();
       }
     };
     const kd = $("#kbDeepRead"), kds = $("#kbDeepStat");
-    if (kd) kd.onclick = () => startDeep("kb", kd, kds);
+    if (kd) kd.onclick = () => startDeepAll(kd, kds, $("#memDeepStat"));
     loadDeepLast("kb", kds);
     loadKbIndexStatus();
   })();
@@ -7398,33 +7403,15 @@
       loadMemory();
     };
 
-    // ---- 向量检索：试一句看召回 + 重建索引 ----
+    // ---- 向量检索：试一句看召回（重建索引 / 深度阅读已合并到知识库 ⋯ 菜单） ----
     const vgo = $("#memVecGo");
     if (vgo) vgo.onclick = () => runMemVecSearch();
     const vq = $("#memVecQ");
     if (vq) vq.onkeydown = (e) => {
       if (e.key === "Enter") { e.preventDefault(); runMemVecSearch(); }
     };
-    const vrb = $("#memVecRebuild");
-    if (vrb) vrb.onclick = async () => {
-      const old = vrb.textContent;
-      vrb.disabled = true;
-      vrb.textContent = "重建中…";
-      try {
-        const r = await api("/api/memory/reindex", { method: "POST" });
-        showToast(r.indexed
-          ? `索引已重建：${r.items} 条 · ${r.ms}ms`
-          : `已重建，但没有可用向量模型（${r.backend || "无"}），检索走关键词兜底`,
-          r.indexed ? "ok" : "warn");
-      } catch (e) {
-        showToast("重建失败：" + (e.message || e), "warn");
-      }
-      vrb.textContent = old;
-      vrb.disabled = false;
-      loadMemVecStat();
-    };
-    const md = $("#memDeepRead"), mds = $("#memDeepStat");
-    if (md) md.onclick = () => startDeep("mem", md, mds);
+    // 重建/深度阅读按钮已合并到「📚 知识库」⋯ 菜单；这里只留 #memDeepStat 的状态回显
+    const mds = $("#memDeepStat");
     loadDeepLast("mem", mds);
   }
   bindMemoryPanel();

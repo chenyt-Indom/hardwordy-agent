@@ -8306,7 +8306,10 @@ class _SystemPrompt:
               "· 子智能体用哪个模型已由用户在前端「🧠 模型」面板里定好，**不要自己改**（别给 model 传值）。\n"
               "· ★ **自迭代类任务（改自己代码 / 自我检查 / 反思自修 / 改机制）也可以走多智能体协同来保证质量**（用户 2026-12-20 要求）：这类活最容易「自己改、自己说好了」而漏错 —— 可以按「查证定位 → 修改 → 独立验证复核」拆给多个子智能体；改完必须派一个独立的复核员（子智能体）实际跑一遍验证，核对改动是否真的生效、有没有副作用，不许自己说一句「改好了」就算完。\n"
               "· 主智能体是「老板 + 协调员」：派活、盯进度、质检打回后决定谁重做、最后汇总；"
-               "每个子智能体的每一步都会进协作室（群聊），用户随时能看。\n",
+               "每个子智能体的每一步都会进协作室（群聊），用户随时能看。\n"
+               "★ **子智能体不是一次性的：任务中要反复调度**（用户 2026-12-22 要求）—— 一批子智能体交差回来后，你**必须**再看一眼结果：有要返工 / 补做 / 交叉复核 / 再验证的，立刻再调 spawn_subagents 或 add_work 继续派（同一批员工也能再派新活），**不许派一次就自己把剩下的全扛了**；只有当剩下的活真的是你一句话能做完的（单一事实问答、改一句话、查个数）才自己动手。\n"
+               "★ **任务中随时微调**（用户要求）：发现方向偏了 / 交付物不对 / 有人做得更好 → 用 revise_subagent 改某人的 task / deliverable（在跑的人下一轮就收到新要求），用 add_work 给某人加活（单人也能派），用 prune_subagents 撤掉没用的人，必要时再招新人；不要硬着头皮等所有人做完再说。\n"
+               "★ **积极开会、但别开没用的会**（用户要求）：用 meet_subagents 主动召集 1~N 个在岗员工开会（带议题、会上各自发言）。**必须开的 4 个节点**：① 一批结果回来、要定下一步之前 ② 要打回 / 返工之前 ③ 两人交付有冲突或口径不一致 ④ 收尾核对之前。**不该开的**：只有 1 个员工在岗、单一事实问答、进展顺利且没有分歧 —— 别为鸡毛蒜皮的小事开会；一次会只议一个议题，每人发言 ≤150 字，会完必须落到『谁去做什么』。\n",
                # ★ 2026-12-21（用户要求）：前端顶栏【协同】开关关掉时 ——
                #   把规则写进系统提示：禁止派子智能体，全部由主智能体自己完成。
                ("" if bool(cfg.get("collab_enabled", True)) else
@@ -8315,7 +8318,8 @@ class _SystemPrompt:
                 "（自动质检员也不会派），全部工作由你主智能体自己完成。\n"
                 "· 分诊那一行写「分诊：协同已关闭，不派子智能体」；\n"
                 "· 不要在回复里写「智能体分工报告」表格；\n"
-                "· 如果仍调用了 spawn_subagents，工具会直接拒绝并返回提示 —— 别重试，自己做完。\n"),
+                "· 如果仍调用了 spawn_subagents，工具会直接拒绝并返回提示 —— 别重试，自己做完。\n"
+                 "· meet_subagents / revise_subagent / add_work 本轮同样禁止调用。\n"),
              # 告诉模型时间去哪儿找（这句本身是稳定的，不会破坏缓存）
             "需要知道「现在几点/今天几号」时，看**用户消息末尾附的「当前时间」**，"
             "或调用 get_time 工具；不要凭训练数据猜日期。",
@@ -15901,6 +15905,44 @@ def rag_deep_status(kind: str = ""):
     if kind:
         return {"ok": True, "status": deepread.status(kind)}
     return {"ok": True, **deepread.info()}
+
+
+# ---------- 统一入口（2026-12-22：知识库 + 记忆库合成一条，前端只按一个按钮）----------
+@app.post("/api/rag/deep_read_all")
+def rag_deep_read_all(body: dict = None):
+    """【统一·深度阅读】知识库 + 记忆库一次跑完：依次 deep_read_kb → deep_read_mem。
+
+    body 可空；可带 force（是否强制重读全部）、trigger（触发来源，默认 button）。
+    返回 {"ok": True, "kb": …, "mem": …} —— 两库各自的结果原样带回。
+    """
+    from . import deepread
+    b = body or {}
+    force = bool(b.get("force"))
+    trigger = str(b.get("trigger") or "button")
+    kb_res = deepread.deep_read_kb(force=force, trigger=trigger)
+    mem_res = deepread.deep_read_mem(force=force, trigger=trigger)
+    return {"ok": True, "kb": kb_res, "mem": mem_res}
+
+
+@app.post("/api/rag/reindex_all")
+def rag_reindex_all():
+    """【统一·重建索引】知识库强制全量重建 + 记忆库重建，一次搞定。
+
+    先 kb.reindex(force=True) 拿统计，再 memvec.rebuild() 重建记忆向量索引，
+    返回两边的 stats 和知识库最新 index_status()。
+    """
+    from . import memvec
+    kb_stats = kb.reindex(force=True)
+    mem_stats = memvec.rebuild()
+    return {"ok": bool(kb_stats.get("ok")), "kb": kb_stats,
+            "mem": mem_stats, "status": kb.index_status()}
+
+
+@app.get("/api/rag/deep_status_all")
+def rag_deep_status_all():
+    """【统一·状态】知识库 + 记忆库深度阅读状态（前端轮询用）。"""
+    from . import deepread
+    return {"ok": True, "kb": deepread.status("kb"), "mem": deepread.status("mem")}
 
 
 # ---------- 本地文件读取 API ----------
