@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""真实端到端验证：子智能体协同班组（多来源查证 → 行程规划 → 写 Word → 质量监督员审核）
+"""真实端到端验证：子智能体协同班组（多来源查证 → 行程规划 → 写 Word → 监督员审核）
 
 跑法：python backend/_feature_tests/live_coop_20261220.py
 用本机保管的 DeepSeek Key（keyvault），真实联网、真实调用工具。

@@ -95,7 +95,7 @@ def test_subagent_writes_room():
     for k in ("plan", "task", "done", "dm", "review", "summary"):
         assert k in kinds, (k, kinds)
     assert any(x["sender"] == "主智能体" and x["kind"] == "plan" for x in items)
-    assert any(x["sender"] == "质量监督员" and x["kind"] == "review" for x in items)
+    assert any(x["sender"] == "监督员" and x["kind"] == "review" for x in items)
     dm = [x for x in items if x["kind"] == "dm"]
     assert dm and dm[0]["to"] == "写稿" and "结论-查资料" in dm[0]["text"], dm
 

@@ -4,7 +4,7 @@
 ① 新一轮完全无关任务 → 待机员工（词面对不上、未被主智能体判定留）被清理
 ② 主智能体判定留（kept_gen 印记）→ 员工保留
 ③ 用户 @ 提到某员工 → 绝不撤下
-④ spawn 收尾后 质量监督员 / 质检员 / 质检员（终检）被撤下
+④ spawn 收尾后 监督员 / 质检员 / 质检员（终检）被撤下
 ⑤ 中断（standby_all）→ 员工转待机、不丢名册、在岗名单不变
 ⑥ 新任务 session_reset → 世代号 +1，旧 add_active 被忽略、旧员工不被拉回
 ⑦ 延续 / 追问 → 不清空在岗员工
@@ -118,8 +118,8 @@ sa.run({"tasks": [
     {"name": "乙", "role": "研究员", "task": "任务乙：查另一件事", "deliverable": "3 条要点"},
 ], "review": {"max_rounds": 1, "criteria": "要点齐全"}}, ctx, [])
 act4 = cr.active_members()
-check("④ 收尾后 质检员/质量监督员/质检员（终检）都不在名单",
-      not ({"质检员", "质量监督员", "质检员（终检）"} & set(act4)), act4)
+check("④ 收尾后 质检员/监督员/质检员（终检）都不在名单",
+      not ({"质检员", "监督员", "质检员（终检）"} & set(act4)), act4)
 check("④ 主智能体派的 甲/乙 还在名单", "甲" in act4 and "乙" in act4, act4)
 check("④ 撤下不删名册（下一轮可同名重派）",
       "质检员" in {m.get("name") for m in cr.roster()}, len(cr.roster()))

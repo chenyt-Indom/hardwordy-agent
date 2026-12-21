@@ -10,7 +10,7 @@
      · 思考过程 kind=think 流式进协作室；
      · 主智能体下达的完整指令 kind=order（含任务全文 + 交付物）；
      · 实时工作 kind=work（第 N 步：正在调用 xxx）；
-     · 质量监督员实时监控 kind=monitor（巡检中 / 巡检通过 / 开始审核）。
+     · 监督员实时监控 kind=monitor（巡检中 / 巡检通过 / 开始审核）。
 """
 import os
 import re
@@ -102,7 +102,7 @@ def _fake(messages, model, api_key, tool_sch, tool_executor, **kw):
         yield ("content", '{"pass": true, "score": 9, "confidence": 0.8, '
                           '"cannot_verify": [], "rigor": "看了全部结论", "issues": []}')
         return
-    if sysp.startswith("你是「质量监督员」"):
+    if sysp.startswith("你是「监督员」"):
         yield ("content", '{"ok": true}')
         return
     yield ("thinking", "我先查一下时间，再动笔。")
@@ -119,7 +119,7 @@ def test_subagent_stream_order_work_monitor():
     orig = ds.chat_stream_with_tools
     orig_disp = _tools.dispatch
     ds.chat_stream_with_tools = _fake
-    # 工具结果给长一点（>=60 字）→ 触发质量监督员的中途巡检
+    # 工具结果给长一点（>=60 字）→ 触发监督员的中途巡检
     _tools.dispatch = lambda name, args, ev=None, ctx=None: (
         "工具结果：" + "这是一段足够长的返回内容，用来触发中途质检巡检。" * 3)
     try:
@@ -157,7 +157,7 @@ def test_subagent_stream_order_work_monitor():
     assert wk, kinds
     assert "第 1 步" in wk[0]["text"] and "get_time" in wk[0]["text"], wk[0]
 
-    # ④ 质量监督员实时监控：巡检中 / 巡检通过 / 开始审核
+    # ④ 监督员实时监控：巡检中 / 巡检通过 / 开始审核
     mo = [x for x in items if x["kind"] == "monitor"]
     assert any("巡检中" in x["text"] for x in mo), mo
     assert any("巡检通过" in x["text"] for x in mo), mo

@@ -86,7 +86,7 @@ def test_parallel_fake():
 
     assert "并行子智能体结果" in r and "共 2 个" in r, r[:200]
     assert "甲" in r and "乙" in r
-    # 2 个子智能体 + 1 次质量监督员审核（2026-12-20 协同升级后默认带审核）
+    # 2 个子智能体 + 1 次监督员审核（2026-12-20 协同升级后默认带审核）
     assert len(seen_models) >= 2, seen_models
     subs = [e for e in evs if isinstance(e, dict) and e.get("type") == "subagent"]
     states = [e.get("state") for e in subs]

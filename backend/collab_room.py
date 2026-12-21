@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""协作室（群聊）—— 主智能体、子智能体、质量监督员、老板（用户）在同一个群里各司其职。
+"""协作室（群聊）—— 主智能体、子智能体、监督员、老板（用户）在同一个群里各司其职。
 
 2026-12-21 用户要求：
   「创建一个协作室，类似微信群，各司其职，可以安排任务」
@@ -101,7 +101,7 @@ def _next_id_locked() -> int:
         mx = 0
         p0 = room_path()
         if os.path.exists(p0):
-            with open(p0, "r", encoding="utf-8") as f:
+            with open(p0, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     try:
                         mx = max(mx, int(json.loads(line).get("id") or 0))
@@ -312,7 +312,7 @@ def recent(limit: int = 300, since: int = 0) -> list:
         p = room_path()
         if not os.path.exists(p):
             return []
-        with open(p, "r", encoding="utf-8") as f:
+        with open(p, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -603,7 +603,7 @@ def roster() -> list:
         p = roster_path()
         if not os.path.exists(p):
             return []
-        with open(p, "r", encoding="utf-8") as f:
+        with open(p, "r", encoding="utf-8", errors="ignore") as f:
             d = json.load(f)
         return d if isinstance(d, list) else []
     except Exception:                                       # noqa: BLE001
@@ -950,7 +950,7 @@ def room_gen() -> int:
     try:
         p = gen_path()
         if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
                 raw = str(f.read()).strip()
             if raw:
                 v = int(raw)
@@ -972,7 +972,7 @@ def _load_cancelled() -> dict:
     try:
         p = cancelled_path()
         if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
                 d = json.load(f)
             if isinstance(d, dict):
                 return d
@@ -1079,7 +1079,7 @@ def active_members() -> list:
     try:
         p = active_path()
         if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
                 d = json.load(f)
             if isinstance(d, list) and d:
                 return [str(x) for x in d if str(x).strip()]
@@ -1118,10 +1118,10 @@ def session_reset() -> list:
 
 
 def is_auto_reviewer(nm: str) -> bool:
-    """★ 2026-12-21（用户要求）：自动派生的「质量监督员 / 质检员」**每轮都撤掉、下一轮重新派** ——
+    """★ 2026-12-21（用户要求）：自动派生的「监督员 / 质检员」**每轮都撤掉、下一轮重新派** ——
     它们不该跨轮累积（否则名单里会堆着 7 个待机监督员，占名单）。"""
     s = str(nm or "").strip()
-    return s.startswith("质量监督员") or s.startswith("质检员")
+    return s.startswith("监督员") or s.startswith("质检员")
 
 
 def drop_stale_reviewers(keep_names=None) -> list:
@@ -1358,7 +1358,7 @@ def stop_epoch() -> int:
     try:
         p = stop_path()
         if os.path.exists(p):
-            raw = str(open(p, "r", encoding="utf-8").read()).strip()
+            raw = str(open(p, "r", encoding="utf-8", errors="ignore").read()).strip()
             if raw:
                 return int(raw)
     except Exception:                                       # noqa: BLE001
@@ -1578,7 +1578,7 @@ def add_active(name: str, gen: int | None = None) -> list:
 
 
 def retire_auto_derived(names, reason: str = "") -> list:
-    """撤下**本轮自动派生**的质量把关员工（质量监督员 / 质检员 / 质检员（终检））。
+    """撤下**本轮自动派生**的质量把关员工（监督员 / 质检员 / 质检员（终检））。
 
     ★ 2026-12-21（用户要求）：监督员 / 质检员**每轮都撤掉**，下一轮按需重新派 ——
       否则它们一轮轮累积、占着在岗名单（实测累积到 7~9 位，名单乱套）。
@@ -1830,29 +1830,115 @@ def pick_members(text: str, tr: dict | None = None) -> list:
 
 
 # ---------------- 开会（自动触发） ----------------
+# ★ 2026-12-22（用户要求）：会议底座 —— 会议注册表 + 多轮 + 多会并行 + 会间互通 + 主智能体可加入。
+_MEETINGS: dict = {}      # meeting_id -> {id,topic,participants,host,state,round,max_rounds,created,ended}
+_MEET_SEQ = {"n": 0}
+_MEET_LOCK = threading.Lock()
 
-def meeting_start(topic: str, participants=None, host: str = "主智能体") -> str:
-    """开一场会：返回 meeting_id。群消息 kind=meeting（前端渲染成可折叠会议卡片）。"""
-    mid = "mt%d" % int(time.time() * 1000)
-    ps = [str(x) for x in (participants or []) if str(x).strip()]
-    post(host, "主持人", "🗣 开会：「%s」—— %s"
-         % (_clip(topic, 60), " × ".join([host] + ps[:6])),
+
+def meeting_start(topic: str, participants=None, host: str = "主智能体",
+                  max_rounds: int = 1) -> str:
+    """开一场会：返回 meeting_id（时间戳 + 自增序号，同毫秒并发也不撞）。
+    群消息 kind=meeting（前端渲染成可折叠会议卡片）。max_rounds>1 = 多轮会议。"""
+    with _MEET_LOCK:
+        _MEET_SEQ["n"] += 1
+        mid = "mt%d-%d" % (int(time.time() * 1000), _MEET_SEQ["n"])
+        try:
+            _mr = max(1, min(6, int(max_rounds)))
+        except Exception:                                   # noqa: BLE001
+            _mr = 1
+        ps = [str(x) for x in (participants or []) if str(x).strip()]
+        _MEETINGS[mid] = {"id": mid, "topic": _clip(topic, 120), "participants": ps,
+                          "host": host or "主智能体", "state": "open", "round": 1,
+                          "max_rounds": _mr, "created": time.time(), "ended": 0.0}
+    post(host, "主持人", "🗣 开会：「%s」—— %s%s"
+         % (_clip(topic, 60), " × ".join([host] + ps[:6]),
+            ("（最多 %d 轮）" % _mr) if _mr > 1 else ""),
          kind="meeting", meta={"meeting_id": mid, "topic": _clip(topic, 120),
-                               "participants": ps, "state": "open"})
+                               "participants": ps, "state": "open",
+                               "round": 1, "max_rounds": _mr})
     return mid
 
 
-def meeting_say(mid: str, speaker: str, role: str, text: str) -> None:
-    """会议发言（流式逐条追加）。"""
+def meeting_say(mid: str, speaker: str, role: str, text: str, round: int | None = None) -> None:
+    """会议发言（流式逐条追加）。round = 第几轮（多轮会议用）。"""
     if not mid or not str(text or "").strip():
         return
+    _m = _MEETINGS.get(mid)
+    _rd = round
+    if _rd is None:
+        _rd = int(_m.get("round") or 1) if _m else 1
+    if _m:
+        try:
+            if int(_rd) > int(_m.get("round") or 1):
+                _m["round"] = int(_rd)
+        except Exception:                                   # noqa: BLE001
+            pass
     post(speaker, role or "员工", str(text), kind="meeting_say",
-         meta={"meeting_id": mid})
+         meta={"meeting_id": mid, "round": _rd})
 
 
 def meeting_end(mid: str, text: str, sender: str = "主智能体", role: str = "主持人") -> None:
     """会议结论（主智能体裁决 / 授权；子智能体之间的小组会由发起人收尾）。"""
     if not mid:
         return
+    _m = _MEETINGS.get(mid)
+    if _m:
+        _m["state"] = "closed"
+        _m["ended"] = time.time()
     post(sender or "主智能体", role or "主持人", "会议结论：" + _clip(text, 300),
          kind="meeting_end", meta={"meeting_id": mid})
+
+
+def meeting_list(open_only: bool = False) -> list:
+    """★ 2026-12-22：列出会议（主智能体巡视 / 加入进行中的会）。"""
+    out = []
+    for m in list(_MEETINGS.values()):
+        if open_only and m.get("state") != "open":
+            continue
+        out.append(dict(m))
+    out.sort(key=lambda x: x.get("created") or 0)
+    return out
+
+
+def meeting_join(mid: str, who: str) -> bool:
+    """★ 2026-12-22：主智能体（或别的员工）加入一场进行中的会议。已散会 → False。"""
+    m = _MEETINGS.get(mid)
+    if not m or m.get("state") != "open" or not str(who or "").strip():
+        return False
+    if who not in m["participants"] and who != m.get("host"):
+        m["participants"].append(who)
+    return True
+
+
+def meeting_history(mid: str, limit: int = 40) -> str:
+    """★ 2026-12-22：把某场会议的全部发言拼成文本（会议间互通 / 主智能体加入前先看议程）。"""
+    if not mid:
+        return ""
+    rows = []
+    try:
+        for r in recent(limit=1000):
+            _mt = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+            if str(_mt.get("meeting_id") or "") != str(mid):
+                continue
+            _rd = _mt.get("round")
+            rows.append("[%s] %s：%s" % (
+                ("第%s轮" % _rd) if _rd else (r.get("kind") or "会"),
+                r.get("sender") or "-", _clip(r.get("text") or "", 200)))
+    except Exception:                                       # noqa: BLE001
+        return ""
+    return "\n".join(rows[-limit:])
+
+
+def meeting_forward(from_mid: str, to_mid: str, text: str, sender: str = "主智能体") -> bool:
+    """★ 2026-12-22：会议间互通 —— 把 A 会的要点转给 B 会（B 会消息带 from_meeting）。"""
+    if not (from_mid and to_mid) or not str(text or "").strip():
+        return False
+    tm = _MEETINGS.get(to_mid)
+    if not tm or tm.get("state") != "open":
+        return False
+    post(sender or "主智能体", "转达", "【来自会议 %s】%s" % (from_mid, _clip(text, 300)),
+         kind="meeting_say",
+         meta={"meeting_id": to_mid, "round": tm.get("round") or 1,
+               "from_meeting": from_mid})
+    return True

@@ -113,7 +113,7 @@ def test_memory_text():
     _reset()
     collab_room.post("主智能体", "协调", "派活：2 个子任务", kind="plan")
     collab_room.post("张三", "研究员", "交差：查到了 3 个景点", kind="done")
-    collab_room.post("质量监督员", "审核员", "审核：通过", kind="review")
+    collab_room.post("监督员", "监督员", "审核：通过", kind="review")
     mt = collab_room.memory_text()
     assert "派活：2 个子任务" in mt and "查到了 3 个景点" in mt and "审核：通过" in mt, mt
 
@@ -130,7 +130,7 @@ def _fake(messages, model, api_key, tool_sch, tool_executor, **kw):
                           '"cannot_verify": ["没有原始数据，数字没法核实"], '
                           '"rigor": "只看了文字结论，没查原始文件", "issues": []}')
         return
-    if sysp.startswith("你是「质量监督员」"):          # 中途巡检：不拦
+    if sysp.startswith("你是「监督员」"):          # 中途巡检：不拦
         yield ("content", '{"ok": true}')
         return
     # 模拟子智能体调一次工具 → 触发「完成一步就交差」

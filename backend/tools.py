@@ -1801,6 +1801,9 @@ def make_schemas(web_enabled: bool = False, kb_enabled: bool = False,
         schemas.append(_MEET_SUB_SCHEMA)      # meet_subagents：主动召集子智能体开会
         schemas.append(_REVISE_SUB_SCHEMA)    # revise_subagent：任务中微调某个子智能体
         schemas.append(_ADD_WORK_SCHEMA)      # add_work：给 1~N 个子智能体派新活（单人也能派）
+        # ★ 2026-12-22（用户要求）：主智能体巡视 + 调整把关编制（同样只在协同开时暴露）
+        schemas.append(_PATROL_SCHEMA)        # patrol_subagents：巡视全员 / 负载 / 告警 / 进行中的会
+        schemas.append(_ADJUST_STAFF_SCHEMA)  # adjust_staff：增派或重定监督员 / 质检员编制
     # ★ 2026-12-20（用户要求）：清点子智能体清单（只撤下跟本次任务毫无关联的）
     schemas.append(_PRUNE_SCHEMA)
     # ---------- 「眼睛」：截图 / 看图（2026-11-08）----------
@@ -3630,7 +3633,7 @@ _SPAWN_SCHEMA = {
             "拿到完整对话上下文 + 并行进度板，能调用和主智能体一样的工具（可用 tools 白名单限定）；\n"
             "· **依赖**：depends_on 写清它等谁 —— 依赖满足才开工，互不依赖的自动并行（不用你分两批）；\n"
             "· **传话**：send_to 写清它的结论要交给谁 —— 完成后结论会直接进对方的收件箱；\n"
-            "· **审核**：默认会派一个「质量监督员」审全部交付物，不通过会自动打回给对应子智能体重做"
+            "· **审核**：默认会派一个「监督员」审全部交付物，不通过会自动打回给对应子智能体重做"
             "（review.max_rounds 控制返工轮数，默认 1）；\n"
             "· 子智能体失败会自动重试 1 次；仍失败会在汇总里标出来，由你决定改派；\n"
             "· 子智能体不能问用户（ask_user 不可用），也不会再派子智能体；\n"
@@ -3649,19 +3652,19 @@ _SPAWN_SCHEMA = {
             "用 shared 写清共同约束，每个子智能体都会收到；不要指望它们自己对齐。\n"
             "4) 每个子智能体做完后，同伴的进度板上能看到它的结论；想定向交付就用 send_to。\n"
              "5) 有成品产出（Word/PPT/Excel/代码）时，用 review.criteria 写清验收标准，"
-             "让质量监督员照着审。\n"
+             "让监督员照着审。\n"
               "6) **每轮任务重新定班子（用户要求）**：延续上一轮的对话时在岗员工还在（接着用）；"
               "与上一轮无关的新任务一开始在岗名单已清零，只有你主智能体；"
              "名册里的旧员工只是参考，**不会自动上岗**。要不要派人、派几个、叫什么名字、"
              "各自负责什么，都必须由你按**这次任务**重新定（重新调用老员工也要重写 role/task/deliverable，"
              "不能照搬上次的分工）。\n"
                "7) **监督必不可少（强制）**：只要有子智能体就一定开监督（传 enabled=false 也无效）；"
-                "⚠️ 监督员**按工作量派发**（不是 1 个子智能体配 1 个）：系统按各子任务的工作量自动分成 1~3 组，"
-               "每组 1 个监督员（质量监督员·N组）实时盯它那一组的每一步、核对是否偏离你的方案；"
-               "总质量监督员最后审全部交付物并打回重做。有成品时把 review.criteria 写清。\n"
+                "⚠️ 监督员**按主智能体定编派发**（不是 1 个子智能体配 1 个）：默认按工作量分成 1~3 组（n≥2 时最多 ⌈n/2⌉ 名，绝不 1:1），你可以在 review.supervisors 里指定人数、忙不过来用 adjust_staff 增派；"
+               "每组 1 个监督员（监督员·N组）实时盯它那一组的每一步、核对是否偏离你的方案；"
+               "总监督员最后审全部交付物并打回重做。有成品时把 review.criteria 写清。\n"
                "8) 子智能体之间可以随时用 meet 开会（主智能体可不在场）；涉及关键步骤 / 关键改变"
                "时会请示你（tell_main）。\n"
-               "9) **质检员（自动派，按工作量 1~3 名）**：监督员盯「模型状态 / 有没有跑偏」，"
+               "9) **质检员（自动派，主智能体定编 —— review.qc 可指定人数，默认按工作量 1~3 名、不 1:1）**：监督员盯「模型状态 / 有没有跑偏」，"
                "质检员专门查「产物的效果」—— 功能完整性、美观、排版、颜色、布局、流畅度，"
                "以及图片有没有水印 / 广告 / 二维码（有水印或广告的图一律不合格）。"
                "员工每交差 / 每调一次产出类工具（make_docx / make_pptx / make_xlsx / generate_image / "
@@ -3685,7 +3688,7 @@ _SPAWN_SCHEMA = {
                             "name": {"type": "string",
                                      "description": "子智能体名字，短一点，如「查价格」「写方案」"},
                             "role": {"type": "string",
-                                     "description": "角色（如：研究员 / 路线规划师 / 撰稿人 / 审核员）"},
+                                     "description": "角色（如：研究员 / 路线规划师 / 撰稿人 / 监督员）"},
                             "task": {"type": "string",
                                      "description": "这个子智能体要独立完成的子任务（写清要求与产出）"},
                             "deliverable": {"type": "string",
@@ -3712,13 +3715,16 @@ _SPAWN_SCHEMA = {
                                            "会原样附给每个子智能体，保证它们口径一致。")},
                 "review": {
                     "type": "object",
-                    "description": ("可选：质量监督员审核（默认开）。不通过会自动打回给对应子智能体重做。"
+                    "description": ("可选：监督员审核（默认开）。不通过会自动打回给对应子智能体重做。"
                                     "传 {\"enabled\": false} 可关闭；max_rounds 是返工轮数上限（默认 1，最大 3）；"
-                                    "criteria 写验收标准（如「必须含时间/地址/交通方式」）。"),
+                                    "criteria 写验收标准（如「必须含时间/地址/交通方式」）。"
+                                    "supervisors / qc：监督员 / 质检员人数（主智能体定编，整数或 \"auto\"）—— 不 1:1，忙不过来用 adjust_staff 增派。"),
                     "properties": {
                         "enabled": {"type": "boolean"},
                         "max_rounds": {"type": "integer"},
                         "criteria": {"type": "string"},
+                        "supervisors": {"type": "integer", "description": "监督员人数（主智能体定编）"},
+                        "qc": {"type": "integer", "description": "质检员人数（主智能体定编）"},
                     },
                 },
                 "model": {"type": "string",
@@ -3751,7 +3757,9 @@ _MEET_SUB_SCHEMA = {
             "· **什么时候别用**：一句话就能说清的小事、没有分歧也没有新信息、纯走过场 —— "
             "别因为鸡毛蒜皮开会（工具调用白花时间）。\n"
             "· 参数：topic 必填（议题一句话）；with 填参会子智能体名字（留空 = 全部在岗子智能体，"
-            "不含主智能体）；message 写这次要讨论什么。"
+            "不含主智能体）；message 写这次要讨论什么；rounds = 轮数（默认 1，最多 4，可多轮交流）；"
+            "meeting_id = 加入一场进行中的会（先用 patrol_subagents 看 id）；"
+            "forward_to = 会后把要点转给另一场会（会议间互通）；conclusion = 你当场给结论（给了就收尾）。"
         ),
         "parameters": {
             "type": "object",
@@ -3761,6 +3769,10 @@ _MEET_SUB_SCHEMA = {
                          "description": "要叫来开会的子智能体名字（可多个）；留空 = 全部在岗子智能体"},
                 "message": {"type": "string",
                             "description": "会上要讨论什么（背景 / 具体问题 / 你想听什么意见）"},
+                "rounds": {"type": "integer", "description": "会议轮数（默认 1，最多 4）—— 多轮交流用"},
+                "meeting_id": {"type": "string", "description": "加入一场进行中的会议（先用 patrol_subagents 看 id）；不给 = 新开一场"},
+                "forward_to": {"type": "string", "description": "会后把要点转给另一场会的 id（会议间互通）"},
+                "conclusion": {"type": "string", "description": "主智能体当场给的结论 —— 给了就收尾这场会"},
             },
             "required": ["topic"],
         },
@@ -3835,8 +3847,58 @@ _ADD_WORK_SCHEMA = {
                 "shared": {"type": "string",
                            "description": "可选：所有子任务共同的约束 / 前提（原样附给每个子智能体）"},
                 "review": {"type": "object",
-                           "description": "可选：质量监督员审核设置（同 spawn_subagents）"},
+                           "description": "可选：监督员审核设置（同 spawn_subagents）"},
                 "model": {"type": "string", "description": "可选：统一用的云端模型"},
+            },
+            "required": [],
+        },
+    },
+}
+
+
+# =====================================================================
+# ★ 2026-12-22（用户要求）：主智能体的 2 个协同调度工具
+#   · patrol_subagents  巡视全员（含监督员 / 质检员）状态、负载、告警、进行中的会
+#   · adjust_staff      调整把关编制（监督员 / 质检员）—— 忙不过来就增派
+# =====================================================================
+_PATROL_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "patrol_subagents",
+        "description": (
+            "【主智能体巡视】一眼看清全员状态（含监督员 / 质检员）、把关负载、未处理告警、"
+            "进行中的会议。\n"
+            "· 什么时候用：子智能体在跑的时候（尤其是中途 / 收尾前）主动巡视一遍；"
+            "收到告警、或者想看看有没有人卡住 / 忙不过来。\n"
+            "· 参数：resolve=true 表示把未处理告警标记为「已处理」。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "resolve": {"type": "boolean", "description": "true = 把未处理告警标为已处理"},
+            },
+            "required": [],
+        },
+    },
+}
+
+_ADJUST_STAFF_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "adjust_staff",
+        "description": (
+            "【主智能体调整把关编制】监督员 / 质检员忙不过来 → 增派或重新定编（不用重开一轮）。\n"
+            "· 什么时候用：patrol_subagents 看到负载高 / 有告警；或你判断这批活把关压力大。\n"
+            "· 参数：supervisors / qc 定本轮编制（整数）；add_supervisors / add_qc 增派几名。\n"
+            "· 增派的人会登记进在岗名单，定编数字作为下一批 spawn 的默认编制。"
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "supervisors": {"type": "integer", "description": "监督员编制（整数）"},
+                "qc": {"type": "integer", "description": "质检员编制（整数）"},
+                "add_supervisors": {"type": "integer", "description": "增派几名监督员"},
+                "add_qc": {"type": "integer", "description": "增派几名质检员"},
             },
             "required": [],
         },
@@ -3947,6 +4009,13 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         # 给 1~N 个子智能体派新活（单人也能派）
         from . import subagent as _subagent_addwork
         return _subagent_addwork.add_work(arguments, context, ui_events)
+    # ★ 2026-12-22（用户要求）：主智能体巡视 + 调整把关编制
+    if name == "patrol_subagents":
+        from . import subagent as _subagent_patrol
+        return _subagent_patrol.patrol_subagents(arguments, context, ui_events)
+    if name == "adjust_staff":
+        from . import subagent as _subagent_staff
+        return _subagent_staff.adjust_staff(arguments, context, ui_events)
     if name == "prune_subagents":
         # ★ 2026-12-20（用户要求）：主智能体亲自清点清单 —— 只撤下跟本次任务毫无关联的
         from . import collab_room as _cr_prune

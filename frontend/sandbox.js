@@ -2316,7 +2316,7 @@
 
   function subDetailHtml(s, cls) {
     var j, stps = s.steps || [], iss = s.issues || [];
-    var isRv = (s.role === "审核员");
+    var isRv = (s.role === "监督员");
     var stt = cls === "err" ? (isRv ? "质检未通过" : "失败") : (cls === "ok" ? "已完成" : "进行中");
     var h = '<div class="sbx-sdmeta">状态：' + stt + ' · 步骤 ' + stps.length +
             (s.ms ? ' · 耗时 ' + (s.ms / 1000).toFixed(1) + 's' : '') + '</div>';
@@ -2729,7 +2729,7 @@
   }
 
   // ★ 2026-12-21（用户要求）：半屏「协作室」页 —— 类似微信群：主智能体 / 子智能体 /
-  //   质量监督员 / 老板（用户）都在同一个群里各司其职；底部输入框可直接在群里安排任务。
+  //   监督员 / 老板（用户）都在同一个群里各司其职；底部输入框可直接在群里安排任务。
   var _roomTimer = 0, _roomPullAt = 0;
   function stopRoomTimer() { if (_roomTimer) { clearInterval(_roomTimer); _roomTimer = 0; } }
   // ★ 2026-12-24（用户要求）：协作室的发送按钮 = 主输入框的同一个状态
@@ -3347,13 +3347,13 @@
   function _subStt(s) {
     if (s.state === "idle") return "在岗待机";
     var cls = _subCls(s);
-    if (cls === "err") return (s.role === "审核员") ? "质检未通过" : "失败";
+    if (cls === "err") return (s.role === "监督员") ? "质检未通过" : "失败";
     return cls === "ok" ? "已完成" : "进行中";
   }
 
   function renderSubsDock(tl, host, list) {
     // ★ 2026-12-20（用户要求）：清单 = 协作室同一份名单（team）—— 不在名单里的旧卡片不显示，
-    //   名单里还没卡的（质检员 / 质量监督员）补一张「在岗待机」卡。
+    //   名单里还没卡的（质检员 / 监督员）补一张「在岗待机」卡。
     var subs = list || (_teamCache ? _teamAlign((tl && tl.subs) || [], _teamCache) : ((tl && tl.subs) || []));
     _teamPull();
     if (!subs.length) {

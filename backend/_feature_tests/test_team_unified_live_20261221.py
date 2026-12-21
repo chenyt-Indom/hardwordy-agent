@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """「三套名单共用同一份 team」+「不许有隐藏不报的子智能体」回归测试（2026-12-21 用户要求）
 
-用户报：左侧「子智能体名单」7 个（质量监督员·1/2/3组、质检员·1/2/3组、质检员（终检）），
+用户报：左侧「子智能体名单」7 个（监督员·1/2/3组、质检员·1/2/3组、质检员（终检）），
         右侧「智能体」tab 只有 4 个（主智能体 + 3 位员工），名字对不上。
 根因：
   ① 左侧 renderSubs 直接读 tl.subs（本轮事件流），没走 team 对齐 → 跟另外两处各说各话；
@@ -59,8 +59,8 @@ def team_names():
 # ---------------- ① live 登记表 ----------------
 reset()
 check("① 初始 live_subs 为空", sa.live_subs() == [], sa.live_subs())
-sa.live_add(["质量监督员·1组", "质检员·1组"])
-check("① live_add 后能取到", set(sa.live_subs()) == {"质量监督员·1组", "质检员·1组"}, sa.live_subs())
+sa.live_add(["监督员·1组", "质检员·1组"])
+check("① live_add 后能取到", set(sa.live_subs()) == {"监督员·1组", "质检员·1组"}, sa.live_subs())
 sa.live_clear()
 check("① live_clear 后清空", sa.live_subs() == [], sa.live_subs())
 
@@ -74,12 +74,12 @@ base = team_names()
 check("② 只有 active 时 team = 主智能体 + 3 位员工",
       base == ["主智能体", "复核撤下机制", "实测中断待机", "回归检查"], base)
 
-sa.live_add(["质量监督员·1组", "质检员·1组", "质检员（终检）"])
+sa.live_add(["监督员·1组", "质检员·1组", "质检员（终检）"])
 t = team_names()
 check("② 正在跑的自动派生员工 一定在 team 里（不许隐藏不报）",
-      all(x in t for x in ["质量监督员·1组", "质检员·1组", "质检员（终检）"]), t)
+      all(x in t for x in ["监督员·1组", "质检员·1组", "质检员（终检）"]), t)
 check("② 不多不少：team = active ∪ live（无重复）",
-      set(t) == set(base) | {"质量监督员·1组", "质检员·1组", "质检员（终检）"}
+      set(t) == set(base) | {"监督员·1组", "质检员·1组", "质检员（终检）"}
       and len(t) == len(set(t)), t)
 
 # ---------------- ③ prune_active / sweep_active 不撤「还在跑」的 ----------------
@@ -90,15 +90,15 @@ check("③ prune_active 不撤正在跑的员工（实测中断待机）",
 check("③ prune_active 照常撤掉无关且没在跑的（复核撤下机制 / 回归检查）",
       "复核撤下机制" in r["dropped"] and "回归检查" in r["dropped"], r)
 t2 = team_names()
-check("③ prune 之后 team 里正在跑的仍在（质量监督员·1组 走 live 并集）",
-      "质量监督员·1组" in t2 and "实测中断待机" in t2, t2)
+check("③ prune 之后 team 里正在跑的仍在（监督员·1组 走 live 并集）",
+      "监督员·1组" in t2 and "实测中断待机" in t2, t2)
 r2 = cr.sweep_active("继续改一下名单机制的代码")
 check("③ sweep_active 不撤正在跑的员工", "实测中断待机" in r2["kept"], r2)
 
 sa.live_clear()
 t3 = team_names()
 check("③ 收工（live_clear）后：不在 active 的自动派生员工从 team 消失（不多留）",
-      "质量监督员·1组" not in t3, t3)
+      "监督员·1组" not in t3, t3)
 check("③ 收工后 team 与 active_members 完全一致",
       t3 == [n for n in cr.active_members() if n != "老板"], t3)
 

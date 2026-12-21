@@ -7,7 +7,7 @@
      并且和主输入框共用同一份附件（images / docs / videoB64）。
   3. 分工自动决定：系统提示里写着「任务分诊」（不用用户开口说派子智能体）、
      spawn_subagents 一直在工具清单里；只有一个子任务会被拒绝（≥2 个才派）。
-  4. 监督员按工作量派发（不是一人一个）—— 详见 test_supervise_meet_20261224.py。
+  4. 监督员主智能体定编发（不是一人一个）—— 详见 test_supervise_meet_20261224.py。
 """
 import os
 import sys
@@ -60,7 +60,7 @@ def test_auto_dispatch_prompt_and_schema():
     assert "spawn_subagents" in names, "spawn_subagents 没在工具清单里（主智能体根本派不了活）"
     sp = [x for x in sch if (x.get("function") or {}).get("name") == "spawn_subagents"][0]
     desc = sp["function"]["description"]
-    assert "按工作量派发" in desc, "工具说明里没写监督员按工作量派发"
+    assert "主智能体定编" in desc, "工具说明里没写监督员主智能体定编"
     assert "不用等用户开口" in desc, "工具说明里没写「不用等用户开口说派子智能体」"
 
     prompt = _main._SystemPrompt.build("元旦假期我要去洛阳，帮我安排三天行程")

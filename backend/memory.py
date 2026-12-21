@@ -267,6 +267,25 @@ def _index_touch():
         memvec.touch()
     except Exception:
         logger.debug("silent-except", exc_info=True)
+    # ★ 2026-12-22（补上一轮遗漏）：记忆写入后同步 deepread 的 mem_vec 表 ——
+    #   写记忆不经过深度阅读时 mem_vec 不会更新，verify_mem 会报「残留旧条目 / 缺向量」。
+    #   只重算向量（不跑分类 / 不调 LLM）；任何失败都不影响记忆本身。
+    try:
+        from . import deepread, ragstore, ragchunk
+        _items = deepread.mem_items()
+        _texts = [str(it.get("text") or "") for it in _items]
+        _vecs = ragchunk.embed_texts(_texts) if _texts else None
+        # ★ 2026-12-22（复核员 P1-1）：向量后端不可用时 embed_texts 返回 None ——
+        #   mem_replace(items, None) 会先 DELETE 再一条不插 → 把 mem_vec 全清空。
+        #   所以 None 直接不写（保留旧数据）。
+        if _vecs is None:
+            logger.debug("memory 同步 mem_vec 跳过：向量后端不可用")
+            return
+        ragstore.mem_replace(
+            [{"key": it.get("key"), "scope": (it.get("sid") or it.get("level") or ""),
+              "text": it.get("text")} for it in _items], _vecs)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("memory 同步 mem_vec 失败", exc_info=True)
 
 
 def _size(path) -> int:

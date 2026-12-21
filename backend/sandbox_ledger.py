@@ -217,7 +217,7 @@ def record_subagents(payload: dict) -> dict:
                "prompt": prompt, "duration_ms": dur, "steps": steps,
                "artifacts": [], "red_count": len(errs), "red_steps": red_steps,
                "subagents": subs}
-        # ★ 2026-12-20 协同升级：质量监督员的审核结论也入账（谁被打回、为什么）
+        # ★ 2026-12-20 协同升级：监督员的审核结论也入账（谁被打回、为什么）
         rv = p.get("review")
         if isinstance(rv, dict):
             rec["review"] = {

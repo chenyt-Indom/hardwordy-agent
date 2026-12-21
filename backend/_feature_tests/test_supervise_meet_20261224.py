@@ -4,7 +4,7 @@
   1. 监督必不可少：只要有子智能体就必须有监督 —— 传 review.enabled=false / review=False
      也强制开；只有 1 个子智能体也要审。
   2. 多个监督员实时同时监督所有子智能体：每个子智能体 1 个专属监督员
-     （sender = 「质量监督员·<名字>」），并发出现，且审核时会核对「有没有偏离主智能体方案」。
+     （sender = 「监督员·<名字>」），并发出现，且审核时会核对「有没有偏离主智能体方案」。
   3. 子智能体之间可以开会（主智能体可以不在场）：meet 工具 → meeting 卡片的
      participants 不含主智能体，参会者各自发言、有会议结论；
      ask_main=true（关键步骤 / 关键改变）→ 自动请示主智能体（dm → 主智能体）。
@@ -63,7 +63,7 @@ def _fake(messages, model, api_key, tool_sch, tool_executor, **kw):
         yield ("content", '{"pass": true, "score": 9, "confidence": 0.8, '
                           '"cannot_verify": [], "rigor": "看了全部结论", "issues": []}')
         return
-    if sysp.startswith("你是「质量监督员」"):
+    if sysp.startswith("你是「监督员」"):
         yield ("content", '{"ok": true}')
         return
     if "正在和同伴" in sysp:
@@ -109,16 +109,16 @@ def test_force_review_and_multi_supervisors():
         {"name": "乙", "role": "撰稿人", "task": "写稿", "deliverable": "500 字"},
     ], {"enabled": False})
     # ① 强制开：传 enabled=False 仍然有审核
-    assert any(x["kind"] == "review" and x["sender"] == "质量监督员" for x in items), \
+    assert any(x["kind"] == "review" and x["sender"] == "监督员" for x in items), \
         "传 review.enabled=false 后监督员不该消失"
-    # ② ★ 2026-12-25（用户要求）：监督员按工作量派发 —— 2 个子任务 = 1 个监督员盯全部，
+    # ② ★ 2026-12-25（用户要求）：监督员主智能体定编发 —— 2 个子任务 = 1 个监督员盯全部，
     #    不再 1 个子智能体配 1 个专属监督员
-    rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("质量监督员·")}
+    rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("监督员·")}
     assert not rvs, "2 个子任务不该再派「一人一个」专属监督员：%s" % rvs
-    assert any(x["sender"] == "质量监督员" and x["kind"] == "review" for x in items)
-    # ③ 方案里写明「按工作量派 N 名」
+    assert any(x["sender"] == "监督员" and x["kind"] == "review" for x in items)
+    # ③ 方案里写明「主智能体定编 N 名」
     plans = [x["text"] for x in items if x["kind"] in ("plan", "triage") or "方案" in str(x.get("text"))]
-    assert any("按工作量派 1 名" in t for t in plans), plans[:3]
+    assert any("主智能体定编 1 名" in t for t in plans), plans[:3]
     # ④ 重要产出：done 带完整详细内容（>300 字）+ important 标记
     dns = [x for x in items if x["kind"] == "done"]
     assert dns, "没有 done 重要产出消息"
@@ -131,7 +131,7 @@ def test_force_review_and_multi_supervisors():
 
 
 def test_single_subagent_still_supervised():
-    """review=False（bool 形式）也不许关监督；工作量不大时 1 个监督员盯全部（按工作量派发）。
+    """review=False（bool 形式）也不许关监督；工作量不大时 1 个监督员盯全部（主智能体定编发）。
 
     注：subagent.run 本身要求 ≥2 个子任务才派（单任务会被拒），所以这里用 2 个任务，
     验证「review=False 仍然强制审」+「不再一人一个监督员」。
@@ -142,14 +142,14 @@ def test_single_subagent_still_supervised():
         {"name": "丁", "role": "研究员", "task": "查价格", "deliverable": "3 个价位"},
         {"name": "戊", "role": "撰稿人", "task": "写稿", "deliverable": "300 字"},
     ], False)
-    assert any(x["kind"] == "review" and x["sender"] == "质量监督员" for x in items), \
+    assert any(x["kind"] == "review" and x["sender"] == "监督员" for x in items), \
         "传 review=False 时也必须审"
-    # ★ 2026-12-25（用户要求）：监督员按工作量派发 —— 这点工作量只派 1 个，不搞「一人一个」
-    assert not [x for x in items if str(x.get("sender") or "").startswith("质量监督员·")], \
+    # ★ 2026-12-25（用户要求）：监督员主智能体定编发 —— 这点工作量只派 1 个，不搞「一人一个」
+    assert not [x for x in items if str(x.get("sender") or "").startswith("监督员·")], \
         "工作量不大时不该派多个监督员"
-    # 主智能体的派活消息里写清了「按工作量派 N 名」
-    assert any("按工作量派 1 名" in str(x.get("text") or "") for x in items), \
-        "派活消息没写监督员是按工作量派的"
+    # 主智能体的派活消息里写清了「主智能体定编 N 名」
+    assert any("主智能体定编 1 名" in str(x.get("text") or "") for x in items), \
+        "派活消息没写监督员是主智能体定编的"
 
 
 def test_subagents_meeting_without_main():
@@ -182,7 +182,7 @@ def test_supervisors_dispatched_by_workload():
     """★ 2026-12-25（用户要求）：监督员按「工作量」派发 —— 活多就多派几个，活少就 1 个。
 
     6 个重任务（每个任务描述 ~200 字）→ 总工作量 ≈ 10 个单位 → 派 2 组监督员
-    （质量监督员·1组 / 质量监督员·2组），每组盯 3 个，不再一人一个。
+    （监督员·1组 / 监督员·2组），每组盯 3 个，不再一人一个。
     """
     _reset()
     _MEET_CALLED["n"] = 0
@@ -190,17 +190,17 @@ def test_supervisors_dispatched_by_workload():
     tasks = [{"name": "员%d" % i, "role": "研究员", "task": heavy,
               "deliverable": "一份 300 字的小结 + 3 条可核实来源"} for i in range(6)]
     items = _run(tasks, {"enabled": True})
-    rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("质量监督员·")}
-    assert ("质量监督员·1组" in rvs) and ("质量监督员·2组" in rvs), rvs
+    rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("监督员·")}
+    assert ("监督员·1组" in rvs) and ("监督员·2组" in rvs), rvs
     assert len(rvs) >= 2 and len(rvs) <= 3, rvs        # 最多 3 组
     # 不再是「每人一个专属监督员」（6 个人只派了 2~3 个）
-    assert not any(str(x.get("sender") or "").startswith("质量监督员·员") for x in items), rvs
+    assert not any(str(x.get("sender") or "").startswith("监督员·员") for x in items), rvs
     # 每组都发了「监督（第 1 轮）」的巡检 / 审核消息
     for gname in rvs:
         assert any(x["sender"] == gname and x["kind"] in ("monitor", "review") for x in items), gname
-    # 派活消息里写明按工作量派了几名
-    assert any(("按工作量派 %d 名" % len(rvs)) in str(x.get("text") or "") for x in items), \
-        "派活消息没写清按工作量派了几名监督员：%s" % rvs
+    # 派活消息里写明主智能体定编了几名
+    assert any(("主智能体定编 %d 名" % len(rvs)) in str(x.get("text") or "") for x in items), \
+        "派活消息没写清主智能体定编了几名监督员：%s" % rvs
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
   · DAG 依赖：B depends_on A → B 必须等 A 结束才开始；互不依赖的并行
   · 定向传话 send_to：A 的结论进入 B 的收件箱（B 的 system_prompt 里能看到）
   · 角色 / 交付物：写进子智能体的 system_prompt
-  · 质量监督员：不通过 → 打回给对应子智能体重做 → 复核通过
+  · 监督员：不通过 → 打回给对应子智能体重做 → 复核通过
   · 失败重试 1 次
   · 循环依赖不死锁
   · 只有 1 个任务被拒
@@ -37,7 +37,7 @@ def _nm(sysp):
 
 
 def make_fake(calls, review_replies=None, fail_once=None, delay_names=None):
-    """假云端模型：记录每次调用（子智能体 / 审核员），可控制延迟与失败。"""
+    """假云端模型：记录每次调用（子智能体 / 监督员），可控制延迟与失败。"""
     rq = list(review_replies or [])
     failed = set()
     delay_names = delay_names or {}
@@ -121,11 +121,11 @@ def test_review_rework():
 
     jia = [c for c in calls if c.get("name") == "甲"]
     assert len(jia) == 2, jia                            # 被打回重做一次
-    assert "质量监督员打回" in jia[1]["msg"]
+    assert "监督员打回" in jia[1]["msg"]
     assert "少了价格" in jia[1]["msg"]
     rvs = [c for c in calls if c["kind"] == "review"]
     assert len(rvs) == 2, rvs
-    assert "质量监督员审核" in r and "通过" in r
+    assert "监督员审核" in r and "通过" in r
     assert "审核打回重做 1" in r
 
 
@@ -178,7 +178,7 @@ def test_cycle_no_deadlock():
 
 
 def test_review_rework_by_role():
-    """审核员 who 填的是角色（「研究员」）而不是名字 → 也要能打回到对应子智能体。"""
+    """监督员 who 填的是角色（「研究员」）而不是名字 → 也要能打回到对应子智能体。"""
     calls = []
     orig = ds.chat_stream_with_tools
     ds.chat_stream_with_tools = make_fake(calls, review_replies=[

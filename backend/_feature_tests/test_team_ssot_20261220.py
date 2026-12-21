@@ -9,7 +9,7 @@
   ② team() 与 active_members() 永远同一套（撤下后两边一起少）
   ③ /api/sandbox/room 返回 team 字段（唯一数据源）
   ④ 前端：协作室成员条读 team；智能体清单按 team 对齐（_teamAlign），不再只读 tl.subs
-  ⑤ 自动派生的 质检员 / 质量监督员 在 spawn 时登记进在岗名单（add_active）
+  ⑤ 自动派生的 质检员 / 监督员 在 spawn 时登记进在岗名单（add_active）
 """
 import os
 import re
@@ -57,16 +57,16 @@ cr.upsert_member("复核撤下机制", role="代码复核员", task="复核", de
 cr.add_active("复核撤下机制", gen=g)
 cr.upsert_member("质检员·1组", role="质检员", task="查产物", deliverable="质检结论", gen=g)
 cr.add_active("质检员·1组", gen=g)
-cr.upsert_member("质量监督员", role="审核员", task="监督", deliverable="审核结论", gen=g)
-cr.add_active("质量监督员", gen=g)
+cr.upsert_member("监督员", role="监督员", task="监督", deliverable="审核结论", gen=g)
+cr.add_active("监督员", gen=g)
 t = cr.team()
 names = [x["name"] for x in t]
 check("② team 与 active_members 完全同一套（顺序也一致）", names == cr.active_members(), names)
-check("② 质检员 / 质量监督员 都在 team 里",
-      "质检员·1组" in names and "质量监督员" in names, names)
+check("② 质检员 / 监督员 都在 team 里",
+      "质检员·1组" in names and "监督员" in names, names)
 check("② 角色/颜色带出来",
       next(x for x in t if x["name"] == "质检员·1组")["role"] == "质检员"
-      and next(x for x in t if x["name"] == "质量监督员")["role"] == "审核员", t)
+      and next(x for x in t if x["name"] == "监督员")["role"] == "监督员", t)
 cr.set_standby(["质检员·1组"], True)
 check("② 待机标记同步到 team",
       next(x for x in cr.team() if x["name"] == "质检员·1组")["standby"] is True)
@@ -96,7 +96,7 @@ check("④ 有 _teamPull 拉同一份 /api/sandbox/room",
 # ---------------- ⑤ 自动派生的质检 / 监督要进在岗名单
 _sa = read("backend/subagent.py")
 blk = re.search(r"_auto_gs = list\(_RVG\) if review_on else \[\]\n\s*_auto_gs \+= list\(_QCG\)([\s\S]{0,900})", _sa)
-check("⑤ spawn 时把 质量监督员 / 质检员 一并 add_active",
+check("⑤ spawn 时把 监督员 / 质检员 一并 add_active",
       blk is not None and "add_active(_an, gen=run_gen)" in blk.group(1), bool(blk))
 
 print("\n=== 结果：通过 %d / 失败 %d ===" % (sum(1 for x in _R if x), sum(1 for x in _R if not x)))
