@@ -290,8 +290,41 @@
          ".sbx-sdstep.done{color:#15803d}",
          ".sbx-ov.card .sbx-dockbody{padding:6px 8px}",
          /* ★ 2026-12-21：协作室（群聊）—— 成员条 + 气泡消息 + 底部输入 */
-         ".sbx-room{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box}",
-         ".sbx-room-mem{display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 8px;border-bottom:1px dashed #e2e8f0;flex:none}",
+          ".sbx-room{display:flex;flex-direction:column;height:100%;min-height:0;box-sizing:border-box}",
+          /* ★ 2026-12-23（分组调度）：协作室 = 分组列表 → 组详情 */
+          ".sbx-rg-bar{display:flex;align-items:center;gap:8px;padding:2px 0 6px;flex:none}",
+          ".sbx-rg-all{border:1px solid #cbd5e1;background:#fff;color:#334155;border-radius:8px;padding:2px 9px;font-size:11.5px;cursor:pointer;flex:none}",
+          ".sbx-rg-all.on{background:#eef2ff;border-color:#a5b4fc;color:#4338ca;font-weight:700}",
+          ".sbx-rg-cur{font-size:11px;color:#64748b;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+          ".sbx-rg-list{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px 0 8px}",
+          ".sbx-rg-list[hidden]{display:none}",
+           ".sbx-rg-card{display:block;width:100%;text-align:left;border:1px solid #e2e8f0;border-radius:10px;background:#fff;padding:8px 10px;font-family:inherit;box-sizing:border-box}",
+           ".sbx-rg-card:hover{border-color:#a5b4fc;background:#f8f9ff}",
+           /* ★ 2026-12-23：卡片可折叠（▾ 组员 展开每人实时状态 + doing） */
+           ".sbx-rg-top{display:flex;align-items:flex-start;gap:6px}",
+           ".sbx-rg-open{flex:1 1 auto;min-width:0;border:0;background:transparent;padding:0;text-align:left;cursor:pointer;font-family:inherit}",
+           ".sbx-rg-fold{flex:none;border:1px solid #cbd5e1;background:#f8fafc;color:#475569;border-radius:6px;padding:1px 7px;font-size:10.5px;cursor:pointer;font-family:inherit;white-space:nowrap}",
+           ".sbx-rg-fold:hover{border-color:#a5b4fc;color:#4338ca;background:#eef2ff}",
+           ".sbx-rg-mems{margin-top:6px;padding-top:5px;border-top:1px dashed #e2e8f0;display:flex;flex-direction:column;gap:3px}",
+           ".sbx-rg-mems[hidden]{display:none}",
+           ".sbx-rg-mrow{display:flex;align-items:center;gap:5px;font-size:11px;color:#334155;min-width:0}",
+           ".sbx-rg-mn{font-weight:700;white-space:nowrap;flex:none}",
+           ".sbx-rg-card.folded .sbx-rg-avs{display:none}",
+          ".sbx-rg-hd{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#1e293b}",
+          ".sbx-rg-lead{font-size:11px;color:#6366f1;background:#eef2ff;border-radius:5px;padding:0 5px}",
+          ".sbx-rg-n{margin-left:auto;font-size:10.5px;color:#94a3b8}",
+          ".sbx-rg-sum{margin-top:3px;font-size:11.5px;color:#475569}",
+          ".sbx-rg-avs{display:flex;gap:3px;margin-top:5px}",
+          ".sbx-rg-av{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:#6366f1;color:#fff;font-size:10px;font-weight:700}",
+          ".sbx-rg-detail{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}",
+          ".sbx-rg-detail[hidden]{display:none}",
+          ".sbx-rm-stt{font-size:9.5px;border-radius:999px;padding:0 5px;white-space:nowrap}",
+          ".sbx-rm-stt.st-run{color:#166534;background:#dcfce7}",
+          ".sbx-rm-stt.st-wait{color:#92400e;background:#fef3c7}",
+          ".sbx-rm-stt.st-standby{color:#64748b;background:#f1f5f9}",
+          ".sbx-rm-doing{font-size:10px;color:#475569;max-width:180px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+          ".sbx-rm-atall{border:1px dashed #a5b4fc;background:#eef2ff;color:#4338ca;cursor:pointer;font-family:inherit}",
+          ".sbx-room-mem{display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 8px;border-bottom:1px dashed #e2e8f0;flex:none}",
           ".sbx-rm-m{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 8px 2px 2px}",
           ".sbx-rm-stby{font-size:9px;color:#94a3b8;margin-left:2px;white-space:nowrap}",
          ".sbx-rm-eid{color:#0369a1;font-weight:700}",
@@ -2795,8 +2828,16 @@
     if (host._roomEls) return host._roomEls;
     host.innerHTML =
       '<div class="sbx-room">' +
-        '<div class="sbx-room-mem"></div>' +
-        '<div class="sbx-room-msgs"></div>' +
+        // ★ 2026-12-23（分组调度）：协作室 = 分组列表 → 组详情（可 @ 对话）
+        '<div class="sbx-rg-bar">' +
+          '<button type="button" class="sbx-rg-all on" data-rgall="1">📋 全部</button>' +
+          '<span class="sbx-rg-cur"></span>' +
+        '</div>' +
+        '<div class="sbx-rg-list"></div>' +
+        '<div class="sbx-rg-detail" hidden>' +
+          '<div class="sbx-room-mem"></div>' +
+          '<div class="sbx-room-msgs"></div>' +
+        '</div>' +
         // ★ 2026-12-23：待发送卡片（和主输入框共用同一份队列：可堆叠 / 折叠 / 拖动 / 改了立刻转达）
         '<div class="pendq pendq-room" data-pendq></div>' +
         // ★ 2026-12-25（用户要求）：协作室输入框和主输入框功能一致 —— 也能上传图片 / 文档 / 视频
@@ -2810,6 +2851,10 @@
         '</div>' +
       '</div>';
     var e = {
+      bar: host.querySelector(".sbx-rg-bar"),
+      cur: host.querySelector(".sbx-rg-cur"),
+      list: host.querySelector(".sbx-rg-list"),
+      detail: host.querySelector(".sbx-rg-detail"),
       mem: host.querySelector(".sbx-room-mem"),
       msgs: host.querySelector(".sbx-room-msgs"),
       atts: host.querySelector(".sbx-room-atts"),
@@ -2817,6 +2862,31 @@
       inp: host.querySelector(".sbx-room-inp"),
       btn: host.querySelector(".sbx-room-send")
     };
+    // ★ 2026-12-23（分组调度）：点分组卡片 → 进组详情；点「📋 全部」→ 回分组列表
+    e.list.addEventListener("click", function (ev) {
+      // ★ 2026-12-23（分组调度）：点「▾ 组员」= 折叠/展开该组卡片（不进组详情）
+      var fb = ev.target && ev.target.closest ? ev.target.closest("[data-gfold]") : null;
+      if (fb) {
+        var fg = fb.getAttribute("data-gfold") || "";
+        host._rgFold = host._rgFold || {};
+        host._rgFold[fg] = !host._rgFold[fg];
+        host._rgSig = "";
+        _roomRenderGroups(host);
+        return;
+      }
+      var c = ev.target && ev.target.closest ? ev.target.closest("[data-gid]") : null;
+      if (!c) return;
+      host._roomGid = c.getAttribute("data-gid") || "";
+      host._roomSig = "";
+      _roomRender(host, host._roomItems || []);
+    });
+    e.bar.addEventListener("click", function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest("[data-rgall]") : null;
+      if (!b) return;
+      host._roomGid = "";
+      host._roomSig = "";
+      _roomRender(host, host._roomItems || []);
+    });
     // ★ 2026-12-22：记住每场会「是展开还是收起」—— 轮询刷新时不会把用户点开的会议又合上
     e.msgs.addEventListener("toggle", function (ev) {
       var d = ev.target;
@@ -2881,6 +2951,14 @@
       }
       var t = String(e.inp.value || "").trim();
       if (!t) return;
+      // ★ 2026-12-23（分组调度）：在组详情里发话，没 @ 人 → 自动 @ 组长（没有组长就 @全员）
+      if (host._roomGid) {
+        var _g = _roomGroupOf(host, host._roomGid);
+        if (_g && t.indexOf("@") < 0) {
+          var _lead = _g.lead || "全员";
+          t = "@" + _lead + " " + t;
+        }
+      }
       e.inp.value = "";
       if (window.SharedInput) window.SharedInput.set("", e.inp);
       // ★ 2026-12-25（用户要求）：协作室按回车 = 和主输入框完全一致 ——
@@ -2906,6 +2984,11 @@
       //      一按回车就把正在跑的活掐了（用户实测踩到）。
       var t = String(e.inp.value || "").trim();
       if (!t) return;
+      // ★ 2026-12-23（分组调度）：组详情里回车发送，没 @ 人 → 自动 @ 组长
+      if (host._roomGid && t.indexOf("@") < 0) {
+        var _g2 = _roomGroupOf(host, host._roomGid);
+        if (_g2) t = "@" + (_g2.lead || "全员") + " " + t;
+      }
       var running = e.btn.getAttribute("data-running") === "1" ||
                     !!(window.PendingQ && window.PendingQ.busy && window.PendingQ.busy());
       if (running) {
@@ -2919,6 +3002,14 @@
     });
     // ★ 2026-12-21（用户要求）：点成员头像 = @ 他；可以连点多个（同时 @ 多个员工）
     e.mem.addEventListener("click", function (ev) {
+      var _ba = ev.target && ev.target.closest ? ev.target.closest("[data-atall]") : null;
+      if (_ba) {
+        var _cur0 = String(e.inp.value || "");
+        if (_cur0.indexOf("@全员") < 0) _cur0 = (_cur0 && !/\s$/.test(_cur0) ? _cur0 + " " : _cur0) + "@全员 ";
+        e.inp.value = _cur0;
+        e.inp.focus();
+        return;
+      }
       var b = ev.target && ev.target.closest ? ev.target.closest("[data-at]") : null;
       if (!b) return;
       var nm = b.getAttribute("data-at") || "";
@@ -2961,6 +3052,8 @@
     fetch("/api/sandbox/room?limit=1000", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
       if (!d || !d.ok) return;
       host._roomRoster = d.roster || [];
+      // ★ 2026-12-23（分组调度）：分组列表（后端 groups()）—— 没有就按 team 的 group 字段兜底
+      host._roomGroups = (d.groups && d.groups.length) ? d.groups : _roomGroupsFromTeam(d.team || []);
       // ★ 2026-12-20（用户要求）：协作室成员条 / 智能体清单**共用同一套名单** ——
       //   唯一数据源 = 后端 /api/sandbox/room 的 team（本轮在岗名单）。
       host._roomActive = d.team ? d.team.map(function (x) { return x.name; })
@@ -3084,8 +3177,118 @@
     var ta = bub.querySelector(".sbx-rm-eta");
     if (ta) { ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e2) {} }
   }
+  // ★ 2026-12-23（分组调度）：分组工具 —— 状态徽标 / 分组兜底 / 取组 / 分组列表渲染
+  function _roomStateIco(st) {
+    if (st === "run") return "🟢";
+    if (st === "wait") return "🟡";
+    return "⚪";
+  }
+  function _roomStateTxt(t) {
+    var st = (t && t.state) || "standby";
+    if (st === "run") return "运行中";
+    if (st === "wait") return "等待：" + String((t && t.wait_for) || "…").slice(0, 24);
+    return "待机";
+  }
+  function _roomGroupsFromTeam(team) {
+    var out = [], by = {}, i;
+    for (i = 0; i < (team || []).length; i++) {
+      var t = team[i] || {};
+      var gid = String(t.group || (t.tier === "main" ? "指挥" : "未分组"));
+      if (!by[gid]) { by[gid] = { gid: gid, name: gid, lead: "", members: [] }; out.push(by[gid]); }
+      by[gid].members.push(t);
+      if (t.tier === "lead" || t.tier === "main") by[gid].lead = t.name || "";
+    }
+    return out;
+  }
+  function _roomGroupOf(host, gid) {
+    var gs = host._roomGroups || [];
+    for (var i = 0; i < gs.length; i++) if (gs[i] && String(gs[i].gid) === String(gid)) return gs[i];
+    return null;
+  }
+  function _roomGroupCard(g, folded) {
+    var ms = g.members || [], run = 0, wait = 0, stby = 0, i;
+    for (i = 0; i < ms.length; i++) {
+      var st = (ms[i] && ms[i].state) || "standby";
+      if (st === "run") run++; else if (st === "wait") wait++; else stby++;
+    }
+    var sum = (run ? run + " 人在跑" : "") + (wait ? (run ? " · " : "") + wait + " 人在等" : "") +
+              (!run && !wait ? stby + " 人待机" : "");
+    var av = "", ml = "";
+    for (i = 0; i < ms.length && i < 6; i++) {
+      var m = ms[i] || {};
+      av += '<span class="sbx-rg-av" title="' + sbxEsc((m.name || "") + " · " + _roomStateTxt(m)) + '">' +
+              sbxEsc(String(m.name || "员").slice(0, 1)) + '</span>';
+    }
+    // ★ 2026-12-23（分组调度）：卡片可折叠 —— 展开显示每位组员的名字 + 实时状态 + doing
+    for (i = 0; i < ms.length; i++) {
+      var mm = ms[i] || {};
+      ml += '<div class="sbx-rg-mrow">' +
+              '<span class="sbx-rg-mn">' + sbxEsc(mm.name || "") + '</span>' +
+              '<span class="sbx-rm-stt st-' + sbxEsc(mm.state || "standby") + '">' +
+                _roomStateIco(mm.state) + ' ' + sbxEsc(_roomStateTxt(mm)) + '</span>' +
+              (mm.doing ? '<span class="sbx-rm-doing">' + sbxEsc(String(mm.doing).slice(0, 40)) + '</span>' : '') +
+            '</div>';
+    }
+    var gid = sbxEsc(g.gid || "");
+    return '<div class="sbx-rg-card' + (folded ? ' folded' : '') + '">' +
+             '<div class="sbx-rg-top">' +
+               '<button type="button" class="sbx-rg-open" data-gid="' + gid + '">' +
+                 '<div class="sbx-rg-hd"><b>' + sbxEsc(g.name || g.gid || "组") + '</b>' +
+                   '<span class="sbx-rg-lead">组长：' + sbxEsc(g.lead || "—") + '</span>' +
+                   '<span class="sbx-rg-n">' + ms.length + ' 人</span></div>' +
+                 '<div class="sbx-rg-sum">' + sbxEsc(sum) + '</div>' +
+               '</button>' +
+               '<button type="button" class="sbx-rg-fold" data-gfold="' + gid + '" title="展开 / 收起组员">' +
+                 (folded ? "▸ 组员" : "▾ 组员") + '</button>' +
+             '</div>' +
+             '<div class="sbx-rg-avs">' + av + '</div>' +
+             '<div class="sbx-rg-mems"' + (folded ? ' hidden' : '') + '>' + ml + '</div>' +
+           '</div>';
+  }
+  function _roomRenderGroups(host) {
+    var e = _roomEls(host);
+    var gs = host._roomGroups || [];
+    var gid = host._roomGid || "";
+    var inDetail = !!gid;
+    e.list.hidden = inDetail;
+    e.detail.hidden = !inDetail;
+    var allBtn = e.bar.querySelector("[data-rgall]");
+    if (allBtn) allBtn.classList.toggle("on", !inDetail);
+    if (inDetail) {
+      var g = _roomGroupOf(host, gid);
+      e.cur.textContent = g ? ("📂 " + (g.name || gid) + " · 组长 " + (g.lead || "—")) : ("📂 " + gid);
+      return;
+    }
+    e.cur.textContent = "共 " + gs.length + " 组 · 点卡片进组详情";
+    // ★ 2026-12-23（分组调度）：分组卡片也用签名比较 —— 成员 doing / state 没变就不重绘（防轮询抖动）
+    var fold = host._rgFold || {}, sg = "", i;
+    for (i = 0; i < gs.length; i++) {
+      var gg0 = gs[i] || {}, mm0 = gg0.members || [], j;
+      sg += (gg0.gid || "") + "|" + (gg0.lead || "") + "|" + (fold[gg0.gid] ? "F" : "E") + "|";
+      for (j = 0; j < mm0.length; j++) {
+        var x0 = mm0[j] || {};
+        sg += (x0.name || "") + (x0.state || "") + (x0.doing || "") + (x0.wait_for || "") + ",";
+      }
+      sg += "##";
+    }
+    if (host._rgSig === sg && e.list.childNodes.length) return;
+    host._rgSig = sg;
+    var h = "";
+    for (i = 0; i < gs.length; i++) h += _roomGroupCard(gs[i], !!fold[gs[i].gid]);
+    e.list.innerHTML = h || '<div class="sbx-empty">还没有分组<br>主智能体派活后，这里会按组显示。</div>';
+  }
   function _roomRender(host, items) {
     var e = _roomEls(host);
+    _roomRenderGroups(host);
+    if (host._roomGid) {
+      // 组详情：只显示本组成员的消息（老板消息都显示）
+      var _g = _roomGroupOf(host, host._roomGid);
+      var _names = {};
+      if (_g) for (var _gi = 0; _gi < (_g.members || []).length; _gi++) _names[(_g.members[_gi] || {}).name] = 1;
+      items = (items || []).filter(function (m) {
+        return m && (m.sender === "老板" || _names[m.sender]);
+      });
+    }
     // ★ 2026-12-31（用户报：消息随推移消失）：往前翻页载入的更早消息（host._roomOlder）拼在最前面，
     //   按 id 去重（质检指出：原写法点「载入更早消息」后要等下一轮 1.5s 轮询才显示 → 现在点了立刻显示）
     var _older = host._roomOlder || [];
@@ -3100,6 +3303,13 @@
     items = _all;
     host._roomItems = items;          // ★ 2026-12-23：编辑已发指令时要从这里取原文
     var sig = "", i;
+    // ★ 2026-12-23（分组调度）：组详情只显示本组成员的消息（老板消息都显示）
+    if (host._roomGid) {
+      var _gx = _roomGroupOf(host, host._roomGid);
+      var _nx = {};
+      if (_gx) for (var _gxi = 0; _gxi < (_gx.members || []).length; _gxi++) _nx[(_gx.members[_gxi] || {}).name] = 1;
+      items = items.filter(function (m) { return m && (m.sender === "老板" || _nx[m.sender]); });
+    }
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
     for (i = 0; i < items.length; i++) sig += items[i].id + "." + String(items[i].text || "").length + ",";
     var roster = host._roomRoster || [];
@@ -3107,6 +3317,17 @@
     // ★ 2026-12-22：在岗名单也要算进签名 —— 新任务清零后成员条要立刻只剩主智能体
     var actSig = host._roomActive || ["主智能体"];
     for (i = 0; i < actSig.length; i++) sig += "~" + (actSig[i] || "");
+    // ★ 2026-12-23（分组调度）：分组 / 当前组 / 每人 doing·state 也算进签名（变化即重绘）
+    sig += "#" + (host._roomGid || "");
+    var _gs = host._roomGroups || [];
+    for (i = 0; i < _gs.length; i++) {
+      var _g0 = _gs[i] || {};
+      sig += "|" + (_g0.gid || "") + (_g0.lead || "") + (_g0.members || []).length;
+      for (var _j0 = 0; _j0 < (_g0.members || []).length; _j0++) {
+        var _m0 = _g0.members[_j0] || {};
+        sig += ":" + (_m0.name || "") + (_m0.state || "") + (_m0.doing || "") + (_m0.wait_for || "");
+      }
+    }
     if (host._roomSig === sig) return;
     host._roomSig = sig;
     var atBottom = (e.msgs.scrollHeight - e.msgs.scrollTop - e.msgs.clientHeight) < 40;
@@ -3121,6 +3342,11 @@
     var stby = {};
     for (i = 0; i < roster.length; i++) if (roster[i] && roster[i].name) stby[roster[i].name] = !!roster[i].standby;
     var act = host._roomActive || ["主智能体"];
+    if (host._roomGid) {
+      // ★ 2026-12-23（分组调度）：组详情成员条只列本组成员
+      var _gg = _roomGroupOf(host, host._roomGid);
+      if (_gg) act = (_gg.members || []).map(function (x) { return x && x.name; });
+    }
     for (i = 0; i < act.length; i++) {
       var an = act[i] || "";
       if (!an || seen[an] || an === "老板") continue;
@@ -3130,12 +3356,20 @@
       // ★ 2026-12-21（用户要求）：成员条带工号，悬停能看「工号 · 角色 · 分工」—— 一眼认准是谁
       var _tip = "点一下 @" + an + (_tm.eid ? "（" + _tm.eid + "）" : "") +
                  (_tm.role ? " · " + _tm.role : "") +
-                 (_tm.task ? " · 分工：" + String(_tm.task).slice(0, 60) : "") + "（可连点多个同时 @）";
+                 (_tm.task ? " · 分工：" + String(_tm.task).slice(0, 60) : "") +
+                 (_tm.doing ? " · 正在干：" + String(_tm.doing).slice(0, 60) : "") + "（可连点多个同时 @）";
+      var _stt = _roomStateTxt(_tm);
       mh += '<button type="button" class="sbx-rm-m sbx-rm-atbtn" data-at="' + sbxEsc(an) + '" title="' + sbxEsc(_tip) + '">' +
               '<span class="sbx-rm-ava" style="background:' + sbxEsc(ac) + '">' + sbxEsc(String(an).slice(0, 1)) + '</span>' + sbxEsc(an) +
               (_tm.eid ? '<span class="sbx-rm-stby sbx-rm-eid">' + sbxEsc(_tm.eid) + '</span>' : '') +
+              '<span class="sbx-rm-stt st-' + sbxEsc(_tm.state || "standby") + '">' + _roomStateIco(_tm.state) + ' ' + sbxEsc(_stt) + '</span>' +
+              (_tm.doing ? '<span class="sbx-rm-doing">' + sbxEsc(String(_tm.doing).slice(0, 60)) + '</span>' : '') +
               (stby[an] ? '<span class="sbx-rm-stby">待机</span>' : '') +
             '</button>';
+    }
+    // ★ 2026-12-23（分组调度）：组详情里加「@全组」按钮（插入「@全员」）
+    if (host._roomGid) {
+      mh = '<button type="button" class="sbx-rm-m sbx-rm-atbtn sbx-rm-atall" data-atall="1" title="插入 @全员（全组都能看到）">@全组</button>' + mh;
     }
     e.mem.innerHTML = mh || '<span class="sbx-rm-m">还没有成员</span>';
     var h = "";

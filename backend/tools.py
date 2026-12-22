@@ -3679,6 +3679,10 @@ _SPAWN_SCHEMA = {
                "（白名单里写不出动态的 MCP 工具名）；子智能体不确定有哪些时会自己调 mcp_list_tools 查。\n"
                "11) **质量排第一**：监督员通过后还有「质检员终检」（同步、带工具看产物、极严），"
                "终检不通过会按意见打回重做 —— 别催着收工，等它过闸。"
+               "12) **任务规模评估与分组（用户要求）**：派活前先看规模 —— "
+               "small → 自己做；medium 及以上 → 先派 1~N 位 tier=\"lead\" 的中层领导"
+               "（每位领导自己再派 2~4 名组员，形成一组）；中层领导只能调度本组、不能派领导"
+               "（不许三级，每组 ≤6 名组员）。每个 task 用 group 指定组名（不填自动分 G1/G2…）。"
         ),
         "parameters": {
             "type": "object",
@@ -3709,6 +3713,13 @@ _SPAWN_SCHEMA = {
                                       "description": ("一般**留空**：子智能体用哪个模型由用户在前端「🧠 模型」面板里"
                                                       "提前定好（用户设定优先于这里）。只有用户明确要求某个任务"
                                                       "换模型时才填（deepseek-flash / deepseek-v4-pro）")},
+                            "tier": {"type": "string", "enum": ["lead", "member"],
+                                     "description": ("层级：\"lead\"=中层领导（中等及以上任务先派 tier=\"lead\" 的中层领导，"
+                                                     "由它自己再派 2~4 名组员、只能调度本组）；"
+                                                     "\"member\"=普通组员（默认）。")},
+                            "group": {"type": "string",
+                                      "description": ("所属组名（如 G1/G2）。tier=\"lead\" 不填时自动分配新组 G1/G2…；"
+                                                      "member 不填 = 跟调用者同组。")},
                         },
                         "required": ["task"],
                     },
@@ -3899,12 +3910,17 @@ _PATROL_SCHEMA = {
             "进行中的会议。\n"
             "· 什么时候用：子智能体在跑的时候（尤其是中途 / 收尾前）主动巡视一遍；"
             "收到告警、或者想看看有没有人卡住 / 忙不过来。\n"
-            "· 参数：resolve=true 表示把未处理告警标记为「已处理」。"
+            "· 参数：resolve=true 表示把未处理告警标记为「已处理」；"
+            "standby=[名字,…] 把已确认无活可干、正在等决策的员工置为「任务完成，待机中」。\n"
+            "· 输出里按组列出每位成员的 state / doing / wait_for，state=wait 超 60 秒的会标⚠。"
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "resolve": {"type": "boolean", "description": "true = 把未处理告警标为已处理"},
+                "standby": {"type": "array", "items": {"type": "string"},
+                            "description": ("要置为「任务完成，待机中」的员工名字列表"
+                                            "（只在上位者确认确实没活给它时用）")},
             },
             "required": [],
         },
@@ -4038,9 +4054,11 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         # ★ 2026-12-31：主智能体 → 子智能体 主动交流（递信息 / 提问，不改任务）
         # ★ 2026-12-31 复核修复：dispatch 兜底守卫 —— 子智能体不许调它（会以「主智能体」名义
         #   写群 + 给同伴下 directive，等于冒充主智能体）；找同伴请用 tell_peer。
-        if isinstance((context or {}).get("subagent") if isinstance(context, dict) else None, dict):
-            return "子智能体不能调用 tell_subagent（主智能体专用）；找同伴请用 tell_peer。"
         from . import subagent as _subagent_tell
+        if (isinstance((context or {}).get("subagent") if isinstance(context, dict) else None, dict)
+                and not _subagent_tell.caller_is_lead(context)):
+            # ★ 2026-12-23（分组调度）：本轮中层领导也要能用 tell_subagent（限本组，lead_gate 已校验）
+            return "子智能体不能调用 tell_subagent（主智能体专用）；找同伴请用 tell_peer。"
         return _subagent_tell.tell_subagent(arguments, context, ui_events)
     if name == "add_work":
         # 给 1~N 个子智能体派新活（单人也能派）

@@ -51,6 +51,259 @@ _BLOCKED = {"spawn_subagents", "meet_subagents", "revise_subagent", "add_work",
              #   子智能体若能调 = 冒充主智能体给同伴下指令 → 只许主智能体用（找同伴用 tell_peer）
              "tell_subagent"}
 
+# ★ 2026-12-23（用户要求 · 分组调度）：中层领导（roster tier=="lead" 且 gen==本轮）可以自己派组员 ——
+#   以下工具对中层领导放行（但强制限制：只能在本组内调度、只能派 member、每组 ≤ 6 名组员）。
+LEAD_ALLOWED = {"spawn_subagents", "add_work", "meet_subagents",
+                "revise_subagent", "tell_subagent"}
+GROUP_MEMBER_MAX = 6
+
+
+def assess_task_size(text) -> str:
+    """★ 2026-12-23（用户要求 · 分组调度）：启发式评估任务规模 → "small" | "medium" | "large"。
+
+    纯函数（不联网、不读配置）：主智能体派活前先看规模 —— small 自己做；medium 起先派
+    1~N 位 tier="lead" 的中层领导，由领导再派组员。依据：篇幅 / 步骤词 / 多文件多产物 / 并行信号。
+    """
+    t = str(text or "").strip()
+    if not t:
+        return "small"
+    n = len(t)
+    s = 0
+    if n >= 80:
+        s += 1
+    if n >= 250:
+        s += 1
+    if n >= 600:
+        s += 1
+    if n >= 1200:
+        s += 1
+    step = 0
+    for w in ("第一步", "第二步", "第三步", "步骤", "首先", "然后", "接着", "最后",
+              "1.", "2.", "3.", "（1）", "(1)", "①", "②", "③", "\n1", "\n2", "\n-", "\n·"):
+        step += t.count(w)
+    if step >= 2:
+        s += 1
+    if step >= 5:
+        s += 1
+    if step >= 9:
+        s += 1
+    kinds = 0
+    for w in ("文档", "Word", "word", "表格", "Excel", "excel", "PPT", "ppt", "演示",
+              "图片", "海报", "报告", "方案", "代码", "网页", "视频", "音频",
+              "文件", ".py", ".docx", ".xlsx", ".pptx", ".md", ".js", ".html"):
+        if w in t:
+            kinds += 1
+    if kinds >= 1:
+        s += 1
+    if kinds >= 2:
+        s += 1
+    if kinds >= 3:
+        s += 1
+    multi = 0
+    for w in ("分别", "多个", "每个", "逐个", "批量", "并行", "多份", "各个", "若干", "每位", "各组"):
+        multi += t.count(w)
+    if multi >= 2:
+        s += 1
+    if multi >= 4:
+        s += 1
+    if (t.count("；") + t.count("。")) >= 4:
+        s += 1
+    if s >= 6:
+        return "large"
+    if s >= 2:
+        return "medium"
+    return "small"
+
+
+def caller_is_lead(context=None, name: str = ""):
+    """调用者如果是「本轮的中层领导」（roster tier=="lead" 且 gen==本轮），返回它的 roster 条目。"""
+    try:
+        from . import collab_room as _cr
+        nm = str(name or "").strip()
+        if not nm and isinstance(context, dict):
+            sub = context.get("subagent")
+            if isinstance(sub, dict):
+                nm = str(sub.get("name") or "").strip()
+        if not nm:
+            return None
+        cur = None
+        for m in (_cr.roster() or []):
+            if str(m.get("name") or "") == nm:
+                cur = m
+                break
+        if not cur or str(cur.get("tier") or "") != "lead":
+            return None
+        g = cur.get("gen")
+        if g is not None:
+            try:
+                if int(g) != int(_cr.room_gen()):
+                    return None            # 上一轮的领导 → 不算本轮领导
+            except Exception:               # noqa: BLE001
+                pass
+        return dict(cur)
+    except Exception:                       # noqa: BLE001
+        logger.debug("caller_is_lead 失败", exc_info=True)
+        return None
+
+
+def roster_entry_of(name: str) -> dict:
+    """取某位员工在本轮 roster 里的条目（dict）；没有 → {}。"""
+    try:
+        from . import collab_room as _cr
+        nm = str(name or "").strip()
+        for m in (_cr.roster() or []):
+            if str(m.get("name") or "") == nm:
+                return dict(m)
+    except Exception:                       # noqa: BLE001
+        logger.debug("roster_entry_of 失败", exc_info=True)
+    return {}
+
+
+def lead_group_members(lead_name: str, group: str = "") -> list:
+    """中层领导手下**本组组员**的名字（roster 里 group==本组 且 lead==该领导，排除领导自己）。"""
+    try:
+        from . import collab_room as _cr
+        g = str(group or "").strip()
+        out = []
+        for m in (_cr.roster() or []):
+            nm = str(m.get("name") or "")
+            if (nm and nm != lead_name and str(m.get("group") or "").strip() == g
+                    and str(m.get("lead") or "") == lead_name):
+                out.append(nm)
+        return out
+    except Exception:                       # noqa: BLE001
+        logger.debug("lead_group_members 失败", exc_info=True)
+        return []
+
+
+def next_group_gid(used=None) -> str:
+    """下一个没被占用的组名 G1/G2…（按本轮已有组顺延，used 里的也算占用）。"""
+    u = {str(x).strip() for x in (used or []) if str(x or "").strip()}
+    try:
+        from . import collab_room as _cr
+        fn = getattr(_cr, "groups", None)
+        if callable(fn):
+            for g in (fn() or []):
+                gid = str((g or {}).get("gid") or (g or {}).get("name") or "").strip()
+                if gid:
+                    u.add(gid)
+    except Exception:                       # noqa: BLE001
+        logger.debug("next_group_gid 读 groups 失败", exc_info=True)
+    mx = 0
+    for x in u:
+        m = re.match(r"^[Gg](\d+)$", x)
+        if m:
+            mx = max(mx, int(m.group(1)))
+    return "G%d" % (mx + 1)
+
+
+def member_activity_set(name, doing=None, state=None, wait_for=None,
+                        group=None, lead=None, tier=None) -> dict:
+    """★ 2026-12-23（用户要求 · 分组调度）：实时写员工的「正在干的事 / 状态 / 在等谁」。
+
+    调 collab_room.set_member_activity；对方还没落地 / 失败 → 吞掉（不影响主流程）。
+    """
+    try:
+        from . import collab_room as _cr
+        fn = getattr(_cr, "set_member_activity", None)
+        if callable(fn):
+            return fn(name=str(name or ""), doing=doing, state=state, wait_for=wait_for,
+                      group=group, lead=lead, tier=tier) or {}
+    except Exception:                       # noqa: BLE001
+        logger.debug("set_member_activity 失败", exc_info=True)
+    return {}
+
+
+def arg_brief(tname: str, targs) -> str:
+    """给「正在调 <工具>：…」凑一句 ≤20 字摘要（从参数里挑最像内容的字段）。"""
+    try:
+        a = targs if isinstance(targs, dict) else {}
+        for k in ("query", "q", "topic", "name", "title", "path", "rel", "filename",
+                  "text", "message", "task", "url", "city", "keyword", "prompt", "problem"):
+            v = a.get(k)
+            if isinstance(v, str) and v.strip():
+                return clip_text(v, 20)
+        for k in ("urls", "tasks", "places"):
+            v = a.get(k)
+            if isinstance(v, list) and v:
+                return clip_text(str(v[0]), 20)
+    except Exception:                       # noqa: BLE001
+        pass
+    return ""
+
+
+def lead_gate(context, name: str, tname: str, targs):
+    """★ 2026-12-23（用户要求 · 分组调度）：中层领导调用受限工具前的放行校验。
+
+    · 返回 None → 放行；返回 str → 拒绝文案；
+    · 调用者不是「本轮中层领导」→ 一律拒绝（沿用原 _BLOCKED 逻辑）；
+    · 领导只能派 tier="member"（不许三级）、强制 lead=调用者 / group=本组、
+      本组组员 ≤ GROUP_MEMBER_MAX（6），单任务也允许（自动放行 _allow_single）；
+    · add_work / revise_subagent / tell_subagent / meet_subagents：目标必须在本组成员里。
+    """
+    lead = caller_is_lead(context, name)
+    if not lead or tname not in LEAD_ALLOWED:
+        return "子智能体不能调用 %s（需要和用户交互 / 不允许嵌套调度）。" % tname
+    grp = str(lead.get("group") or "").strip()
+    a = targs if isinstance(targs, dict) else {}
+    have = lead_group_members(name, grp)
+    if tname == "spawn_subagents":
+        raw = a.get("tasks")
+        if isinstance(raw, str):
+            raw = [{"task": raw}]
+        if not isinstance(raw, list) or not raw:
+            return ("[中层领导 · %s] 没有给出 tasks。请传 tasks=[{name, role?, task, deliverable?}, ...]"
+                    % name)
+        for t in raw:
+            if isinstance(t, dict) and str(t.get("tier") or "").strip().lower() == "lead":
+                return ("[中层领导 · %s] 不能派 tier=\"lead\" 的中层领导 —— 不许三级："
+                        "你只能派 tier=\"member\" 的组员。" % name)
+        newnames = set()
+        for i, t in enumerate(raw):
+            if isinstance(t, str):
+                newnames.add("子任务%d" % (i + 1))
+            elif isinstance(t, dict):
+                nm = str(t.get("name") or t.get("title") or ("子任务%d" % (i + 1))).strip()
+                newnames.add(nm)
+        total = len(set(have) | newnames)
+        if len(have) >= GROUP_MEMBER_MAX or total > GROUP_MEMBER_MAX:
+            return ("[中层领导 · %s] 本组（%s）已有 %d 名组员，每组上限 %d 人；这次再派会变成 %d 人 → 拒绝。"
+                    "请把活合并给现有组员（add_work / revise_subagent）。"
+                    % (name, grp or "-", len(have), GROUP_MEMBER_MAX, total))
+        a["_allow_single"] = True          # 领导可以只派 1 个组员（绕开「≥2」限制）
+        return None
+    # ---- 其余受限工具：目标必须在本组 ----
+    if tname == "add_work":
+        tg = []
+        if a.get("name"):
+            tg.append(str(a.get("name")))
+        for t in (a.get("tasks") or []):
+            if isinstance(t, dict) and t.get("name"):
+                tg.append(str(t.get("name")))
+    elif tname in ("revise_subagent", "tell_subagent"):
+        tg = [str(a.get("name") or a.get("who") or "")]
+    elif tname == "meet_subagents":
+        w = a.get("with") or a.get("members") or a.get("participants") or []
+        if isinstance(w, str):
+            w = [x for x in re.split(r"[,，、\s]+", w) if x]
+        tg = [str(x).strip() for x in (w or []) if str(x).strip()]
+        if not tg:
+            if not have:
+                return ("[中层领导 · %s] 本组（%s）还没有组员，没法开会。"
+                        % (name, grp or "-"))
+            a["with"] = list(have)         # 领导的开会默认只叫本组组员
+            return None
+    else:
+        tg = []
+    tg = [x for x in tg if x]
+    if not tg:
+        return "[%s] 缺少 name：请写清要对本组哪位成员操作。" % tname
+    bad = [x for x in tg if x not in have]
+    if bad:
+        return ("[中层领导 · %s] 只能调度本组（%s）成员：%s —— 但 %s 不在本组，跨组/组外一律拒绝。"
+                % (name, grp or "-", "、".join(have) or "（暂无组员）", "、".join(bad)))
+    return None
+
 # =====================================================================
 # 2026-12-22（用户要求）：员工「偷听」用户中途指令 + 员工主动找主智能体对话
 #   · 用户随时可以发话 —— 正在跑的子智能体下一次调完工具就能「偷听」到最新要求；
@@ -541,6 +794,33 @@ def _patrol_once() -> str:
         #   退出条件里解决：已经上报过的（seen）告警不算「待处理」。
         actions.append("告警（%s）：%s → 我来调度（adjust_staff / 开会）"
                        % (a.get("who") or "-", clip_text(a.get("text") or "", 100)))
+    # ★ 2026-12-23（用户要求 · 分组调度）：谁 state=="wait" 超过 60 秒（卡在等上级决策）→
+    #   自动给它的直接上级（lead，空则主智能体）push_directive 提醒：还有活就 add_work，没有就置 standby。
+    try:
+        from . import collab_room as _crw
+        for _m in (_crw.team() or []):
+            if str(_m.get("state") or "") != "wait":
+                continue
+            _nm = str(_m.get("name") or "")
+            if not _nm or _nm == "主智能体":
+                continue
+            _idle = now - float(_m.get("doing_at") or now)
+            if _idle <= 60:
+                continue
+            if float(_PATROL["helped"].get("wait:" + _nm) or 0) > now - 120:
+                continue                                  # 2 分钟内提醒过同一个，别刷屏
+            _PATROL["helped"]["wait:" + _nm] = now
+            _boss = str(_m.get("lead") or "").strip() or "主智能体"
+            push_directive(_boss,
+                           "%s 已处于「等待」状态 %d 秒（%s）—— 请立刻决定：还有活就 add_work，"
+                           "没有就把它置待机（patrol_subagents 传 standby=[\"%s\"]）。"
+                           % (_nm, int(_idle),
+                              str(_m.get("wait_for") or "等 %s 决策" % _boss), _nm))
+            actions.append("提醒「%s」：%s 已等 %d 秒（%s）→ 请立刻决策（add_work / standby）"
+                           % (_boss, _nm, int(_idle),
+                              str(_m.get("wait_for") or "等上级决策")))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("_patrol_once 等决策提醒失败", exc_info=True)
     _PATROL["n"] += 1
     try:
         _cr.post("主智能体", "协调",
@@ -848,8 +1128,11 @@ def pick_model(m) -> str:
     return _DEFAULT_MODEL
 
 
-def sub_tool_schemas(specs: list) -> list:
+def sub_tool_schemas(specs: list, with_lead: bool = False) -> list:
     """子智能体可用的工具 schema：和主智能体同一套（按当前开关），去掉不许用的。
+
+    ★ 2026-12-23（分组调度）：with_lead=True → 对中层领导放开 LEAD_ALLOWED 的 schema
+      （spawn_subagents / add_work / revise_subagent / tell_subagent / meet_subagents）。
 
     ★ 2026-12-27（用户要求）：子智能体也要能调 **MCP 插件工具** ——
       mcp_text 用「名字 + 角色 + 完整任务」去和 MCP 工具描述做语义路由（原来只截 120 字，
@@ -871,7 +1154,11 @@ def sub_tool_schemas(specs: list) -> list:
     out = []
     for s in sch or []:
         try:
-            if (s.get("function") or {}).get("name") in _BLOCKED:
+            _nm = (s.get("function") or {}).get("name")
+            if _nm in _BLOCKED:
+                # ★ 2026-12-23（分组调度）：中层领导放行 LEAD_ALLOWED 的 schema
+                if with_lead and _nm in LEAD_ALLOWED:
+                    out.append(s)
                 continue
         except Exception:                                   # noqa: BLE001
             continue
@@ -1019,7 +1306,14 @@ def _on_duty_members() -> list:
             if nm and nm not in ("主智能体", "老板", "用户"):
                 out.append({"name": nm, "role": str(m.get("role") or "成员").strip(),
                             "task": str(m.get("task") or ""),
-                            "deliverable": str(m.get("deliverable") or "")})
+                            "deliverable": str(m.get("deliverable") or ""),
+                            # ★ 2026-12-23（分组调度）：同伴名单补上 组 / 层级 / 上级 / 正在干什么 / 状态
+                            "group": str(m.get("group") or ""),
+                            "tier": str(m.get("tier") or "member"),
+                            "lead": str(m.get("lead") or ""),
+                            "doing": str(m.get("doing") or ""),
+                            "state": str(m.get("state") or "run"),
+                            "wait_for": str(m.get("wait_for") or "")})
     except Exception:                                       # noqa: BLE001
         ok = False
     if (not out) and (not ok):
@@ -1029,7 +1323,13 @@ def _on_duty_members() -> list:
                 if nm and nm not in ("主智能体", "老板", "用户"):
                     out.append({"name": nm, "role": str(m.get("role") or "成员").strip(),
                                 "task": str(m.get("task") or ""),
-                                "deliverable": str(m.get("deliverable") or "")})
+                                "deliverable": str(m.get("deliverable") or ""),
+                                "group": str(m.get("group") or ""),
+                                "tier": str(m.get("tier") or "member"),
+                                "lead": str(m.get("lead") or ""),
+                                "doing": str(m.get("doing") or ""),
+                                "state": str(m.get("state") or "run"),
+                                "wait_for": str(m.get("wait_for") or "")})
         except Exception:                                   # noqa: BLE001
             logger.debug("读取在岗名单失败", exc_info=True)
     return out
@@ -1093,6 +1393,23 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
     """
     args = arguments if isinstance(arguments, dict) else {}
     lines = ["【主智能体巡视】"]
+    # ★ 2026-12-23（用户要求 · 分组调度）：standby=[名字…] —— 只有上级判定「确实不需要它干活了」
+    #   才把员工置为待机（state=standby、doing=「任务完成，待机中」）。
+    _sb = args.get("standby")
+    if isinstance(_sb, str):
+        _sb = [x for x in re.split(r"[,，、\s]+", _sb) if x]
+    _sbd = []
+    for _nm in (_sb or []):
+        _nm = str(_nm or "").strip()
+        if not _nm:
+            continue
+        try:
+            member_activity_set(_nm, doing="任务完成，待机中", state="standby", wait_for="")
+            _sbd.append(_nm)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("patrol standby 置待机失败", exc_info=True)
+    if _sbd:
+        lines.append("· 已置待机（上级判定不需要它干活了）：" + "、".join(_sbd))
     try:
         from . import collab_room as _cr
         team = _cr.team() or []
@@ -1102,6 +1419,39 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
     lines.append("· 在岗 %d 人：%s" % (
         len(team),
         "、".join("%s(%s)" % (m.get("name"), m.get("role") or "成员") for m in team[:20]) or "-"))
+    # ★ 2026-12-23（用户要求 · 分组调度）：按组列出「组名 / 组长 / 成员各自 state + doing + wait_for」，
+    #   并标出 state=="wait" 超过 60 秒的（疑似卡在等上级决策）。
+    _pnow = time.time()
+    _wait_slow = []
+    try:
+        from . import collab_room as _crg
+        _gs = _crg.groups() if callable(getattr(_crg, "groups", None)) else []
+    except Exception:                                       # noqa: BLE001
+        _gs = []
+    for _g in (_gs or []):
+        _gid = str(_g.get("gid") or _g.get("name") or "未分组")
+        _mm = _g.get("members") or []
+        lines.append("· 【组 %s】组长：%s｜%d 人"
+                     % (_gid, str(_g.get("lead") or "") or "-", len(_mm)))
+        for _m in _mm[:20]:
+            _st = str(_m.get("state") or "run")
+            _cn = {"run": "🟢在干", "wait": "⏳等待", "standby": "⚪待机"}.get(_st, _st)
+            _do = clip_text(str(_m.get("doing") or "").strip() or "（未写明正在干什么）", 60)
+            _wt = str(_m.get("wait_for") or "").strip()
+            _ln = "   - %s（%s）｜%s｜%s%s" % (
+                _m.get("name") or "?", _m.get("role") or "成员", _cn, _do,
+                ("｜在等：%s" % _wt) if _wt else "")
+            if _st == "wait":
+                _wsec = int(_pnow - float(_m.get("doing_at") or _pnow))
+                if _wsec > 60:
+                    _ln += "｜⚠ 已等 %d 秒" % _wsec
+                    _wait_slow.append((_m.get("name") or "?", _wsec,
+                                       str(_m.get("lead") or "") or "主智能体", _wt))
+            lines.append(_ln)
+    if _wait_slow:
+        lines.append("· ⚠ 等待超过 60 秒（疑似卡在等上级决策 —— 上级该立刻定：add_work，"
+                     "或 patrol_subagents 传 standby=[名字] 置待机）："
+                     + "；".join("%s（已等 %d 秒｜上级：%s｜%s）" % x for x in _wait_slow[:8]))
     if bd:
         _by = {}
         for v in bd.values():
@@ -1711,6 +2061,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return ("[spawn_subagents] 没有可用的 DeepSeek Key —— 子智能体走云端模型，"
                 "请先让用户在右上角 🔑 填入 Key，再并行调度。")
 
+    # ★ 2026-12-23（用户要求 · 分组调度）：调用者是谁 / 是不是本轮的中层领导
+    _subc = ctx.get("subagent") if isinstance(ctx.get("subagent"), dict) else {}
+    _caller = str((_subc or {}).get("name") or "").strip()
+    _lead = caller_is_lead(ctx, _caller) if _caller else None
+    _lead_grp = str((_lead or {}).get("group") or "").strip() if _lead else ""
+    _used_gid = set()
+
     # ★ 2026-12-20（用户要求）：多个子任务必须基于同一前提时（同一出发点 / 同一行程基线 /
     #   同一份数据），主智能体用 shared 统一给出 —— 每个子智能体都会收到，不用各自猜。
     shared_text = clip_text(args.get("shared") or "", 600)
@@ -1734,6 +2091,24 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         if shared_text:
             body = ("【所有子任务共同约束（主智能体统一给定，必须一致遵守）】%s\n\n%s"
                     % (shared_text, body))
+        # ★ 2026-12-23（用户要求 · 分组调度）：tier / group / lead
+        #   · tier=="lead" → 中层领导，lead="主智能体"，group 没给就自动分配 G1/G2…
+        #   · tier 默认 "member"，lead 取当前调用者（主智能体 / 中层领导）
+        #   · 中层领导调用时：只能派 member，group 强制 = 自己的组
+        _tier = str(t.get("tier") or "").strip().lower()
+        if _tier not in ("lead", "member"):
+            _tier = "member"
+        _grp = str(t.get("group") or "").strip()
+        if _lead:
+            _tier = "member"
+            _grp = _lead_grp
+        if _tier == "lead":
+            if not _grp:
+                _grp = next_group_gid(_used_gid)
+            _used_gid.add(_grp)
+            _ld = "主智能体"
+        else:
+            _ld = _caller or "主智能体"
         specs.append({
             "id": "sa%d-%s" % (i + 1, os.urandom(2).hex()),
             "name": name,
@@ -1744,6 +2119,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             "model": pick_model(t.get("model") or args.get("model")),
             "deps": _names(t.get("depends_on") if t.get("depends_on") is not None else t.get("deps")),
             "send_to": _names(t.get("send_to")),
+            "tier": _tier,
+            "group": _grp,
+            "lead": _ld,
         })
     if not specs:
         return "[spawn_subagents] tasks 里没有一条有效的子任务（每条要有 task 字段）。"
@@ -1752,7 +2130,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-28（用户要求）：**add_work 例外** —— 给单个员工派新活 / 加活时，
     #   add_work 会在 arguments 里塞内部开关 "_allow_single": True 放行单人；
     #   spawn_subagents 本身的「≥2」限制**不动**（它没有这个开关，照样被拦）。
-    if len(specs) < 2 and not bool(args.get("_allow_single")):
+    # ★ 2026-12-23（分组调度）：中层领导可以只派 1 个组员（绕开「≥2」限制）
+    if len(specs) < 2 and not bool(args.get("_allow_single")) and not _lead:
         return ("[spawn_subagents] 只给了 %d 个子任务 —— 单个任务没有并行收益，不要派子智能体。\n"
                 "请主智能体**自己直接调用工具**完成这件事。\n"
                 "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
@@ -1857,8 +2236,15 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _m = _cr_ro.upsert_member(
                 sp["name"], role=sp.get("role") or "",
                 task=clip_text(sp["task"], 160),
-                deliverable=sp.get("deliverable") or "", gen=run_gen)
+                deliverable=sp.get("deliverable") or "", gen=run_gen,
+                group=sp.get("group") or "", lead=sp.get("lead") or "",
+                tier=sp.get("tier") or "member")
             sp["color"] = str(_m.get("color") or "")
+            # ★ 2026-12-23（分组调度）：一上岗就写「正在思考」状态（协作室分组详情实时可见）
+            member_activity_set(sp["name"], doing="正在思考 / 规划下一步", state="run",
+                                wait_for="", group=sp.get("group") or "",
+                                lead=sp.get("lead") or "",
+                                tier=sp.get("tier") or "member")
             # ★ 2026-12-22（用户要求）：主智能体「按需招人」—— 派到谁就把谁加进本轮在岗名单
             #   （带世代号：上一轮的旧线程加不回来）
             _cr_ro.add_active(sp["name"], gen=run_gen)
@@ -1911,6 +2297,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         board = {}
     lock = threading.Lock()
     tool_schemas = sub_tool_schemas(specs)
+    # ★ 2026-12-23（分组调度）：中层领导用这组（含 LEAD_ALLOWED 的 schema）
+    _lead_schemas = (sub_tool_schemas(specs, with_lead=True)
+                     if any(str(sp.get("tier") or "") == "lead" for sp in specs)
+                     else tool_schemas)
     history = history_msgs(ctx.get("history"))
     stop_cb0 = ctx.get("should_stop")
 
@@ -3313,7 +3703,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 return _blocker(spec, _ta.get("problem") or _ta.get("content") or "",
                                 _ta.get("tried") or "")
             if tname in _BLOCKED:
-                return "子智能体不能调用 %s（需要和用户交互 / 不允许嵌套调度）。" % tname
+                # ★ 2026-12-23（用户要求 · 分组调度）：本轮中层领导 → 放行 LEAD_ALLOWED
+                #   （lead_gate 校验：只限本组 / 禁三级 / 每组 ≤6 / 单任务放行）
+                _g = lead_gate(sub_ctx, name, tname, targs if isinstance(targs, dict) else {})
+                if _g:
+                    return _g
             # ★ 2026-12-27（用户要求）：mcp_ 开头的 MCP 插件工具不受白名单限制
             #   （白名单里写不出动态的 MCP 工具名，一卡就把 MCP 能力全封死了）
             if (spec["allow"] is not None and tname not in spec["allow"]
@@ -3322,12 +3716,20 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                         % (tname, "、".join(spec["allow"][:20])))
             _ev("tool", tname)
             used.append(tname)
+            # ★ 2026-12-23（用户要求 · 分组调度）：调工具就实时改「正在干的事」
+            member_activity_set(name, doing="正在调用 %s：%s"
+                                % (tname, arg_brief(tname, targs) or "执行"), state="run",
+                                wait_for="")
             ev = []
             try:
                 res = _tools.dispatch(tname, targs if isinstance(targs, dict) else {},
                                       ev, sub_ctx)
             except Exception as e:                          # noqa: BLE001
                 res = "[工具执行失败] %s：%s" % (tname, e)
+            # ★ 2026-12-23（分组调度）：工具执行完 → 上报「正在<工具名>：<摘要>」
+            member_activity_set(name, doing="正在%s：%s"
+                                % (tname, arg_brief(tname, targs) or "处理结果"), state="run",
+                                wait_for="")
             for e in ev:
                 if isinstance(e, dict):
                     # ★ 2026-12-20：子智能体内部工具的 ui 事件打上 subagent_id，
@@ -3491,6 +3893,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             logger.debug("subagent 开工任务调整附加失败", exc_info=True)
         msgs = history + [{"role": "user", "content": utxt}]
 
+        # ★ 2026-12-23（用户要求 · 分组调度）：开工即上报「正在思考 / 规划下一步」（协作室实时可见）
+        member_activity_set(name, doing="正在思考 / 规划下一步", state="run", wait_for="")
         _ev("start", clip_text(task_text, 120), task=task_text[:400], model=spec["model"])
         acc = []
         _trunc = False
@@ -3515,7 +3919,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             from . import deepseek_client as _ds
             for kind, val in _ds.chat_stream_with_tools(
                     msgs, spec["model"], api_key,
-                    schemas_for(tool_schemas, spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA,
+                    schemas_for((_lead_schemas if str(spec.get("tier") or "") == "lead"
+                                 else tool_schemas), spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA,
                                                                _TELL_PEER_SCHEMA,
                                                                _PROPOSE_SCHEMA, _BLOCKER_SCHEMA], _exec,
                     max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
@@ -3560,6 +3965,20 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             err = "%s: %s" % (type(e).__name__, str(e)[:300])
             logger.warning("[subagent] %s 失败：%s", name, err)
             _ev("error", err[:200], error=err)
+
+        # ★ 2026-12-23（用户要求 · 分组调度）：跑完不许「静默完事」—— 立刻标成「等上级决策」
+        #   并给上级下一条 directive（上级 = roster 里的 lead，缺省主智能体），
+        #   上级收到后要么 add_work 派新活，要么 patrol_subagents(standby=[名字]) 置待机。
+        try:
+            _sup = str((roster_entry_of(name) or {}).get("lead") or "主智能体").strip() or "主智能体"
+            _v = "失败" if err else "完成"
+            member_activity_set(name, doing="已%s，等 %s 决定下一步" % (_v, _sup),
+                                state="wait", wait_for="等 %s 决策" % _sup)
+            push_directive(_sup, "%s 已%s：%s。请立刻决定：还有活就 add_work；"
+                                 "没有就 patrol_subagents(standby=[\"%s\"]) 置待机。"
+                           % (name, _v, clip_text(answer or err or "", 200), name))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 完成→请示上级 失败", exc_info=True)
 
         return {
             "id": sid, "name": name, "key": spec["key"], "state": ("error" if err else "done"),
@@ -4203,6 +4622,21 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     parts.append("\n（以上是各子智能体的结论 + 审核意见，请综合后回复用户；"
                  "需要文件/成品时以子智能体实际产出的为准；"
                  "若审核未通过或有人失败，你可以按意见再派一轮或自己补做。）")
+    # ★ 2026-12-23（用户要求 · 分组调度）：返回文案追加一行「任务规模评估 → 建议」
+    try:
+        _ssz = assess_task_size(" ".join(str(s.get("task") or "") for s in specs))
+        _sadv = {
+            "small": "规模小 —— 这类活主智能体自己直接做就行，不必派子智能体",
+            "medium": ("规模中等 —— 建议先派 1~2 位 tier=\"lead\" 的中层领导，"
+                       "每位领导自己再派 2~4 名组员"),
+            "large": ("规模较大 —— 建议先派 2~N 位 tier=\"lead\" 的中层领导分头带组并行，"
+                       "领导只能调度本组、每组 ≤%d 人" % GROUP_MEMBER_MAX),
+        }.get(_ssz, "")
+        _grp_note = "；".join("%s→%s(%s)" % (sp["name"], sp.get("group") or "-",
+                                               sp.get("tier") or "member") for sp in specs[:12])
+        parts.append("\n任务规模评估：%s → 建议：%s｜分组：%s" % (_ssz, _sadv, _grp_note))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("任务规模评估追加失败", exc_info=True)
     # ★ 2026-12-21（用户要求）：自动派生的监督员 / 质检员（含终检）**每轮结束都撤掉**，
     #   下一轮按需重新派 —— 否则一轮轮累积，占着在岗名单（实测累积到 7~9 位）。
     try:

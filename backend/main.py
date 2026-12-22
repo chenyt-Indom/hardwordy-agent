@@ -3774,7 +3774,24 @@ def api_sandbox_room(limit: int = 300, since: int = 0, before: int = 0):
             # ★ 2026-12-22：本轮在岗名单（新任务清零，只留主智能体；按需招人）
             "active": collab_room.active_members(),
             # ★ 2026-12-20（用户要求）：协作室成员条 / 智能体清单 / 员工卡**共用这一份**
-            "team": collab_room.team()}
+            "team": collab_room.team(),
+            # ★ 2026-12-23（用户要求 · 分组调度）：按组聚合（协作室「分组详情页」数据源）
+            "groups": collab_room.groups()}
+
+
+@app.get("/api/sandbox/room/groups")
+def api_sandbox_room_groups():
+    """★ 2026-12-23（用户要求 · 分组调度）：只取分组聚合（协作室分组详情页 / 轮询刷新用）。
+
+    返回 {"ok": True, "groups": [{gid, name, lead, members:[{name, tier, group, lead,
+    doing, doing_at, state, wait_for, role, task, ...}]}]} —— 主智能体单列「指挥」组。
+    """
+    from . import collab_room
+    try:
+        return {"ok": True, "groups": collab_room.groups()}
+    except Exception as e:                                  # noqa: BLE001
+        logger.debug("room/groups 失败", exc_info=True)
+        return {"ok": False, "groups": [], "error": str(e)}
 
 
 @app.post("/api/sandbox/room/send")

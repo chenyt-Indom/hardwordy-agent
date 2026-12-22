@@ -629,15 +629,51 @@ def roster_path() -> str:
     return os.path.join(_data_dir(), "sandbox", "roster.json")
 
 
+# ★ 2026-12-23（用户要求 · 分组调度）：名册新增「层级 / 分组 / 直接上级 / 实时状态」字段
+_TIERS = ("main", "lead", "member", "staff")
+_STATES = ("run", "wait", "standby")
+_STATE_LABEL = {"run": "运行中", "wait": "等待中", "standby": "待机中"}
+
+
+def _norm_member(m: dict) -> dict:
+    """给名册条目补齐新字段（老条目也补，向后兼容）：tier / group / lead / doing / doing_at / state / wait_for。"""
+    if not isinstance(m, dict):
+        return m
+    nm = str(m.get("name") or "").strip()
+    _is_main = nm == "主智能体"
+    if str(m.get("tier") or "") not in _TIERS:
+        m["tier"] = "main" if _is_main else "member"
+    if m.get("group") is None:
+        m["group"] = ""
+    if _is_main and not str(m.get("group") or "").strip():
+        m["group"] = "指挥"
+    if m.get("lead") is None:
+        m["lead"] = ""
+    if m.get("doing") is None:
+        m["doing"] = ""
+    if m.get("doing_at") is None:
+        m["doing_at"] = 0.0
+    st = str(m.get("state") or "")
+    if st not in _STATES:
+        st = "run" if _is_main else ("standby" if m.get("standby") else "run")
+    m["state"] = st
+    if m.get("wait_for") is None:
+        m["wait_for"] = ""
+    if st == "wait" and not str(m.get("wait_for") or "").strip():
+        m["wait_for"] = "等待上级决策"
+    return m
+
+
 def roster() -> list:
-    """员工名册（跨任务保留）：[{name, role, task, deliverable, color, bg, tasks, last}]"""
+    """员工名册（跨任务保留）：[{name, role, task, deliverable, color, bg, tasks, last,
+    tier, group, lead, doing, doing_at, state, wait_for}]"""
     try:
         p = roster_path()
         if not os.path.exists(p):
             return []
         with open(p, "r", encoding="utf-8", errors="ignore") as f:
             d = json.load(f)
-        return d if isinstance(d, list) else []
+        return [_norm_member(x) for x in d if isinstance(x, dict)] if isinstance(d, list) else []
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 读名册失败", exc_info=True)
         return []
@@ -702,12 +738,15 @@ def ensure_eids() -> dict:
 
 def upsert_member(name: str, role: str = "", task: str = "",
                   deliverable: str = "", done: bool = False,
-                  gen: int | None = None) -> dict:
+                  gen: int | None = None,
+                  group: str = "", lead: str = "", tier: str = "") -> dict:
     """登记一个员工。
 
     ★ 2026-12-22（用户要求）：重新调用老员工也要**按本次任务重新分工** ——
       角色 / 分工 / 交付物一律以本次 spawn 给的为准（覆盖旧配置，不再沿用上次的）；
       只保留「同一个人」的身份信息：颜色、累计任务数。
+    ★ 2026-12-23（用户要求 · 分组调度）：新增可选 group / lead / tier ——
+      不传（空）则保持名册里的旧值，所有旧调用不受影响。
     """
     nm = _clip(name, 40)
     if not nm:
@@ -718,19 +757,32 @@ def upsert_member(name: str, role: str = "", task: str = "",
             m = next((x for x in items if x.get("name") == nm), None)
             if not m:
                 c, bg = _pick_color(items)
-                m = {"name": nm, "color": c, "bg": bg, "tasks": 0, "eid": _eid_next(items)}
+                m = {"name": nm, "color": c, "bg": bg, "tasks": 0, "eid": _eid_next(items),
+                     "tier": "main" if nm == "主智能体" else "member",
+                     "group": "指挥" if nm == "主智能体" else "",
+                     "lead": "", "doing": "", "doing_at": 0.0,
+                     "state": "run", "wait_for": ""}
                 items.append(m)
             if not m.get("eid"):
                 m["eid"] = _eid_next(items)      # 老条目补发工号（同名同号，之后不再变）
             m["role"] = _clip(role, 30) or "成员"
             m["task"] = _clip(task, 200)
             m["deliverable"] = _clip(deliverable, 200)
+            # ★ 2026-12-23（用户要求 · 分组调度）：分组 / 直接上级 / 层级（不传则不动旧值）
+            if group and str(group).strip():
+                m["group"] = _clip(group, 20)
+            if lead and str(lead).strip():
+                m["lead"] = _clip(lead, 40)
+            if str(tier or "") in _TIERS:
+                m["tier"] = str(tier)
             if gen is not None:
                 m["gen"] = int(gen)
                 # ★ 2026-12-20（用户要求）：记下「本轮真的被派出去干过活」的世代号 ——
                 #   干过活的员工，哪怕后面用不上他了，也不许说「跟这件事无关」把他撤掉。
                 m["served_gen"] = int(gen)
                 m.pop("standby", None)      # 又被派活了 → 结束待机、上岗干活
+                if str(m.get("state") or "") in ("", "standby"):
+                    m["state"] = "run"       # 上岗干活：状态同步成「运行中」
             if done:
                 m["done"] = True
                 m["tasks"] = int(m.get("tasks") or 0) + 1
@@ -739,6 +791,69 @@ def upsert_member(name: str, role: str = "", task: str = "",
             return dict(m)
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room upsert_member 失败", exc_info=True)
+        return {}
+
+
+def set_member_activity(name: str, doing=None, state=None, wait_for=None,
+                        group=None, lead=None, tier=None) -> dict:
+    """★ 2026-12-23（用户要求 · 分组调度）：实时更新某位员工的「正在干的事 / 状态 / 在等谁 / 组 / 上级 / 层级」。
+
+    · 只改传入的非 None 字段，写 doing_at=time.time() 并落盘名册；
+    · state: "run" 在干 | "wait" 等某个环节/某人 | "standby" 任务完成待机中；
+      state=="wait" 但 wait_for 为空 → 自动补「等待上级决策」；
+      离开 wait（改成 run/standby 且没传 wait_for）→ 清掉过期的 wait_for；
+    · 员工不在名册里 → 自动建一条最小记录（工号 / 配色照常发）。
+    """
+    nm = _clip(name, 40)
+    if not nm:
+        return {}
+    try:
+        with _ROSTER_LOCK:
+            items = roster()
+            m = next((x for x in items if str(x.get("name") or "") == nm), None)
+            if not m:
+                c, bg = _pick_color(items)
+                m = {"name": nm, "color": c, "bg": bg, "tasks": 0, "eid": _eid_next(items),
+                     "role": "协调员" if nm == "主智能体" else "成员",
+                     "task": "", "deliverable": "",
+                     "tier": "main" if nm == "主智能体" else "member",
+                     "group": "指挥" if nm == "主智能体" else "",
+                     "lead": "", "doing": "", "doing_at": 0.0, "state": "run", "wait_for": ""}
+                items.append(m)
+            if not m.get("eid"):
+                m["eid"] = _eid_next(items)
+            if doing is not None:
+                m["doing"] = _clip(doing, 60)
+            if group is not None:
+                m["group"] = _clip(group, 20)
+            if lead is not None:
+                m["lead"] = _clip(lead, 40)
+            if tier is not None and str(tier) in _TIERS:
+                m["tier"] = str(tier)
+            if wait_for is not None:
+                m["wait_for"] = _clip(wait_for, 80)
+            if state is not None:
+                st = str(state).strip().lower()
+                if st in _STATES:
+                    m["state"] = st
+                    if st == "standby":
+                        m["standby"] = True
+                    elif st in ("run", "wait"):
+                        m.pop("standby", None)
+                    if st in ("run", "standby") and wait_for is None:
+                        m["wait_for"] = ""      # 不再等了 → 清掉过期的等待说明
+            if str(m.get("state") or "") not in _STATES:
+                m["state"] = "standby" if m.get("standby") else "run"
+            if str(m.get("tier") or "") not in _TIERS:
+                m["tier"] = "main" if nm == "主智能体" else "member"
+            if m["state"] == "wait" and not str(m.get("wait_for") or "").strip():
+                m["wait_for"] = "等待上级决策"
+            m["doing_at"] = time.time()
+            m["last"] = time.strftime("%m-%d %H:%M")
+            _save_roster(items[-120:])
+            return dict(m)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_room set_member_activity 失败", exc_info=True)
         return {}
 
 
@@ -1279,11 +1394,22 @@ def active_brief(include_main: bool = False) -> str:
     lines = []
     eids = ensure_eids()            # ★ 2026-12-21：清单里带工号，主智能体可按工号/名字快速定位
     for i, nm in enumerate(act, 1):
-        m = by.get(nm) or {}
+        m = _norm_member(dict(by.get(nm) or {"name": nm}))
         role = str(m.get("role") or "").strip() or ("协调员" if nm == "主智能体" else "成员")
         task = str(m.get("task") or "").strip()
         dl = str(m.get("deliverable") or "").strip()
         seg = "%d) %s%s —— 角色：%s" % (i, nm, "（待机）" if m.get("standby") else "", role)
+        # ★ 2026-12-23（用户要求 · 分组调度）：每行补上「组 / 上级 / 状态 / 正在干的事」
+        _grp = "指挥" if nm == "主智能体" else (str(m.get("group") or "").strip() or "未分组")
+        _lead = "—" if nm == "主智能体" else (str(m.get("lead") or "").strip() or "主智能体")
+        _st = str(m.get("state") or "run")
+        _stxt = _STATE_LABEL.get(_st, _st)
+        if _st == "wait":
+            _wf = str(m.get("wait_for") or "").strip() or "等待上级决策"
+            _stxt += "（%s）" % (_wf if _wf.startswith("等") else "等 " + _wf)
+        _doing = str(m.get("doing") or "").strip()[:60]
+        seg += "；组 %s｜上级 %s｜%s｜%s" % (
+            _grp, _lead, _stxt, _doing or "正在干什么未写明")
         if task:
             seg += "；分工：%s" % task[:80]
         if dl:
@@ -1330,17 +1456,78 @@ def team() -> list:
     eids = ensure_eids()            # ★ 2026-12-21：每位员工一个稳定工号（EMP-01…）
     out = []
     for nm in act:
-        m = by.get(nm) or {}
+        m = _norm_member(dict(by.get(nm) or {"name": nm}))
+        _main = nm == "主智能体"
         out.append({
             "name": nm,
-            "eid": "EMP-00" if nm == "主智能体" else str(eids.get(nm) or m.get("eid") or ""),
-            "role": str(m.get("role") or "").strip() or ("协调员" if nm == "主智能体" else "成员"),
+            "eid": "EMP-00" if _main else str(eids.get(nm) or m.get("eid") or ""),
+            "role": str(m.get("role") or "").strip() or ("协调员" if _main else "成员"),
             "task": str(m.get("task") or ""),
             "deliverable": str(m.get("deliverable") or ""),
             "color": str(m.get("color") or ""),
             "standby": bool(m.get("standby")),
-            "main": nm == "主智能体",
+            "main": _main,
+            # ★ 2026-12-23（用户要求 · 分组调度）：分组 / 直接上级 / 层级 / 实时状态
+            "tier": "main" if _main else str(m.get("tier") or "member"),
+            "group": "指挥" if _main else str(m.get("group") or ""),
+            "lead": "" if _main else str(m.get("lead") or ""),
+            "doing": str(m.get("doing") or ""),
+            "doing_at": float(m.get("doing_at") or 0),
+            "state": "run" if (_main and str(m.get("state") or "run") not in _STATES) else str(m.get("state") or "run"),
+            "wait_for": str(m.get("wait_for") or ""),
         })
+    return out
+
+
+def groups() -> list:
+    """★ 2026-12-23（用户要求 · 分组调度）：把 team() 按组聚合 —— 协作室「分组详情页」的数据源。
+
+    返回 [{gid, name, lead, members:[team() 项…]}]：
+      · 主智能体单列一组（gid="指挥"），lead="主智能体"；
+      · 没分组的旧员工归 "未分组"；
+      · 排序：指挥 → G1/G2…（按 gid）→ 未分组；组内中层领导（tier=="lead"）排最前。
+    """
+    try:
+        tm = team()
+    except Exception:                                       # noqa: BLE001
+        tm = []
+    buckets: dict = {}
+    for x in tm:
+        nm = str(x.get("name") or "")
+        gid = "指挥" if nm == "主智能体" else (str(x.get("group") or "").strip() or "未分组")
+        buckets.setdefault(gid, []).append(x)
+
+    def _gkey(g: str):
+        if g == "指挥":
+            return (0, "", g)
+        if g == "未分组":
+            return (2, "", g)
+        m = re.match(r"^([A-Za-z]+)(\d+)$", g)
+        if m:                                # G1 / G2 / G10 按数字排（不按字符串）
+            return (1, m.group(1).upper(), int(m.group(2)))
+        return (1, g, 0)
+
+    out = []
+    for gid in sorted(buckets, key=_gkey):
+        mem = buckets[gid]
+        lead = ""
+        if gid == "指挥":
+            lead = "主智能体"
+        else:
+            for x in mem:
+                if str(x.get("tier") or "") == "lead" and x.get("name"):
+                    lead = str(x["name"])
+                    break
+            if not lead:
+                for x in mem:
+                    _l = str(x.get("lead") or "").strip()
+                    if _l and _l not in [str(y.get("name") or "") for y in mem]:
+                        lead = _l
+                        break
+        # 组内：中层领导（或组 lead）排最前，其余保持 team() 原顺序（稳定排序）
+        mem = sorted(mem, key=lambda x: 0 if (str(x.get("name") or "") == lead
+                                             or str(x.get("tier") or "") == "lead") else 1)
+        out.append({"gid": gid, "name": gid, "lead": lead, "members": mem})
     return out
 
 
@@ -1380,6 +1567,10 @@ def set_standby(names, on: bool = True) -> None:
     if not ns:
         return
     try:
+        _live = set(live_names())        # ★ 2026-12-23：正在跑的不能被标成待机
+    except Exception:                                       # noqa: BLE001
+        _live = set()
+    try:
         with _ROSTER_LOCK:
             items = roster()
             hit = False
@@ -1387,8 +1578,13 @@ def set_standby(names, on: bool = True) -> None:
                 if str(x.get("name") or "") in ns:
                     if on:
                         x["standby"] = True
+                        # ★ 2026-12-23（分组调度）：state 与 standby 标记保持同步（在跑的除外）
+                        if str(x.get("state") or "run") == "run" and x.get("name") not in _live:
+                            x["state"] = "standby"
                     else:
                         x.pop("standby", None)
+                        if str(x.get("state") or "") == "standby":
+                            x["state"] = "run"
                     hit = True
             if hit:
                 _save_roster(items[-120:])
