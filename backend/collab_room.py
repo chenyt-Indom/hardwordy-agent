@@ -661,6 +661,8 @@ def _norm_member(m: dict) -> dict:
         m["wait_for"] = ""
     if st == "wait" and not str(m.get("wait_for") or "").strip():
         m["wait_for"] = "等待上级决策"
+    if st == "standby" and not str(m.get("wait_for") or "").strip():
+        m["wait_for"] = "备用待命：上级已判定暂无任务（随时可再派活）"
     return m
 
 
@@ -848,6 +850,10 @@ def set_member_activity(name: str, doing=None, state=None, wait_for=None,
                 m["tier"] = "main" if nm == "主智能体" else "member"
             if m["state"] == "wait" and not str(m.get("wait_for") or "").strip():
                 m["wait_for"] = "等待上级决策"
+            # ★ 2026-12-23（用户要求）：待机/备用也必须写清「在等什么」——
+            #   备用 = 上级已判定暂时用不上，随时可再派活；不许空着让人看不出在干嘛。
+            if m["state"] == "standby" and not str(m.get("wait_for") or "").strip():
+                m["wait_for"] = "备用待命：上级已判定暂无任务（随时可再派活）"
             m["doing_at"] = time.time()
             m["last"] = time.strftime("%m-%d %H:%M")
             _save_roster(items[-120:])
@@ -2080,9 +2086,13 @@ _MEET_LOCK = threading.Lock()
 
 
 def meeting_start(topic: str, participants=None, host: str = "主智能体",
-                  max_rounds: int = 1) -> str:
+                  max_rounds: int = 1, cross_group: bool = False) -> str:
     """开一场会：返回 meeting_id（时间戳 + 自增序号，同毫秒并发也不撞）。
-    群消息 kind=meeting（前端渲染成可折叠会议卡片）。max_rounds>1 = 多轮会议。"""
+    群消息 kind=meeting（前端渲染成可折叠会议卡片）。max_rounds>1 = 多轮会议。
+
+    ★ 2026-12-23（用户要求）：会议必须**目标明确 + 留记录** ——
+      每场会都记 goal（目标）/ agreed（是否达成一致）/ success（会议是否成功）/ conclusion。
+    """
     with _MEET_LOCK:
         _MEET_SEQ["n"] += 1
         mid = "mt%d-%d" % (int(time.time() * 1000), _MEET_SEQ["n"])
@@ -2093,13 +2103,18 @@ def meeting_start(topic: str, participants=None, host: str = "主智能体",
         ps = [str(x) for x in (participants or []) if str(x).strip()]
         _MEETINGS[mid] = {"id": mid, "topic": _clip(topic, 120), "participants": ps,
                           "host": host or "主智能体", "state": "open", "round": 1,
-                          "max_rounds": _mr, "created": time.time(), "ended": 0.0}
-    post(host, "主持人", "🗣 开会：「%s」—— %s%s"
+                          "max_rounds": _mr, "created": time.time(), "ended": 0.0,
+                          "goal": _clip(topic, 200), "agreed": None, "success": None,
+                          "conclusion": "", "says": 0, "says_list": [],
+                          "cross_group": bool(cross_group)}
+    post(host, "主持人", "🗣 开会：「%s」—— %s%s%s"
          % (_clip(topic, 60), " × ".join([host] + ps[:6]),
-            ("（最多 %d 轮）" % _mr) if _mr > 1 else ""),
+            ("（最多 %d 轮）" % _mr) if _mr > 1 else "",
+            "【跨组会议】" if cross_group else ""),
          kind="meeting", meta={"meeting_id": mid, "topic": _clip(topic, 120),
                                "participants": ps, "state": "open",
-                               "round": 1, "max_rounds": _mr})
+                               "round": 1, "max_rounds": _mr,
+                               "cross_group": bool(cross_group)})
     return mid
 
 
@@ -2115,22 +2130,86 @@ def meeting_say(mid: str, speaker: str, role: str, text: str, round: int | None 
         try:
             if int(_rd) > int(_m.get("round") or 1):
                 _m["round"] = int(_rd)
+            _m["says"] = int(_m.get("says") or 0) + 1
+            # ★ 2026-12-23（质检指出）：会议记录要能看**每轮发言**（原来只存条数）——
+            #   每场会留最近 60 条 {speaker, role, round, text(≤300字), ts}
+            _sl = _m.setdefault("says_list", [])
+            _sl.append({"speaker": str(speaker or ""), "role": str(role or ""),
+                        "round": int(_rd or 1), "text": _clip(text, 300),
+                        "ts": time.strftime("%H:%M:%S")})
+            del _sl[:-60]
         except Exception:                                   # noqa: BLE001
             pass
-    post(speaker, role or "员工", str(text), kind="meeting_say",
-         meta={"meeting_id": mid, "round": _rd})
+    _meta = {"meeting_id": mid, "round": _rd}
+    if _m and _m.get("cross_group"):
+        _meta["cross_group"] = True
+    post(speaker, role or "员工", str(text), kind="meeting_say", meta=_meta)
 
 
-def meeting_end(mid: str, text: str, sender: str = "主智能体", role: str = "主持人") -> None:
-    """会议结论（主智能体裁决 / 授权；子智能体之间的小组会由发起人收尾）。"""
+def meeting_end(mid: str, text: str, sender: str = "主智能体", role: str = "主持人",
+                agreed=None, success=None) -> None:
+    """会议结论（主智能体裁决 / 授权；子智能体之间的小组会由发起人收尾）。
+
+    ★ 2026-12-23（用户要求）：收尾时必须写清「是否达成一致」「会议是否成功」。
+      agreed: True/False/None；success: True/False/None（不传 → 按有无结论推断：有结论=成功）。
+    """
     if not mid:
         return
     _m = _MEETINGS.get(mid)
     if _m:
         _m["state"] = "closed"
         _m["ended"] = time.time()
+        _m["conclusion"] = _clip(text, 300)
+
+        def _tb(v):
+            """★ 2026-12-23（复核指出）：模型可能传字符串 "false"/"否" —— 不能直接 bool()。"""
+            if v is None:
+                return None
+            if isinstance(v, bool):
+                return v
+            if isinstance(v, (int, float)):
+                return bool(v)
+            s = str(v).strip().lower()
+            if s in ("true", "1", "yes", "y", "是", "同意", "达成一致", "成功"):
+                return True
+            if s in ("false", "0", "no", "n", "否", "不同意", "未达成一致", "失败"):
+                return False
+            return None
+
+        _ag = _tb(agreed)
+        _su = _tb(success)
+        if _ag is not None:
+            _m["agreed"] = _ag
+        if _su is not None:
+            _m["success"] = _su
+        elif _m.get("success") is None:
+            _m["success"] = bool(str(text or "").strip())
+        if _m.get("agreed") is None:
+            _m["agreed"] = bool(str(text or "").strip())
     post(sender or "主智能体", role or "主持人", "会议结论：" + _clip(text, 300),
-         kind="meeting_end", meta={"meeting_id": mid})
+         kind="meeting_end", meta={"meeting_id": mid,
+                                   "agreed": (None if not _m else _m.get("agreed")),
+                                   "success": (None if not _m else _m.get("success"))})
+
+
+def meeting_records(limit: int = 60) -> list:
+    """★ 2026-12-23（用户要求）：会议记录 —— 从任务开始到现在的全部会议（含已散会）。
+    每条带：id / topic（目标）/ host / participants / state / round / max_rounds /
+    agreed（是否达成一致）/ success（会议是否成功）/ conclusion / cross_group。"""
+    try:
+        out = [dict(m) for m in list(_MEETINGS.values())]
+    except Exception:                                       # noqa: BLE001
+        return []
+    out.sort(key=lambda x: x.get("created") or 0, reverse=True)
+    return out[:max(1, int(limit or 60))]
+
+
+def meeting_open_count() -> int:
+    """★ 2026-12-23（用户要求）：当前正在进行的会议场数（前端显示）。"""
+    try:
+        return sum(1 for m in list(_MEETINGS.values()) if m.get("state") == "open")
+    except Exception:                                       # noqa: BLE001
+        return 0
 
 
 def meeting_list(open_only: bool = False) -> list:

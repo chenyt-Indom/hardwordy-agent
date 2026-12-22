@@ -620,6 +620,9 @@ _MEET_SCHEMA = {
                            "description": "开几轮（默认 2，最多 4）—— 多轮会：每轮都接着上一轮大家说的继续讨论"},
                 "ask_main": {"type": "boolean",
                              "description": "关键步骤 / 关键改变 → true：会议结论自动请示主智能体"},
+                "meeting_id": {"type": "string",
+                               "description": "要**加入**一场正在进行的会（任意智能体都能加）→ 填会议 id；"
+                                              "给了它就只发言加入，不用再填 with"},
             },
             "required": ["topic"],
         },
@@ -635,7 +638,8 @@ _TELL_PEER_SCHEMA = {
         "name": "tell_peer",
         "description": ("直接找同伴说话（不是开会定方案，是交流内容）：向他要材料 / 数据 / 结论，"
                         "问他做到哪了，或者把你手上的信息分享给他。对方会当场回你一句（≤80 字），"
-                        "这条信息同时进他的收件箱。to 填同伴名字（可多个）。"),
+                        "这条信息同时进他的收件箱。to 填名字（可多个）—— 可以是本组同伴，"
+                        "**也可以跨组**（别的组员 / 别的领导 / 监督员 / 质检员都行，消息会标【跨组】）。"),
         "parameters": {
             "type": "object",
             "properties": {
@@ -1572,12 +1576,31 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
     if _ms:
         lines.append("· 进行中的会 %d 场：" % len(_ms))
         for m in _ms[-5:]:
-            lines.append("   - %s「%s」第 %s/%s 轮｜参会：%s"
+            lines.append("   - %s「%s」第 %s/%s 轮｜参会：%s%s"
                          % (m.get("id"), clip_text(m.get("topic") or "", 30),
                             m.get("round") or 1, m.get("max_rounds") or 1,
-                            "、".join(m.get("participants") or []) or "-"))
+                            "、".join(m.get("participants") or []) or "-",
+                            "｜【跨组】" if m.get("cross_group") else ""))
     else:
         lines.append("· 进行中的会：无")
+    # ★ 2026-12-23（用户要求）：会议记录（从任务开始到现在的全部会议）——
+    #   是否达成一致 / 会议是否成功都要写清；前端「会议记录」面板读同一份数据。
+    try:
+        from . import collab_room as _cr3
+        _mrec = _cr3.meeting_records(8)
+    except Exception:                                       # noqa: BLE001
+        _mrec = []
+    if _mrec:
+        lines.append("· 会议记录（最近 %d 场，共 %d 场）："
+                     % (len(_mrec), len(_cr3.meeting_records(200))))
+        for m in _mrec:
+            _ag = {True: "已达成一致", False: "未达成一致", None: "未收尾"}.get(m.get("agreed"))
+            _su = {True: "成功", False: "未成功", None: "进行中"}.get(m.get("success"))
+            lines.append("   - %s「%s」%s｜%s｜%s｜%s 轮%s"
+                         % (m.get("id"), clip_text(m.get("topic") or "", 30),
+                            m.get("state") == "open" and "进行中" or "已散会",
+                            _ag, _su, m.get("round") or 1,
+                            "｜【跨组】" if m.get("cross_group") else ""))
     if args.get("resolve") or args.get("ack"):
         with _STAFF_LOCK:
             for a in _ALERTS:
@@ -1833,7 +1856,8 @@ def main_meet(arguments, context, ui_events=None) -> str:
     _ccl = clip_text(args.get("conclusion") or "", 300)
     if _ccl and mid:
         try:
-            _cr.meeting_end(mid, _ccl)
+            _cr.meeting_end(mid, _ccl,
+                            agreed=args.get("agreed"), success=args.get("success"))
         except Exception:                                   # noqa: BLE001
             logger.debug("meet_subagents 会议收尾失败", exc_info=True)
     return ("【开会 · 议题】%s（会议 id：%s｜%d 轮）%s\n%s\n%s\n"
@@ -2526,6 +2550,29 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
     # ★ 2026-12-31（用户要求）：子智能体之间**自由交流信息**（不只是开会定方案）——
     #   要内容 / 问进展 / 分享发现 → 调 tell_peer，对方当场回一句；这条同时进对方收件箱。
+    def _cross_peer(nm, me_spec):
+        """★ 2026-12-23（用户要求）：**跨组**找人 —— 先在本批 specs 里找，找不到就去协作室
+        在岗名单（team）里找（别的组 / 别的领导 / 监督员 / 质检员 都能找到）。
+        返回 dict（带 _cross 标记：是不是跨组），找不到 → None。"""
+        k = _match_key(nm, specs)
+        if k and k != me_spec.get("key"):
+            p = dict(spec_by_key[k])
+            p["_cross"] = (str(p.get("group") or "") != str(me_spec.get("group") or ""))
+            return p
+        try:
+            from . import collab_room as _crx
+            for m in (_crx.team() or []):
+                mn = str(m.get("name") or "")
+                if mn and mn == str(nm or "") and mn != "主智能体":
+                    return {"name": mn, "role": m.get("role") or "成员",
+                            "task": m.get("task") or "",
+                            "deliverable": m.get("deliverable") or "",
+                            "group": m.get("group") or "",
+                            "key": "x:" + mn, "_cross": True}
+        except Exception:                                   # noqa: BLE001
+            logger.debug("跨组查找失败", exc_info=True)
+        return None
+
     @_utag("sub-aux")
     def _tell_peer(spec, to_names, msg):
         if not _alive(spec.get("name")):
@@ -2536,18 +2583,28 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         names = to_names if isinstance(to_names, (list, tuple)) else [to_names]
         peers = []
         for nm in names:
-            k = _match_key(nm, specs)
-            if k and k != spec["key"] and all(p["key"] != k for p in peers):
-                peers.append(spec_by_key[k])
+            p = _cross_peer(nm, spec)
+            if p and all(x["name"] != p["name"] for x in peers):
+                peers.append(p)
         if not peers:
-            return ("（tell_peer：没找到你说的同伴；同批伙伴有：%s）"
-                    % ("、".join(s["name"] for s in specs if s["key"] != spec["key"])[:200] or "无"))
+            return ("（tell_peer：没找到你说的同伴；同批伙伴有：%s；全在岗名单：%s）"
+                    % ("、".join(s["name"] for s in specs if s["key"] != spec["key"])[:160] or "无",
+                       "、".join(m.get("name") or "" for m in _on_duty_members())[:160] or "无"))
         out = []
         for p in peers:
             try:
-                with lock:
-                    inboxes.setdefault(p["key"], []).append({
-                        "from": spec["name"], "text": t, "t": time.time()})
+                _ik = str(p.get("key") or "")
+                if _ik.startswith("x:"):
+                    # ★ 2026-12-23（复核指出）：跨组同伴不在本批 specs 里，没有本地收件箱 ——
+                    #   不能往 "x:"+名字 塞（没人读，成孤儿）→ 走全局指令队列，
+                    #   对方下一次调完工具就会看到「跨组来信」。
+                    push_directive(p["name"], "【跨组来信 · 来自 %s（%s）】%s"
+                                   % (spec["name"], spec.get("role") or "成员",
+                                      clip_text(t, 300)))
+                else:
+                    with lock:
+                        inboxes.setdefault(_ik, []).append({
+                            "from": spec["name"], "text": t, "t": time.time()})
             except Exception:                               # noqa: BLE001
                 logger.debug("tell_peer 投递收件箱失败", exc_info=True)
             rep = ""
@@ -2574,12 +2631,15 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             if not rep:
                 rep = "（对方没回上；信息已放进他的收件箱，他下一步会看到）"
             try:
+                _xg = bool(p.get("_cross"))
+                _pfx = "【跨组】" if _xg else ""
+                _xm = {"cross_group": True} if _xg else None
                 _room(spec["name"], spec.get("role") or "成员",
-                      "→ 对「%s」说：%s" % (p["name"], clip_text(t, 200)),
-                      kind="dm", to=p["name"], color=spec.get("color") or "")
+                      "%s→ 对「%s」说：%s" % (_pfx, p["name"], clip_text(t, 200)),
+                      kind="dm", to=p["name"], color=spec.get("color") or "", meta=_xm)
                 _room(p["name"], p.get("role") or "成员",
-                      "→ 回「%s」：%s" % (spec["name"], clip_text(rep, 200)),
-                      kind="dm", to=spec["name"], color=p.get("color") or "")
+                      "%s→ 回「%s」：%s" % (_pfx, spec["name"], clip_text(rep, 200)),
+                      kind="dm", to=spec["name"], color=p.get("color") or "", meta=_xm)
             except Exception:                               # noqa: BLE001
                 logger.debug("tell_peer 写协作室失败", exc_info=True)
             out.append("【%s 回你】%s" % (p["name"], rep))
@@ -2596,9 +2656,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         names = [str(x) for x in (with_names or []) if str(x).strip()]
         peers = []
         for nm in names:
-            k = _match_key(nm, specs)
-            if k and k != spec["key"] and all(p["key"] != k for p in peers):
-                peers.append(spec_by_key[k])
+            p = _cross_peer(nm, spec)
+            if p and all(x["name"] != p["name"] for x in peers):
+                peers.append(p)
+        _is_cross = any(bool(p.get("_cross")) for p in peers)
         host = spec["name"]
         try:
             from . import collab_room as _cr
@@ -2628,7 +2689,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _rounds = 2
         try:
             mid = _cr.meeting_start(topic, [p["name"] for p in peers], host=host,
-                                    max_rounds=_rounds)
+                                    max_rounds=_rounds, cross_group=_is_cross)
             _cr.meeting_say(mid, host, spec.get("role") or "成员",
                             msg or "（发起讨论）", round=1)
         except Exception:                                   # noqa: BLE001
@@ -2704,7 +2765,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         _all = [host] + [p["name"] for p in peers]
         try:
             _cr.meeting_end(mid, "达成一致：按上面 %d 轮讨论执行（发起人：%s；参与：%s）"
-                            % (_rounds, host, "、".join(_all)), sender=host)
+                            % (_rounds, host, "、".join(_all)), sender=host,
+                            agreed=True, success=True)
         except Exception:                                   # noqa: BLE001
             logger.debug("子智能体小组会收尾失败", exc_info=True)
         # 会议结论进每个参与者的收件箱（他们下一步就能读到）
@@ -3779,6 +3841,21 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                                   _ta.get("message") or _ta.get("text") or "")
             if tname == "meet":
                 _ta = targs if isinstance(targs, dict) else {}
+                # ★ 2026-12-23（用户要求）：任意智能体都能**自行加入**正在进行的会议（传 meeting_id）
+                _jm = str(_ta.get("meeting_id") or _ta.get("join") or "").strip()
+                if _jm:
+                    try:
+                        from . import collab_room as _crj
+                        if _crj.meeting_join(_jm, spec["name"]):
+                            _crj.meeting_say(
+                                _jm, spec["name"], spec.get("role") or "成员",
+                                clip_text(_ta.get("message") or _ta.get("say") or "加入会议", 300))
+                            return ("【已加入会议 %s】你的发言已记入会议记录（协作室会议卡片可看）。"
+                                    "要接着讨论就继续用 meet（带 meeting_id）发言。" % _jm)
+                        return "会议 %s 不存在或已散会（用 patrol 看看现在有哪些会在进行）。" % _jm
+                    except Exception:                       # noqa: BLE001
+                        logger.debug("子智能体加入会议失败", exc_info=True)
+                        return "（加入会议失败）"
                 _wm = _ta.get("with") or _ta.get("participants") or _ta.get("members") or []
                 if isinstance(_wm, str):
                     _wm = [x for x in re.split(r"[,，、\s]+", _wm) if x]
@@ -3929,6 +4006,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             pl.append("· 【中层领导 · 过程】谁交差就立刻验收：不合格 → add_work 打回重做；"
                       "要改要求 → revise_subagent；缺人就 add_work 加派。"
                       "全组过了再把结论汇总成一段交给主智能体（别只回「已派活」）。")
+            pl.append("· 【中层领导 · 你同时是本组的监督员 + 质检员】边生产边查：组员一交差就"
+                      "立刻抽查产物质量（完整性 / 数据来源 / 排版 / 有没有编数字），不合格当场打回；"
+                      "还要盯谁卡住、谁在空等，及时 add_work 或放人。")
+            pl.append("· 【中层领导 · 主动汇报】不要攒到最后 —— 一有产出 / 关键数据 / 卡点 / 风险，"
+                      "立刻用 **tell_main** 向主智能体汇报（一两句说清：拿到了什么、对下一步的影响）。")
+            pl.append("· 【中层领导 · 职权】你和主智能体职权相近（可派活 / 开会 / 调整 / 验收），"
+                      "但要听主智能体的安排；你有更好的想法 → 用 **tell_main** 说清理由请示，"
+                      "主智能体批准就执行；也可以直接跨组找别的领导 / 组员交流（tell_peer）。")
+            pl.append("· 【开会】每场会必须有明确目标（议题一句话），多轮讨论（rounds≥2）"
+                      "直到把事说定；收尾时写清「是否达成一致」「会议是否成功」。")
         pl.append("· 你也能调 **MCP 插件工具**（工具名以 mcp_ 开头，和主智能体同一套插件）："
                   "任务相关就直接调；不确定有哪些 → 先调 mcp_list_tools 看清单，"
                   "再调具体的 mcp_ 工具。")
@@ -3948,11 +4035,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                   "主智能体会当场回复（授权 / 修正 / 补充约束），你按它的回复执行 ——"
                   "最终执行听主智能体的，但你可以主动提想法。")
         pl.append("· **需要同伴手上的内容 / 数据 / 结论，或想把自己的发现分享给同伴** → "
-                  "调 tell_peer（to=同伴名字，可多个）：对方当场回你一句，这条信息也会进他的收件箱 —— "
-                  "不用等开会，直接交流。")
+                   "调 tell_peer（to=同伴名字，可多个）：对方当场回你一句，这条信息也会进他的收件箱 —— "
+                   "不用等开会，直接交流。")
+        pl.append("· 【跨组交流】要问的人不在你这一组也行 —— tell_peer / meet 的 to（with）"
+                   "可以直接填**任何在岗智能体**的名字（别的组员 / 别的中层领导 / 监督员 / 质检员）；"
+                   "跨组的消息会自动标【跨组】，协作室里所有人都看得到。"
+                   "不明白的地方直接跨组问，别猜。")
         pl.append("· 需要和同伴对齐风格 / 内容 / 分工 / 做法 → 调 meet 开会："
-                  "「with」填同伴名字（可多个，主智能体不在场也行）；"
-                  "「with」留空 = 找主智能体开会。")
+                   "「with」填同伴名字（可多个，主智能体不在场也行，也可跨组）；"
+                   "「with」留空 = 找主智能体开会。会议要有明确目标、多轮讨论，"
+                   "结论里写清是否达成一致。")
         pl.append("· 涉及**关键步骤 / 关键改变**（改方案、改交付物、改风格口径）→ "
                   "调 meet（ask_main=true）或 tell_main 请示主智能体，得到回复再改。")
         pl.append("· 觉得自己的做法比原定计划**更周到** → 调 propose 请示主智能体；"

@@ -3778,8 +3778,11 @@ _MEET_SUB_SCHEMA = {
             "别因为鸡毛蒜皮开会（工具调用白花时间）。\n"
             "· 参数：topic 必填（议题一句话）；with 填参会子智能体名字（留空 = 全部在岗子智能体，"
             "不含主智能体）；message 写这次要讨论什么；rounds = 轮数（默认 1，最多 4，可多轮交流）；"
-            "meeting_id = 加入一场进行中的会（先用 patrol_subagents 看 id）；"
-            "forward_to = 会后把要点转给另一场会（会议间互通）；conclusion = 你当场给结论（给了就收尾）。"
+             "meeting_id = 加入一场进行中的会（先用 patrol_subagents 看 id）；"
+             "forward_to = 会后把要点转给另一场会（会议间互通）；conclusion = 你当场给结论（给了就收尾）；"
+             "agreed / success = 收尾时写清「是否达成一致」「会议是否成功」。\n"
+             "· 每场会都进「会议记录」（协作室可展开看详情）；多个会议可同时进行；"
+             "中层领导之间 / 跨组的会也能用 meeting_id 互相同步。"
         ),
         "parameters": {
             "type": "object",
@@ -3793,6 +3796,10 @@ _MEET_SUB_SCHEMA = {
                 "meeting_id": {"type": "string", "description": "加入一场进行中的会议（先用 patrol_subagents 看 id）；不给 = 新开一场"},
                 "forward_to": {"type": "string", "description": "会后把要点转给另一场会的 id（会议间互通）"},
                 "conclusion": {"type": "string", "description": "主智能体当场给的结论 —— 给了就收尾这场会"},
+                "agreed": {"type": "boolean",
+                           "description": "收尾时必答：这场会**是否达成一致**（true/false）；会记进会议记录"},
+                "success": {"type": "boolean",
+                            "description": "收尾时必答：这场会**是否成功**（true/false）；会记进会议记录"},
             },
             "required": ["topic"],
         },

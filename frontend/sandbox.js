@@ -3058,6 +3058,9 @@
       //   唯一数据源 = 后端 /api/sandbox/room 的 team（本轮在岗名单）。
       host._roomActive = d.team ? d.team.map(function (x) { return x.name; })
                                 : (d.active || ["主智能体"]);
+      // ★ 2026-12-23（用户要求）：会议记录 + 正在进行的会议场数（前端「会议记录」面板读这一份）
+      host._roomMeetings = d.meetings || [];
+      host._meetingsOpen = (typeof d.meetings_open === "number") ? d.meetings_open : 0;
       var tsg = "";
       if (d.team) {
         _teamCache = d.team; _teamAt = Date.now();
@@ -3113,15 +3116,21 @@
         // ★ 2026-12-21（用户要求）：工号 / 分工 / 交付物 从 team（唯一数据源）补齐 —— 员工卡上要看得见
         hit._standby = !!t.standby;
         hit._eid = t.eid || hit._eid || "";
+        hit._wait = String(t.wait_for || hit._wait || "");
+        hit._doing = String(t.doing || hit._doing || "");
         if (!hit.role && t.role) hit.role = t.role;
         if (!hit.task && t.task) hit.task = t.task;
         if (!hit.deliverable && t.deliverable) hit.deliverable = t.deliverable;
         if (!hit.color && t.color) hit.color = t.color;
         out.push(hit);
       } else {
+        // ★ 2026-12-23（用户要求）：不许只写「等待开始… / 在岗待机」—— 必须写清
+        //   它现在是什么状态、在等什么（state / doing / wait_for 都来自 team）
+        var _tst = (t.state === "run") ? "run" : (t.state === "wait" ? "wait" : "idle");
         out.push({ id: "team-" + nm, name: nm, _eid: t.eid || "", role: t.role || "",
                    task: t.task || "", deliverable: t.deliverable || "", color: t.color || "",
-                   state: "idle", text: "在岗待机（本轮在岗名单）", steps: [], _standby: true, _stub: 1 });
+                   state: _tst, text: String(t.doing || ""), _wait: String(t.wait_for || ""),
+                   steps: [], _standby: (!!t.standby || t.state === "standby"), _stub: 1 });
       }
     }
     return out;
@@ -3245,6 +3254,41 @@
              '<div class="sbx-rg-mems"' + (folded ? ' hidden' : '') + '>' + ml + '</div>' +
            '</div>';
   }
+  // ★ 2026-12-23（用户要求）：会议记录面板 —— 从任务开始到现在的大小会议都留记录，
+  //   点开能看详情（目标 / 参会 / 轮次 / 是否达成一致 / 会议是否成功 / 结论）
+  function _roomMeetRecHtml(host) {
+    var ms = host._roomMeetings || [];
+    if (!ms.length) return "";
+    var h = '<details class="sbx-meet sbx-mrec"><summary class="sbx-meet-sum">🗒 会议记录 ' +
+            ms.length + ' 场 · 进行中 ' + (host._meetingsOpen || 0) + ' 场' +
+            '<span class="sbx-meet-n">点开看详情</span></summary><div class="sbx-meet-body">';
+    for (var i = 0; i < ms.length && i < 30; i++) {
+      var m = ms[i] || {};
+      var ag = m.agreed === true ? "✅ 已达成一致" : (m.agreed === false ? "⚠️ 未达成一致" : "⏳ 未收尾");
+      var su = m.success === true ? "✅ 会议成功" : (m.success === false ? "⚠️ 会议未成功" : "⏳ 进行中");
+      h += '<details class="sbx-mrec-one"><summary>' +
+           (m.state === "open" ? "🟢 进行中" : "⚪ 已散会") + '「' + sbxEsc(m.topic || "") + '」' +
+           (m.cross_group ? ' <span class="sbx-rm-imp">🔀 跨组</span>' : '') +
+           ' · ' + sbxEsc(ag) + ' · ' + sbxEsc(su) + '</summary>' +
+           '<div class="sbx-meet-tx">主持人：' + sbxEsc(m.host || "") +
+           '｜参会：' + sbxEsc((m.participants || []).join("、") || "—") +
+           '｜轮次：' + sbxEsc(String(m.round || 1)) + '/' + sbxEsc(String(m.max_rounds || 1)) +
+           '｜发言 ' + sbxEsc(String(m.says || 0)) + ' 条' +
+           (m.conclusion ? '<br>结论：' + sbxEsc(m.conclusion) : '') +
+           (function () {
+             var sl = m.says_list || [], t = "";
+             for (var k = 0; k < sl.length && k < 12; k++) {
+               var x = sl[k] || {};
+               t += '<br>· 第' + sbxEsc(String(x.round || 1)) + '轮 <b>' + sbxEsc(x.speaker || "") +
+                    '</b>：' + sbxEsc(String(x.text || "").slice(0, 160));
+             }
+             return t || '<br><span class="sbx-rm-m">暂无发言</span>';
+           })() +
+           '</div></details>';
+    }
+    h += '</div></details>';
+    return h;
+  }
   function _roomRenderGroups(host) {
     var e = _roomEls(host);
     var gs = host._roomGroups || [];
@@ -3259,9 +3303,14 @@
       e.cur.textContent = g ? ("📂 " + (g.name || gid) + " · 组长 " + (g.lead || "—")) : ("📂 " + gid);
       return;
     }
-    e.cur.textContent = "共 " + gs.length + " 组 · 点卡片进组详情";
+    e.cur.textContent = "共 " + gs.length + " 组 · 进行中会议 " + (host._meetingsOpen || 0) +
+                        " 场 · 点卡片进组详情";
     // ★ 2026-12-23（分组调度）：分组卡片也用签名比较 —— 成员 doing / state 没变就不重绘（防轮询抖动）
     var fold = host._rgFold || {}, sg = "", i;
+    sg += "M" + (host._meetingsOpen || 0) + "/" + (host._roomMeetings || []).length + "/";
+    for (i = 0; i < (host._roomMeetings || []).length; i++) {
+      sg += ((host._roomMeetings[i] || {}).says || 0) + ",";
+    }
     for (i = 0; i < gs.length; i++) {
       var gg0 = gs[i] || {}, mm0 = gg0.members || [], j;
       sg += (gg0.gid || "") + "|" + (gg0.lead || "") + "|" + (fold[gg0.gid] ? "F" : "E") + "|";
@@ -3273,7 +3322,7 @@
     }
     if (host._rgSig === sg && e.list.childNodes.length) return;
     host._rgSig = sg;
-    var h = "";
+    var h = _roomMeetRecHtml(host);
     for (i = 0; i < gs.length; i++) h += _roomGroupCard(gs[i], !!fold[gs[i].gid]);
     e.list.innerHTML = h || '<div class="sbx-empty">还没有分组<br>主智能体派活后，这里会按组显示。</div>';
   }
@@ -3286,7 +3335,8 @@
       var _names = {};
       if (_g) for (var _gi = 0; _gi < (_g.members || []).length; _gi++) _names[(_g.members[_gi] || {}).name] = 1;
       items = (items || []).filter(function (m) {
-        return m && (m.sender === "老板" || _names[m.sender]);
+        // ★ 2026-12-23（用户要求）：组详情里也要能看到**跨组交流**的消息（带 🔀 跨组）
+        return m && (m.sender === "老板" || _names[m.sender] || (m.meta && m.meta.cross_group));
       });
     }
     // ★ 2026-12-31（用户报：消息随推移消失）：往前翻页载入的更早消息（host._roomOlder）拼在最前面，
@@ -3308,7 +3358,9 @@
       var _gx = _roomGroupOf(host, host._roomGid);
       var _nx = {};
       if (_gx) for (var _gxi = 0; _gxi < (_gx.members || []).length; _gxi++) _nx[(_gx.members[_gxi] || {}).name] = 1;
-      items = items.filter(function (m) { return m && (m.sender === "老板" || _nx[m.sender]); });
+      items = items.filter(function (m) {
+        return m && (m.sender === "老板" || _nx[m.sender] || (m.meta && m.meta.cross_group));
+      });
     }
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
     for (i = 0; i < items.length; i++) sig += items[i].id + "." + String(items[i].text || "").length + ",";
@@ -3401,7 +3453,7 @@
         var g = groups[seq[i].gid], gs = (g.head && g.head.sender) || "主智能体";
         var gm = (g.head && g.head.meta) || {};
         var gps = (gm.participants || []).slice(0, 6);
-        var gtitle = "🗣 开会：" + sbxEsc(gm.topic || "（议题）") + " —— " + sbxEsc(gs) +
+        var gtitle = "🗣 " + (gm.cross_group ? "【跨组】" : "") + "开会：" + sbxEsc(gm.topic || "（议题）") + " —— " + sbxEsc(gs) +
           (gps.length ? " × " + sbxEsc(gps.join(" × ")) : "");
         var gbody = "";
         for (var gi = 0; gi < g.items.length; gi++) {
@@ -3476,8 +3528,9 @@
              '<div class="sbx-rm-body">' +
                '<div class="sbx-rm-hd"><b>' + sbxEsc(m.sender || "") + '</b>' +
                   (m.role && m.role !== "老板" ? '<span class="sbx-rm-role">' + sbxEsc(m.role) + '</span>' : '') +
-                  (mimp ? '<span class="sbx-rm-imp">🏆 重要产出</span>' : '') +
-                  '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span>' +
+                   (mimp ? '<span class="sbx-rm-imp">🏆 重要产出</span>' : '') +
+                   (m.meta && m.meta.cross_group ? '<span class="sbx-rm-imp">🔀 跨组</span>' : '') +
+                   '<span class="sbx-rm-ts">' + sbxEsc(m.ts || "") + '</span>' +
                  (mine ? '<button type="button" class="sbx-rm-ed" data-editmsg="' + sbxEsc(m.id) + '" title="改一下这条指令（改完立刻转达给智能体）">✎</button>' : '') +
                  (mine && m.meta && m.meta.edited ? '<span class="sbx-rm-edtag">已修改</span>' : '') + '</div>' +
                '<div class="sbx-rm-bub">' + (kico[m.kind] || "") + _roomAt(m.text || "") + '</div>' +
@@ -3612,7 +3665,9 @@
     return "⏳";
   }
   function _subStt(s) {
-    if (s.state === "idle") return "在岗待机";
+    // ★ 2026-12-23（用户要求）：等待 / 待机都必须写清「在等什么」
+    if (s.state === "wait") return "等待：" + String(s._wait || "等上级决策").slice(0, 28);
+    if (s.state === "idle") return "待机：" + String(s._wait || "上级判定暂无任务，随时可派活").slice(0, 28);
     var cls = _subCls(s);
     if (cls === "err") return (s.role === "监督员") ? "质检未通过" : "失败";
     return cls === "ok" ? "已完成" : "进行中";
@@ -3646,7 +3701,10 @@
     var h = "";
     for (i = 0; i < subs.length; i++) {
       var s2 = subs[i], cls = _subCls(s2), stps = s2.steps || [];
-      var last = stps.length ? String(stps[stps.length - 1].text || "") : "等待开始…";
+      var last = stps.length ? String(stps[stps.length - 1].text || "")
+        : (s2.state === "wait" ? ("在等：" + String(s2._wait || "等上级决策"))
+          : (s2.state === "idle" ? ("待机：" + String(s2._wait || "上级判定暂无任务"))
+            : (s2._doing || s2.text || "已派活，尚未开始")));
       if (s2.state === "done" && s2.answer) last = s2.answer;
       if (s2.state === "error" && s2.error) last = s2.error;
       var pct = (cls === "ok" || cls === "err") ? 100 : Math.min(92, 8 + stps.length * 14);

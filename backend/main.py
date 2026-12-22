@@ -3776,7 +3776,26 @@ def api_sandbox_room(limit: int = 300, since: int = 0, before: int = 0):
             # ★ 2026-12-20（用户要求）：协作室成员条 / 智能体清单 / 员工卡**共用这一份**
             "team": collab_room.team(),
             # ★ 2026-12-23（用户要求 · 分组调度）：按组聚合（协作室「分组详情页」数据源）
-            "groups": collab_room.groups()}
+            "groups": collab_room.groups(),
+            # ★ 2026-12-23（用户要求）：会议记录 + 正在进行的会议场数
+            "meetings": collab_room.meeting_records(60),
+            "meetings_open": collab_room.meeting_open_count()}
+
+
+@app.get("/api/sandbox/room/meetings")
+def api_sandbox_room_meetings():
+    """★ 2026-12-23（用户要求）：会议记录（从任务开始到结束的全部会议，含已散会）。
+
+    返回 {ok, open: 正在进行的场数, meetings: [{id, topic, host, participants, state,
+    round, max_rounds, agreed, success, conclusion, cross_group, created, ended}]}
+    """
+    from . import collab_room
+    try:
+        return {"ok": True, "open": collab_room.meeting_open_count(),
+                "meetings": collab_room.meeting_records(60)}
+    except Exception as e:                                  # noqa: BLE001
+        logger.debug("room/meetings 失败", exc_info=True)
+        return {"ok": False, "open": 0, "meetings": [], "error": str(e)}
 
 
 @app.get("/api/sandbox/room/groups")
