@@ -162,17 +162,37 @@ def _save_checkpoint(messages, model, code, err):
 #      光 unset 环境变量没用，服务进程仍然走代理。
 # 只传 proxies={"http": None} 在部分版本不足以覆盖系统级代理。
 # 结论：Session + trust_env=False 才是彻底隔离（连 .netrc 也不读）。
-_sessions = threading.local()
+_shared_session = None
+_shared_session_lock = threading.Lock()
 
 
 def _session() -> "requests.Session":
-    """每个线程复用一个「忽略一切环境代理」的 Session。"""
-    s = getattr(_sessions, "s", None)
+    """全进程复用一个「忽略一切环境代理」的 Session（连接池复用，省掉每轮 TLS 握手）。
+
+    ★ 2026-12-23（提速）：原来用 threading.local() 存 Session —— 但云端对话是
+    「每个请求起一个新线程（main.py chat_deepseek 的 worker）」，线程一换 Session
+    就没了 → 每轮都要重新 DNS + TCP + TLS 握手。实测：新建 Session 发一次请求
+    0.30~0.39s；复用同一条 keep-alive 连接 0.08~0.11s。
+    改成进程级共享 Session + 连接池（urllib3 连接池本身线程安全；这里每个请求都自带
+    headers，不在 Session 上挂任何可变状态，跨线程共用是安全的）。
+    """
+    global _shared_session
+    s = _shared_session
     if s is None:
-        s = requests.Session()
-        s.trust_env = False          # ← 关键：不读 env / 注册表 / .netrc
-        s.proxies = {"http": None, "https": None}
-        _sessions.s = s
+        with _shared_session_lock:
+            s = _shared_session
+            if s is None:
+                s = requests.Session()
+                s.trust_env = False          # ← 关键：不读 env / 注册表 / .netrc
+                s.proxies = {"http": None, "https": None}
+                try:
+                    from requests.adapters import HTTPAdapter
+                    _ad = HTTPAdapter(pool_connections=8, pool_maxsize=24, max_retries=0)
+                    s.mount("https://", _ad)
+                    s.mount("http://", _ad)
+                except Exception:                   # noqa: BLE001
+                    logger.debug("连接池 adapter 挂载失败（按默认继续）", exc_info=True)
+                _shared_session = s
     return s
 
 
@@ -509,7 +529,9 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
         except requests.RequestException as e:
             last_exc = e
             if _attempt < 2:
-                time.sleep(0.4)
+                # ★ 2026-12-23（提速）：0.4 → 0.1。连接类异常绝大多数是瞬时抖动，
+                #   0.4s 的等待直接串在首字之前；0.1s 足够让瞬时抖动过去。
+                time.sleep(0.1)
                 continue
             # 注意：异常消息里可能带 URL（不含 Key，但万一有 header 回显也要打码）
             # 超时单独归类：调用方据此切 ollama 或把中间结果落盘续跑

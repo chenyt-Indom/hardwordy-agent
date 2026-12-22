@@ -12815,12 +12815,29 @@ async def chat_deepseek(req: ChatRequest,
     #   这里复用同一套裁剪：更早的压成「较早对话摘要」注入系统提示，
     #   是**压缩不是丢弃**（问「开头聊了什么」仍答得出）。
     _hist_digest_extra = ""
+    _lu_trim = ""
+    _sp_out_ds = {}
+    _sys_base_ds = ""
     try:
         _cfg_trim = config.load_config()
+        # ★ 2026-12-23 修：云端通道原来没把 perf 档位（num_ctx_override=362496）并进 cfg，
+        #   num_ctx 停在 40960 → 固定开销(系统提示 11k + 工具 27k = 38k)把窗口吃满 →
+        #   room 为负 → 历史被裁到只剩最后 2 条（实测 kept=2 / dropped=51）。
+        #   这里与本地通道（见 chat() 里 8995 行同一段）对齐。
+        try:
+            _pf_ds = perf.get(with_detect=False)
+            _cfg_trim["num_ctx"] = int(_pf_ds.get("num_ctx") or _cfg_trim.get("num_ctx") or 40960)
+            _cfg_trim["max_tokens"] = max(int(_cfg_trim.get("max_tokens") or 0),
+                                          int(_pf_ds.get("max_tokens") or 0))
+        except Exception:
+            logger.warning("云端通道性能档位读取失败（按原配置继续）", exc_info=True)
         _ts_trim = _ds_tools(_cfg_trim)
         _lu_trim = next((str(m.get("content") or "") for m in reversed(messages)
                          if str(m.get("role") or "") == "user"), "")
-        _sys_trim = _SystemPrompt.build(_lu_trim, session, req.docs) + _ask_rules(_cfg_trim)
+        # ★ 2026-12-23：build 一次实测 0.17s，同一轮原来调了两次 —— 这里只调一次并复用；
+        #   同时接 out 出参，才能拿到「历史教训」和「本轮拖入的文档正文」。
+        _sys_base_ds = _SystemPrompt.build(_lu_trim, session, req.docs, out=_sp_out_ds)
+        _sys_trim = _sys_base_ds + _ask_rules(_cfg_trim)
         messages, _dropped_trim, _ = _trim_history_to_budget(
             messages, _sys_trim, _ts_trim, _cfg_trim,
             images_b64=(list(_imgs or []) + list(_hist_imgs or [])))
@@ -12877,6 +12894,40 @@ async def chat_deepseek(req: ChatRequest,
             _lu_txt = str(_c or "")
         break
     last_user = _lu_txt
+    # ★ 2026-12-23 提速：知识库检索要做一次嵌入（实测 ~0.35s），原来串在首字之前。
+    #   这里丢到后台线程，与系统提示拼装 / 其它注入并行，结果在下面 RAG 段取用。
+    _kb_box_ds = {}
+    _kb_done_ds = threading.Event()
+    _kb_started_ds = False
+    try:
+        _cfg_kb_ds = config.load_config() or {}
+        if _cfg_kb_ds.get("rag_enabled"):
+            _prev_u_kb = ""
+            try:
+                _us_kb = [m for m in req.messages[:-1] if m.get("role") == "user"]
+                if _us_kb:
+                    _prev_u_kb = str(_us_kb[-1].get("content") or "")[:400]
+            except Exception:
+                _prev_u_kb = ""
+
+            def _kb_job_ds(_lu=last_user, _pu=_prev_u_kb, _c=_cfg_kb_ds):
+                try:
+                    try:
+                        from . import intent_router as _ir_kb
+                        _q = _ir_kb.kb_query(_lu, _pu)
+                    except Exception:
+                        _q = _lu
+                    _kb_box_ds["text"] = kb.build_rag_context(
+                        _q, top_k=_c.get("rag_top_k", 4)) or ""
+                except Exception:
+                    logger.warning("云端通道知识库预检索失败（本轮忽略）", exc_info=True)
+                finally:
+                    _kb_done_ds.set()
+
+            threading.Thread(target=_kb_job_ds, daemon=True, name="ds-kb-pre").start()
+            _kb_started_ds = True
+    except Exception:
+        _kb_started_ds = False
 
     # ★★ 2026-11-24：与 /api/chat 同一道守卫（模块说明见 backend/hardguard.py）。
     #   ⚠️ 这条**必须**也接：尺子（D:\hwa_bench）走的就是 /api/chat/deepseek，
@@ -12906,7 +12957,11 @@ async def chat_deepseek(req: ChatRequest,
     # ⚠️⚠️ 2026-11-24 修（用户报「我拖进来的文档叫 RSI基准接入施工单.pdf，你说没看到附件」）：
     #   这里原来没传 req.docs —— 文档正文压根进不了系统提示。
     #   前端那边（app.js）还有第二处断点：云端模式直接把 docs 置 null 了，一起修。
-    sys_prompt = _SystemPrompt.build(last_user, session, req.docs)
+    # ★ 2026-12-23：同一轮上面已经 build 过一次（_sys_base_ds），文本一致就直接复用（省 0.17s）
+    if _sys_base_ds and _lu_trim == last_user:
+        sys_prompt = _sys_base_ds
+    else:
+        sys_prompt = _SystemPrompt.build(last_user, session, req.docs, out=_sp_out_ds)
     # ⚠️⚠️ 2026-11-08 补：漏了这句 —— 「信息不足就先问」这一整段规则原来只在
     # 主通道（/api/chat）里 `sys_prompt += _ask_rules(cfg)`，DeepSeek 通道没加。
     # 症状：用户让 DeepSeek「做个 PPT / 画张图」，它不调 ask_user 直接瞎猜着做。
@@ -12932,6 +12987,29 @@ async def chat_deepseek(req: ChatRequest,
         _ds_user_ctx.append(_short_confirm_ctx())
         logger.info("[chat.deepseek] 短确认轮次 → 规则挂用户消息（%r）",
                     str(last_user)[:20])
+
+    # ★ 2026-12-23：云端通道补齐「每轮会变」的上下文（本地通道早就有，云端一直漏了）：
+    #   · 长期/短期记忆（_memory_ctx）—— 原来云端一个字都不注入，等于没有记忆
+    #   · 历史教训（_sp_out_ds["lesson"]）
+    #   · 本轮拖入的文档正文（_sp_out_ds["doc"]）—— build 的 out 出参，原来调用时没接
+    #   · 当前时间
+    try:
+        _doc_ds = str(_sp_out_ds.get("doc") or "")
+        if _doc_ds:
+            _ds_user_ctx.append(_doc_ds)
+        _les_ds = str(_sp_out_ds.get("lesson") or "")
+        if _les_ds:
+            _ds_user_ctx.append(
+                "【历史教训（系统注入·硬约束，不是用户说的话）】\n" + _les_ds)
+        _mem_ds = _memory_ctx(session, last_user, cfg)
+        if _mem_ds:
+            _ds_user_ctx.append(_mem_ds)
+    except Exception:
+        logger.warning("云端通道注入记忆/教训/文档失败（本轮忽略）", exc_info=True)
+    try:
+        _ds_user_ctx.append("（当前时间：" + _now_str() + "）")
+    except Exception:
+        logger.debug("云端通道注入当前时间失败", exc_info=True)
 
     # ★ 2026-11-09：云端通道原来**完全没接**交接卡和工具账本 —— 用户用 DeepSeek 时
     #   问「刚刚改了什么」，模型手里一点证据都没有（只会答"没改任何东西"）。
@@ -13021,13 +13099,17 @@ async def chat_deepseek(req: ChatRequest,
                     _prev_u_ds = str(_us_ds[-1].get("content") or "")[:400]
             except Exception:
                 _prev_u_ds = ""
-            try:
-                from . import intent_router as _ir_ds_kb
-                _rag_q_ds = _ir_ds_kb.kb_query(last_user, _prev_u_ds)
-            except Exception:
-                _rag_q_ds = last_user
-            _rag_ds = kb.build_rag_context(
-                _rag_q_ds, top_k=_cfg_ds.get("rag_top_k", 4)) or ""
+            if _kb_started_ds:
+                _kb_done_ds.wait(timeout=20)
+                _rag_ds = str(_kb_box_ds.get("text") or "")
+            else:
+                try:
+                    from . import intent_router as _ir_ds_kb
+                    _rag_q_ds = _ir_ds_kb.kb_query(last_user, _prev_u_ds)
+                except Exception:
+                    _rag_q_ds = last_user
+                _rag_ds = kb.build_rag_context(
+                    _rag_q_ds, top_k=_cfg_ds.get("rag_top_k", 4)) or ""
             if _rag_ds and clean:
                 for _i in range(len(clean) - 1, -1, -1):
                     if clean[_i].get("role") == "user":
