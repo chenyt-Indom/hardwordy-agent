@@ -115,6 +115,80 @@ def assess_task_size(text) -> str:
     return "small"
 
 
+def auto_wrap_leads(specs, size="medium"):
+    """★ 2026-12-23（用户要求 · 分组调度）：中等及以上任务**必须**走两层 ——
+    主智能体 → 中层领导 → 组员。
+
+    主智能体只给了平铺任务（没人 tier="lead"）时，这里自动把它们收编成组：
+      · 每组一位 tier="lead" 的中层领导（名字：中层领导·1组 …，group=G1/G2…）；
+      · 组员清单（角色 / 任务 / 交付物 / 依赖 / 结论交给谁）原样写进领导的任务里，
+        由领导自己调 spawn_subagents 派成 tier="member" 的组员。
+    返回：新的 specs（只剩中层领导）。失败时原样返回，不影响主流程。
+    """
+    try:
+        specs = [sp for sp in (specs or []) if isinstance(sp, dict)]
+        n = len(specs)
+        if n < 2:
+            return specs
+        if size == "large":
+            g = 2 if n <= 4 else 3
+        else:
+            g = 1 if n <= 3 else 2
+        g = max(1, min(g, n))
+        shared = ""
+        _b0 = str(specs[0].get("task") or "")
+        if _b0.startswith("【所有子任务共同约束"):
+            _i0 = _b0.find("\n\n")
+            if _i0 > 0:
+                shared = _b0[:_i0]
+        buckets = [[] for _ in range(g)]
+        for i, sp in enumerate(specs):
+            buckets[min(g - 1, i * g // n)].append(sp)
+        out = []
+        for k, bk in enumerate(buckets):
+            if not bk:
+                continue
+            gid = "G%d" % (k + 1)
+            nm = "中层领导·%d组" % (k + 1)
+            lines = []
+            for j, sp in enumerate(bk, 1):
+                body = str(sp.get("task") or "").strip()
+                if body.startswith("【所有子任务共同约束"):
+                    _i1 = body.find("\n\n")
+                    if _i1 > 0:
+                        body = body[_i1 + 2:].strip()
+                lines.append("%d) 【%s】%s\n   角色：%s\n   任务：%s\n   交付物：%s%s%s" % (
+                    j, sp.get("name") or ("组员%d" % j),
+                    ("（%s）" % sp.get("role")) if sp.get("role") else "",
+                    sp.get("role") or "组员", clip_text(body, 800),
+                    sp.get("deliverable") or "按任务要求交付",
+                    ("\n   依赖：" + "、".join(sp.get("deps") or [])) if sp.get("deps") else "",
+                    ("\n   结论交给：" + "、".join(sp.get("send_to") or []))
+                    if sp.get("send_to") else ""))
+            task = ("你是主智能体任命的中层领导（%s），带一个组，负责把下面这 %d 项活干完。\n"
+                    "【第一步·必须做】先逐条读懂下面的组员任务，再**立刻调用 spawn_subagents** "
+                    "把它们派成 tier=\"member\" 的组员（每人写清 task / role / deliverable；"
+                    "可按你的理解拆细或合并，但主智能体的要求一条都不能漏）。\n"
+                    "【第二步】开工前用 meet_subagents 开一轮组内会（对齐口径与验收标准）；"
+                    "过程中谁交差就立刻验收，不合格就用 add_work 打回重做，需要就再开会。\n"
+                    "【第三步】全组验收通过后，把本组结论汇总成一段交给主智能体。\n\n"
+                    "【本组组员任务清单（主智能体原话）】\n%s" % (gid, len(bk), "\n".join(lines)))
+            if shared:
+                task = shared + "\n\n" + task
+            out.append({
+                "id": "sa-lead-%d-%s" % (k + 1, os.urandom(2).hex()),
+                "name": nm, "role": "中层领导",
+                "deliverable": "本组 %d 项子任务的结论汇总 + 验收" % len(bk),
+                "task": task, "allow": None, "model": specs[0].get("model"),
+                "deps": [], "send_to": [],
+                "tier": "lead", "group": gid, "lead": "主智能体",
+            })
+        return out or specs
+    except Exception:                                       # noqa: BLE001
+        logger.debug("auto_wrap_leads 失败，回退原 specs", exc_info=True)
+        return specs
+
+
 def caller_is_lead(context=None, name: str = ""):
     """调用者如果是「本轮的中层领导」（roster tier=="lead" 且 gen==本轮），返回它的 roster 条目。"""
     try:
@@ -2137,6 +2211,25 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
                 "会自动按依赖顺序排。）" % len(specs))
 
+    # ★ 2026-12-23（用户要求 · 分组调度）：**中等及以上任务必须经中层领导** ——
+    #   主智能体只给了平铺任务（没人 tier="lead"）→ 自动收编成组，每组配一位中层领导，
+    #   由领导自己 spawn 组员（主智能体不用重派，也不用被骂「中层领导呢」）。
+    _auto_lead_note = ""
+    if not _lead:
+        try:
+            _sz0 = assess_task_size(" ".join(str(s.get("task") or "") for s in specs))
+        except Exception:                                       # noqa: BLE001
+            _sz0 = "small"
+        if _sz0 in ("medium", "large") and not any(
+                str(sp.get("tier") or "") == "lead" for sp in specs):
+            _n0 = len(specs)
+            specs = auto_wrap_leads(specs, _sz0)
+            _auto_lead_note = ("\n【自动建组】任务规模=%s，主智能体给的是 %d 条平铺任务 → "
+                               "已自动收编为 %d 位中层领导（%s），由他们各自 spawn 组员。"
+                               % (_sz0, _n0, len(specs),
+                                  "、".join("%s→%s" % (sp["name"], sp.get("group"))
+                                            for sp in specs)))
+
     # ★ 2026-12-20（用户报 bug：主智能体没下指令，被撤下的旅行员工又「自己」动起来）：
     #   实测是 spawn_subagents 把「上一轮已撤下的旧员工 + 一模一样的旧任务」整包重派了
     #   （21:26:54 / 21:45:07 两次）。这里拦一道：全部 spec 都是这种复读 → 拒绝，要求按本轮任务重写。
@@ -3805,10 +3898,18 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         inbox_items = _inbox_all()
         seen_inbox["n"] = len(inbox_items)
 
-        head = "你是主智能体派出的子智能体「%s」" % name
-        if role:
-            head += "（角色：%s）" % role
-        head += "，只负责完成下面这个子任务。\n"
+        _is_lead = str(spec.get("tier") or "") == "lead"
+        if _is_lead:
+            head = "你是主智能体任命的中层领导「%s」" % name
+            if role:
+                head += "（角色：%s）" % role
+            head += ("，负责一个组（%s）。你不是自己把活干完的人 —— 先读懂任务，"
+                     "再派组员、开会、验收、汇总。\n" % (spec.get("group") or "-"))
+        else:
+            head = "你是主智能体派出的子智能体「%s」" % name
+            if role:
+                head += "（角色：%s）" % role
+            head += "，只负责完成下面这个子任务。\n"
         pl = [head,
               "· 可以调用给你的工具；做完用简洁中文给出结论（要点式，300 字以内），不要复述过程。",
               # ★ 2026-12-21（用户要求）：轮次已放宽；交付物必须用写入工具落盘（run_python 临时目录会删文件）
@@ -3820,6 +3921,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
               "· 真缺关键信息（不问就会做错）→ 可以调用 ask_user 问老板：会弹「询问卡片」，"
               "主界面和协作室都能看到，答完你接着做。一次只问最关键的 1~3 个；"
               "能自己合理决定的就别问，别把该干的活推回给老板。"]
+        if _is_lead:
+            pl.append("· 【中层领导 · 第一件事必须是派活】立刻调用 **spawn_subagents**，"
+                      "把任务清单里的活派成 tier=\"member\" 的组员（每组 ≤%d 人，只能派本组）；"
+                      "派完再调 **meet_subagents** 开一轮组内会（对齐口径 / 验收标准）。"
+                      % GROUP_MEMBER_MAX)
+            pl.append("· 【中层领导 · 过程】谁交差就立刻验收：不合格 → add_work 打回重做；"
+                      "要改要求 → revise_subagent；缺人就 add_work 加派。"
+                      "全组过了再把结论汇总成一段交给主智能体（别只回「已派活」）。")
         pl.append("· 你也能调 **MCP 插件工具**（工具名以 mcp_ 开头，和主智能体同一套插件）："
                   "任务相关就直接调；不确定有哪些 → 先调 mcp_list_tools 看清单，"
                   "再调具体的 mcp_ 工具。")
@@ -4018,6 +4127,112 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     pending = list(specs)
     futures = {}
     pool = ThreadPoolExecutor(max_workers=max(1, min(len(specs), 12)))
+
+    # ★ 2026-12-23（用户要求）：监督员 / 质检员**边生产边巡检** —— 不许等大家忙完才开始查。
+    #   · 每 8 秒刷新一次：监督员 / 质检员的状态实时写成「正在巡检：A（正在做…）、B（…）」；
+    #   · 谁一交差 → 立刻做一次「即时抽查」（异步，不挡主流程），结论进协作室 + 汇总；
+    #   · 每 45 秒往协作室发一条巡检心跳（谁在干什么），证明没在游手好闲。
+    _live_stop = threading.Event()
+    _live_log = []
+    _live_done = set()
+    _live_lock = threading.Lock()
+
+    def _live_spot(sp, res):
+        """单个子智能体刚交差 → 监督员立刻抽查它的结论（异步）。"""
+        try:
+            _ans = str((res or {}).get("answer") or "")
+            if not _ans.strip():
+                return
+            _ut = ("【子任务】%s\n【交付物要求】%s\n【刚交差的结论（来自 %s）】\n%s\n"
+                   "（只回 JSON：{\"pass\": true/false, \"issues\":[{\"problem\":\"..\","
+                   "\"fix\":\"..\"}]}）"
+                   % (clip_text(sp.get("task"), 400), sp.get("deliverable") or "-",
+                      sp["name"], clip_text(_ans, 1600)))
+            _out = _llm_say(_REVIEW_SYS, _ut, max_tokens=500)
+            _d = _parse_json_obj(_out) if _out else None
+            _ok = True
+            _iss = []
+            if isinstance(_d, dict):
+                _ok = bool(_d.get("pass", True))
+                for it in (_d.get("issues") or [])[:4]:
+                    if isinstance(it, dict):
+                        _iss.append({"who": sp["name"],
+                                     "problem": clip_text(it.get("problem") or it.get("issue") or "", 160),
+                                     "fix": clip_text(it.get("fix") or it.get("suggest") or "", 160)})
+            with _live_lock:
+                _live_log.append({"who": sp["name"], "pass": _ok, "issues": _iss})
+            try:
+                _room("监督员", "监督员",
+                      ("⚡ 即时抽查：%s 刚交差 → %s"
+                       % (sp["name"], "通过" if _ok else "有疑点"))
+                      + ("｜" + "；".join("%s → %s" % (x["problem"], x["fix"])
+                                          for x in _iss[:2]) if _iss else ""),
+                      kind="review")
+            except Exception:                               # noqa: BLE001
+                logger.debug("即时抽查协作室消息失败", exc_info=True)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("即时抽查失败", exc_info=True)
+
+    def _live_loop():
+        _last_beat = 0.0
+        while not _live_stop.is_set():
+            try:
+                if callable(stop_cb) and stop_cb():
+                    break
+                _rs = {}
+                try:
+                    from . import collab_room as _cr_lv
+                    _rs = {str(m.get("name") or ""): m
+                           for m in _cr_lv.roster() if m.get("name")}
+                except Exception:                           # noqa: BLE001
+                    _rs = {}
+
+                def _dd_of(_tg):
+                    return "；".join(
+                        "%s（%s）" % (n2, clip_text(
+                            str((_rs.get(n2) or {}).get("doing") or "排队中"), 36))
+                        for n2 in _tg)
+
+                for g0 in _RVG:
+                    _tg = [x["name"] for x in g0["specs"]]
+                    _wt = _watch_set(g0["name"], "监管", _tg, "run", gen=run_gen,
+                                     text="正在巡检：%s" % _dd_of(_tg))
+                    _emit({"type": "subagent", "id": "rv-" + g0["name"],
+                           "name": g0["name"], "role": "监督员",
+                           "state": "run", "text": _wt[:200]})
+                for g1 in _QCG:
+                    _tg = [x["name"] for x in g1["specs"]]
+                    _wt = _watch_set(g1["name"], "质检", _tg, "run", gen=run_gen,
+                                     text="正在盯：%s" % _dd_of(_tg))
+                    _emit({"type": "subagent", "id": "qc-" + g1["name"],
+                           "name": g1["name"], "role": "质检员",
+                           "state": "run", "text": _wt[:200]})
+                with lock:
+                    _done_now = [(sp, results.get(sp["key"])) for sp in specs
+                                 if (results.get(sp["key"]) or {}).get("state") == "done"]
+                for _sp, _r in _done_now:
+                    if _sp["key"] in _live_done:
+                        continue
+                    _live_done.add(_sp["key"])
+                    _spawn_child(_live_spot, (_sp, _r),
+                                 label="即时抽查:%s" % _sp["name"])
+                if time.time() - _last_beat >= 45:
+                    _last_beat = time.time()
+                    try:
+                        _room("监督员", "监督员",
+                              "👀 巡检中：%s" % ("；".join(
+                                  "%s（%s）" % (x["name"], clip_text(str(
+                                      (_rs.get(x["name"]) or {}).get("doing") or "排队中"), 24))
+                                  for x in specs[:6]) or "-"),
+                              kind="review")
+                    except Exception:                       # noqa: BLE001
+                        logger.debug("巡检心跳消息失败", exc_info=True)
+            except Exception:                               # noqa: BLE001
+                logger.debug("实时巡检循环异常", exc_info=True)
+            _live_stop.wait(8.0)
+
+    _live_th = _spawn_child(_live_loop, (), label="实时巡检")
+
     try:
         while pending or futures:
             if stop_cb():           # 用户点了停止 / 本轮被新任务取代
@@ -4073,6 +4288,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                               "→ 给「%s」的结论：%s" % (_tn, clip_text(res.get("answer") or "", 200)),
                               kind="dm", to=_tn)
     finally:
+        try:
+            _live_stop.set()        # ★ 2026-12-23：生产结束 → 实时巡检收工
+        except Exception:                                   # noqa: BLE001
+            logger.debug("实时巡检停止失败", exc_info=True)
         try:
             pool.shutdown(wait=True)
         except Exception:                                   # noqa: BLE001
@@ -4589,6 +4808,23 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                              % (x.get("who") or "?",
                                 it.get("where") or it.get("dimension") or "-",
                                 it.get("problem") or "-", it.get("fix") or "-"))
+    # ★ 2026-12-23（用户要求）：边生产边巡检的「即时抽查」结论也写进汇总
+    try:
+        with _live_lock:
+            _ll = list(_live_log)
+        if _ll:
+            _lf = [x for x in _ll if not x.get("pass")]
+            parts.append("\n【监督员 · 边生产边抽查】共 %d 人（通过 %d / 有疑点 %d）"
+                         % (len(_ll), len(_ll) - len(_lf), len(_lf)))
+            for x in _lf[:6]:
+                for it in (x.get("issues") or [])[:2]:
+                    parts.append("  · [%s] %s → 建议：%s"
+                                 % (x.get("who") or "?", it.get("problem") or "-",
+                                    it.get("fix") or "-"))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("实时抽查汇总追加失败", exc_info=True)
+    if _auto_lead_note:
+        parts.append(_auto_lead_note)
     # ★ 2026-12-21：主智能体收尾协调（把这一轮的结果汇成一句话推给前端时间线）
     # ★ 2026-12-30：中止了就别再往时间线 / 协作室写「收尾」（这一轮已经不归它了）
     if not _aborted:
