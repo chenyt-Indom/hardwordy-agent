@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -392,6 +393,35 @@ def _auto_key() -> str:
         return ""
 
 
+def _utag(name):
+    """★ 2026-12-22（成本优化）：给函数内所有云端调用打上记账 tag，出函数还原。
+
+    背景：账本里 29.5% 的 token 记在「空 tag」下 —— 分不清是子智能体 / 监督员 /
+    质检员 / 开会花的，既看不清也限不了流。用装饰器包一层：进函数把 thread-local
+    的记账 tag 设成 name，退出还原成上一层（子智能体里再调 _tell_main 不会串味）。
+    """
+    def _deco(fn):
+        @functools.wraps(fn)
+        def _wrap(*a, **kw):
+            try:
+                from . import usage_ledger as _ul
+                prev = _ul.get_tag()
+                _ul.set_tag(name)
+            except Exception:                               # noqa: BLE001
+                prev = None
+            try:
+                return fn(*a, **kw)
+            finally:
+                try:
+                    from . import usage_ledger as _ul
+                    _ul.set_tag(prev or "")
+                except Exception:                           # noqa: BLE001
+                    pass
+        return _wrap
+    return _deco
+
+
+@_utag("sub-aux")
 def _llm_say(system_prompt: str, user_text: str, max_tokens: int = 320) -> str:
     """后台线程里问一次云端模型（失败返回空串，不抛异常）。"""
     key = _auto_key()
@@ -587,10 +617,13 @@ _MAX_TASKS = 200         # 纯技术护栏（不写进工具描述，用户要�
 # ★ 2026-12-21（用户要求「全部放宽限制，以后不允许再出现子智能体没产出」）：
 #   16 轮太小 —— 子智能体把轮次全花在「读文件 / 跑验证」上，轮次耗尽被硬停，
 #   交付物一个字都没写。放宽到 100 轮（可用环境变量 MM_SUB_MAX_ROUNDS 覆盖）。
+# ★ 2026-12-22（成本优化）：100 → 40 轮。100 轮时一个跑偏的子智能体会一直烧到上限
+#   （单轮 max_tokens 8192 + thinking），而实测绝大多数 20 轮内就交付了。
+#   40 轮仍远高于 16 轮时的卡死线，需要更多轮可用 MM_SUB_MAX_ROUNDS 环境变量调回。
 try:
-    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 100))
+    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 40))
 except Exception:                                       # noqa: BLE001
-    _SUB_MAX_ROUNDS = 100
+    _SUB_MAX_ROUNDS = 40
 
 _REVIEW_SYS = (
     "你是「监督员」（监督员），不参与干活，只负责挑错。\n"
@@ -790,6 +823,7 @@ def board_text(board: dict, lock) -> str:
     return "\n".join(lines) or "（暂无）"
 
 
+@_utag("pick")
 def pick_model(m) -> str:
     """子智能体用哪个云端模型：用户在前端设定的 subagent_model 优先 > 参数指定 > 默认。
 
@@ -1303,6 +1337,7 @@ def main_meet(arguments, context, ui_events=None) -> str:
     except Exception:                                       # noqa: BLE001
         logger.debug("主智能体开会·开群消息失败", exc_info=True)
 
+    @_utag("meet")
     def _speak(m, hist=""):
         try:
             from . import deepseek_client as _ds
@@ -1561,6 +1596,7 @@ def run(arguments, context, ui_events=None) -> str:
         live_clear()      # ★ 收工 → 从「正在跑」登记表移除（三套名单随之同步）
 
 
+@_utag("qc")
 def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
     """★ 2026-12-26（用户要求）：主智能体**刚有产出就及时质检** —— 调完 make_docx /
     make_pptx / make_xlsx / generate_image / web_image_search 这类产出工具后，
@@ -1959,6 +1995,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-22（用户要求）：子智能体**主动找主智能体对话**（多轮）——
     #   员工有想法 / 拿不准 / 想改做法时调 tell_main 说一句，主智能体当场思考并回复
     #   （授权 / 修正 / 补充约束），员工按主智能体的回复继续执行（最终执行听主智能体的）。
+    @_utag("sub-aux")
     def _tell_main(spec, msg):
         if not _alive(spec.get("name")):
             return "（该员工已被撤下，不再发言）"      # ★ 复核员指出：被撤下的线程不许借「主智能体」名义写群
@@ -2006,6 +2043,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
     # ★ 2026-12-31（用户要求）：子智能体之间**自由交流信息**（不只是开会定方案）——
     #   要内容 / 问进展 / 分享发现 → 调 tell_peer，对方当场回一句；这条同时进对方收件箱。
+    @_utag("sub-aux")
     def _tell_peer(spec, to_names, msg):
         if not _alive(spec.get("name")):
             return "（该员工已被撤下，不再发言）"
@@ -2116,6 +2154,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
         _hist = ["%s：%s" % (host, msg or "（发起讨论）")]
 
+        @_utag("meet")
         def _host_say(rd):
             """发起人回应本轮大家说的（拍板 / 追问）→ 下一轮接着讨论。"""
             try:
@@ -2144,6 +2183,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _h_now = "\n".join(_hist[-8:])
             _rs = {}
 
+            @_utag("meet")
             def _peer_say(peer, _rd=_rd, _h_now=_h_now, _rs=_rs):
                 try:
                     from . import deepseek_client as _ds
@@ -2207,6 +2247,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #      主智能体同意就**放行实施**，并把新做法写进计划（spec + 进度板 + 协作室 + 通知同伴）。
     #   ② report_blocker：任务碰壁（卡住 / 做不到 / 连续失败）→ 上报主智能体，
     #      主智能体**重新思考**：换做法（replan）/ 召集同伴一起开会解决（meet）/ 降级交付（accept）。
+    @_utag("sub-aux")
     def _ask_main_json(sys_txt, user_txt, max_tokens=420):
         """问主智能体一次、要它回 JSON；失败回 {}。"""
         _acc = []
@@ -2405,6 +2446,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     inboxes = {}
     #   （任务 / 交付物 / 共同约束 / 依赖 / 谁交谁），漏项 / 矛盾 / 越权 / 不可验 → 写协作室
     #   「📋 计划提醒」并压进对应员工的收件箱（他开工第一步就能看到）；主智能体据此 revise。
+    @_utag("supervise")
     def _plan_check():
         if not _alive():
             return
@@ -2467,6 +2509,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                       # noqa: BLE001
             logger.debug("subagent 计划环节监督失败", exc_info=True)
 
+    @_utag("meet")
     def _auto_meeting():
         if not _alive():            # 旧任务线程不再开新会
             return
@@ -2798,6 +2841,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   发现跑偏立刻叫停并纠正（纠正意见塞进该员工的收件箱，下一步它就会读到）。
     #   员工**不等待**质检（这里是后台线程，不阻塞它继续干活）。
 
+    @_utag("supervise")
     def _mid_check(spec, step_text):
         _rn = _rv_of(spec)
         _load_touch(_rn, "rv", 1)
@@ -2873,6 +2917,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 中途质检失败", exc_info=True)
 
+    @_utag("qc")
     def _qc_check(spec, stage, content):
         """★ 2026-12-26（用户要求）：**质检员**查「产物的效果」—— 功能完整性 / 美观 / 排版 /
         颜色 / 布局 / 流畅度 / 图片有没有水印广告（流程跑偏归监督员管，这里不管）。
@@ -2979,6 +3024,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 质检员线程启动失败", exc_info=True)
 
+    @_utag("qc")
     def _qc_final(rnd):
         """★ 2026-12-27（用户要求，质量排第一）：交付前**最后一道闸门** —— 质检员同步终检，
         带只读工具（edit_office inspect / look_at_image / read_file）真看产物，极严。
@@ -3133,6 +3179,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             logger.debug("联合终检失败", exc_info=True)
         return out
 
+    @_utag("subagent")
     def _attempt(spec, extra="", attempt_no=1):
         """跑一次（不重试）。返回 result dict。"""
         sid, name = spec["id"], spec["name"]
@@ -3446,6 +3493,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
         _ev("start", clip_text(task_text, 120), task=task_text[:400], model=spec["model"])
         acc = []
+        _trunc = False
         # ★ 2026-12-21（用户要求）：子智能体的**思考过程**也要逐段推给前端（沙箱侧栏里可展开看）
         _thk = {"buf": "", "last": 0.0}
 
@@ -3490,6 +3538,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             if _stop_for(name)():
                 raise RuntimeError("已中止（用户点了停止，或本轮被新任务取代，或该员工已被撤下）")
             answer = "".join(acc).strip()
+            # ★ 2026-12-22（复核员③）：轮次上限 100→40 后更容易撞上限 —— deepseek_client 会把
+            #   「已达工具调用轮次上限」当正文 yield 出来，原来它被当成正常结论交差。
+            #   这里显式标出来（不重跑，免得又烧 40 轮），汇总里会写「被轮次上限截断」。
+            if "已达工具调用轮次上限" in answer:
+                _trunc = True
+                try:
+                    notes.append("「%s」达到轮次上限 %d 被截断（结论可能不完整）"
+                                 % (name, _SUB_MAX_ROUNDS))
+                except Exception:                           # noqa: BLE001
+                    logger.debug("subagent 截断提示写入失败", exc_info=True)
             if not answer:
                 # ★ 2026-12-21（用户报「子智能体又没产出」）：原来空结论被当成「完成」
                 #   静默交差 —— 不重试、不报错、进度板上还显示成功。
@@ -3510,6 +3568,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             "model": spec["model"], "role": role,
             "deliverable": spec.get("deliverable") or "",
             "deps": list(spec["deps"]), "send_to": list(spec["send_to"]),
+            "truncated": bool(_trunc),
         }
 
     _SUB_RETRY = 2          # ★ 2026-12-21（用户要求放宽）：失败自动重试 1 次 → 2 次（共最多 3 次尝试）
@@ -3615,6 +3674,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             ("｜交付：%s" % clip_text(sp.get("deliverable") or "", 60))
             if sp.get("deliverable") else "") for sp in specs[:12]]
 
+        @_utag("supervise")
         def _one(grp):
             gname = grp["name"]
             gspecs = grp["specs"]
@@ -3715,6 +3775,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return outs
 
 
+    @_utag("review")
     def _review_once(rnd):
         # ★ 2026-12-31 修（同名卡）：第 1 轮的总监督员名字就是「监督员」——
         #   和自动派生登记的那张卡同名，却用了另一个 id（rv1）→ 画布上出现两张同名卡。
@@ -3926,6 +3987,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                         hit.append(sp["key"])
                         grew = True
             # 按依赖顺序重做：先被点名的，再下游
+            # ★ 2026-12-22（成本优化）：记下打回前的交付物原文，重做后一字未变就不再复核
+            _snap = {k: (results[k].get("answer") or "") for k in hit if k in results}
             left = list(hit)
             guard = 0
             while left and guard < 30:
@@ -3953,6 +4016,37 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     left.remove(k)
             if left:
                 break
+            # ★ 2026-12-22（成本优化）：打回重做后交付物**一字未变** → 下一轮复核只会得出同样的
+            #   结论（监督员 + 质检员终检再烧一遍 token）。这里直接收尾，不再白跑一轮。
+            try:
+                _same = bool(_snap) and all(
+                    (results[k].get("answer") or "") == _snap.get(k)
+                    for k in _snap if k in results)
+                # ★ 2026-12-22（复核员②）：质检员终检会读真实文件 —— 重做时动过写盘类工具
+                #   就不算「没变」，照常走下一轮复核（宁可贵一点，也别漏掉改过的产物）。
+                if _same:
+                    # ★ 2026-12-22（质检指出漏了 library / write_code 等）→ 按 tools.py
+                    #   实际工具名把**所有会落盘的**都列上（宁可少省一轮，也别漏掉改过的产物）
+                    _WROTE = ("write_file", "append_file", "make_docx", "make_pptx",
+                              "make_xlsx", "edit_office", "generate_image", "edit_image",
+                              "compose_images", "cutout_image", "composite_image",
+                              "video_edit", "tts_speak", "avatar_speak",
+                              "save_image_to_library", "library", "write_code",
+                              "workspace_write", "workspace_delete", "workspace_move",
+                              "workspace_pack", "save_skill", "delete_skill",
+                              "selfdev_write", "selfdev_patch", "selfdev_apply",
+                              "selfdev_insert_after", "github_push",
+                              "remember", "schedule_task", "watch_create")
+                    if any(t in _WROTE
+                           for k in _snap if k in results
+                           for t in (results[k].get("tools") or [])):
+                        _same = False
+                if _same:
+                    notes.append("复核降频：打回重做后 %d 份交付物未变，跳过下一轮复核"
+                                 % len(_snap))
+                    break
+            except Exception:                               # noqa: BLE001
+                logger.debug("复核降频判定失败", exc_info=True)
 
     # ★ 2026-12-26（用户要求）：质检员是异步跑的 —— 汇总前等它们收尾（最多 20 秒/个），
     #   这样质检结论能进汇总，画布里也能看到「质检员」的卡片
@@ -4037,6 +4131,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             tag += "｜审核后已重做"
         if r.get("retried"):
             tag += "｜重试过"
+        if r.get("truncated"):
+            tag += "｜被轮次上限截断（结论可能不完整）"
         if r["state"] == "error":
             parts.append("\n■ %s（失败%s）\n  任务：%s\n  错误：%s"
                          % (r["name"], tag, clip_text(r["task"], 160),
@@ -4048,9 +4144,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                             clip_text(r["task"], 160), r["answer"][:2000]))
     if review_log:
         last = review_log[-1]
+        _down = any("复核降频" in str(x) for x in notes)
         parts.append("\n【监督员审核】%s%s"
-                     % ("通过" if last.get("pass") else "未通过（已达返工轮次上限，"
-                        "主智能体可决定是否改派）",
+                     % ("通过" if last.get("pass") else (
+                         "未通过（复核降频：重做后交付物未变，未再复核；主智能体可决定是否改派）"
+                         if _down else "未通过（已达返工轮次上限，"
+                         "主智能体可决定是否改派）"),
                         ("｜得分 %s" % last["score"]) if last.get("score") is not None else ""))
         if last.get("note"):
             parts.append("  说明：%s" % last["note"])
