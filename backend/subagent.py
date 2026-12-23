@@ -465,6 +465,70 @@ _BOARD = {}          # 主智能体巡视用的进度板快照（_run_impl 同�
 _STAFF_LOCK = threading.Lock()
 _STAFF_CFG = {}      # 主智能体最近一次指定的把关编制（下次 spawn 默认用）：{"supervisors": n, "qc": m}
 
+# ★ 2026-12-23（用户要求）：**主动发现 + 主动控制** ——
+#   昨天的艺术组组长卡死不动，主智能体既发现不了、也没有手段让它停下来。
+#   · _ABORTS：主智能体（或自动巡检）对某位员工下的「立刻中止」标记；
+#     _stop_for(name) / deepseek_client 的 should_stop 每一片都会查 → 线程当场停手；
+#   · _STALL_SEC：多久没有任何进展就判「疑似卡死」（默认 480 秒，环境变量 MM_SUB_STALL_SEC 可调）；
+#   · abort_subagent(name, reason)：置中止标记 + 写协作室 + 把状态改成「已中止」。
+_ABORTS = {}
+_ABORT_LOCK = threading.Lock()
+try:
+    _STALL_SEC = max(120, int(os.environ.get("MM_SUB_STALL_SEC") or 480))
+except Exception:                                       # noqa: BLE001
+    _STALL_SEC = 480
+
+
+def abort_subagent(name: str, reason: str = "") -> bool:
+    """★ 2026-12-23（用户要求）：主智能体**主动控制** —— 立刻中止某位子智能体。
+
+    置 _ABORTS 标记 → _stop_for(name) 立刻返回 True → deepseek_client 每轮开头 + 流式每一片
+    都查 should_stop → 线程当场停手（不再调模型 / 不再写协作室）。
+    调用方（主循环 / 巡检）负责把它在 progress board 上标成 timeout。
+    """
+    nm = clip_text(name, 40)
+    if not nm or nm == "主智能体":
+        return False
+    with _ABORT_LOCK:
+        _ABORTS[nm] = time.time()
+    try:
+        member_activity_set(
+            nm, doing="已被主智能体中止%s" % (("：" + clip_text(reason, 60)) if reason else ""),
+            state="wait", wait_for="等主智能体重新安排")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("abort_subagent 写状态失败", exc_info=True)
+    try:
+        from . import collab_room as _cr
+        _cr.post("主智能体", "协调",
+                 "⛔ 中止「%s」%s —— 已让它停手；要重派就用 add_work 重发任务。"
+                 % (nm, ("（原因：%s）" % clip_text(reason, 80)) if reason else ""),
+                 kind="msg")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("abort_subagent 写协作室失败", exc_info=True)
+    return True
+
+
+def is_aborted(name: str) -> bool:
+    """这位员工是否已被主智能体 / 自动巡检中止。"""
+    try:
+        with _ABORT_LOCK:
+            return bool(_ABORTS.get(str(name or "").strip()))
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
+def clear_abort(names=None) -> None:
+    """重新派活 / 新一轮开工 → 清掉同名员工的旧中止标记（否则新线程一开工就被判停手）。"""
+    try:
+        with _ABORT_LOCK:
+            if names is None:
+                _ABORTS.clear()
+            else:
+                for _n in names:
+                    _ABORTS.pop(str(_n or "").strip(), None)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("clear_abort 失败", exc_info=True)
+
 
 def push_directive(name: str, text: str) -> dict:
     """记一条「主智能体调整了 X 的任务」指令（只对同名员工生效，只留最近 30 条）。"""
@@ -845,11 +909,27 @@ def _patrol_once() -> str:
     run_n = 0
     for v in vals:
         st = str(v.get("state") or "?")
-        if st == "done":
+        if st in ("done", "error"):
             continue
         run_n += 1
         nm = str(v.get("name") or v.get("id") or "?")
         idle = now - float(v.get("t") or now)
+        # ★ 2026-12-23（用户要求）：**自动发现卡死并主动中止** —— 超过 _STALL_SEC 没进展
+        #   → 置中止标记（should_stop 会让它当场停手）+ 告警；主智能体在 patrol 里能看到。
+        if idle > _STALL_SEC and not is_aborted(nm) \
+                and _PATROL["helped"].get("stall:" + nm, 0) < now - 300:
+            _PATROL["helped"]["stall:" + nm] = now
+            try:
+                abort_subagent(nm, "已 %d 秒没有任何进展（自动巡视判定卡死）" % int(idle))
+                with _STAFF_LOCK:
+                    _ALERTS.append({"t": now, "who": nm,
+                                    "text": "卡死：%d 秒无进展 → 自动巡视已中止" % int(idle),
+                                    "handled": False})
+                actions.append("⚠ 「%s」卡死 %d 秒 → 已自动中止（要重派就 add_work）"
+                               % (nm, int(idle)))
+            except Exception:                               # noqa: BLE001
+                logger.debug("自动中止卡死员工失败", exc_info=True)
+            continue
         if idle > 240 and _PATROL["helped"].get(nm, 0) < now - 300:
             _PATROL["helped"][nm] = now
             adv = _llm_say(
@@ -1488,6 +1568,23 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             logger.debug("patrol standby 置待机失败", exc_info=True)
     if _sbd:
         lines.append("· 已置待机（上级判定不需要它干活了）：" + "、".join(_sbd))
+    # ★ 2026-12-23（用户要求）：**主智能体主动控制任意子智能体** —— abort=[名字…] 立刻中止它
+    #   （置中止标记 → deepseek_client 的 should_stop 每片都查 → 线程当场停手）。
+    _ab = args.get("abort")
+    if isinstance(_ab, str):
+        _ab = [x for x in re.split(r"[,，、\s]+", _ab) if x]
+    _abd = []
+    for _nm in (_ab or []):
+        _nm = str(_nm or "").strip()
+        if not _nm or _nm == "主智能体":
+            continue
+        try:
+            if abort_subagent(_nm, str(args.get("reason") or "主智能体巡视时主动中止")):
+                _abd.append(_nm)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("patrol abort 失败", exc_info=True)
+    if _abd:
+        lines.append("· 已中止（立刻停手；要重派就用 add_work 重发任务）：" + "、".join(_abd))
     try:
         from . import collab_room as _cr
         team = _cr.team() or []
@@ -1501,6 +1598,26 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
     #   并标出 state=="wait" 超过 60 秒的（疑似卡在等上级决策）。
     _pnow = time.time()
     _wait_slow = []
+    # ★ 2026-12-23（用户要求）：**主动发现卡死** —— 进度板里谁多久没进展一目了然
+    try:
+        _bd2 = _STAFF.get("board") or {}
+        _stall = []
+        for _v in list(_bd2.values()):
+            if not isinstance(_v, dict):
+                continue
+            if str(_v.get("state") or "") in ("done", "error", "queued"):
+                continue
+            _idle2 = _pnow - float(_v.get("t") or _pnow)
+            if _idle2 >= _STALL_SEC:
+                _stall.append((str(_v.get("name") or _v.get("id") or "?"), int(_idle2)))
+        if _stall:
+            lines.append("· ⚠ 疑似卡死（超过 %d 秒无进展）：%s —— 立刻处理："
+                         "patrol_subagents(abort=[名字]) 中止后 add_work 重派，"
+                         "或 tell_subagent 给指示。" % (
+                             _STALL_SEC,
+                             "；".join("%s（%d 秒）" % x for x in _stall)))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("patrol 卡死扫描失败", exc_info=True)
     try:
         from . import collab_room as _crg
         _gs = _crg.groups() if callable(getattr(_crg, "groups", None)) else []
@@ -2366,6 +2483,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             #   （带世代号：上一轮的旧线程加不回来）
             _cr_ro.add_active(sp["name"], gen=run_gen)
         live_add([sp["name"] for sp in specs])   # ★ 正在跑 → 记进 live 登记（team 并集用）
+        # ★ 2026-12-23：新一轮 / 重新派活 → 清掉这些名字的旧「中止」标记，否则新线程一开工就被判停手
+        clear_abort([sp["name"] for sp in specs])
     except Exception:                                       # noqa: BLE001
         logger.debug("subagent 名册登记失败", exc_info=True)
 
@@ -2441,8 +2560,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return False
 
     def _stop_for(name):
-        """这位员工自己的停止条件：整批停 或 他被撤下了。"""
+        """这位员工自己的停止条件：整批停 或 他被撤下 或 被主智能体中止。"""
         def _f():
+            if is_aborted(name):        # ★ 2026-12-23：主智能体 / 自动巡检主动中止
+                return True
             if stop_cb():
                 return True
             return not _alive(name)
@@ -3736,6 +3857,15 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         used = []
 
         def _ev(state, text="", **kw):
+            if state == "think":
+                # ★ 2026-12-23：思考流不算「卡死」—— 只刷新心跳时间 t（不改 state）
+                try:
+                    with lock:
+                        _bt = board.get(sid)
+                        if isinstance(_bt, dict):
+                            _bt["t"] = time.time()
+                except Exception:                       # noqa: BLE001
+                    logger.debug("think 心跳刷新失败", exc_info=True)
             if state != "think":          # 思考流不改进度板状态（免得同伴以为它在「think」）
                 with lock:
                     b = board.get(sid) or {"id": sid, "name": name}
@@ -4198,8 +4328,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         res = _attempt(spec, extra=extra, attempt_no=1)
         _att = 1
         while res["state"] == "error" and _att <= _SUB_RETRY:
-            if callable(stop_cb) and stop_cb():
-                return res      # ★ 2026-12-30：已中止就别重试了（再跑一遍也是立刻中止，白等）
+            if _stop_for(spec["name"])():
+                return res      # ★ 已中止 / 被主智能体 abort / 被撤下 → 别重试了（再跑也是立刻中止）
             _emit({"type": "subagent", "id": spec["id"], "name": spec["name"],
                    "state": "retry", "role": spec.get("role") or "",
                    "text": "失败，自动重试第 %d 次：" % _att + clip_text(res["error"], 120)})
@@ -4218,6 +4348,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     results = {}
     pending = list(specs)
     futures = {}
+    _t_start = {}      # ★ 2026-12-23：每个子任务的开跑时间（卡死检测用）
     pool = ThreadPoolExecutor(max_workers=max(1, min(len(specs), 12)))
 
     # ★ 2026-12-23（用户要求）：监督员 / 质检员**边生产边巡检** —— 不许等大家忙完才开始查。
@@ -4339,9 +4470,67 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             for sp in ready:
                 pending.remove(sp)
                 futures[pool.submit(_worker, sp)] = sp
+                _t_start[sp["key"]] = time.time()
             if not futures:
                 break
-            done_f, _ = wait(list(futures.keys()), return_when=FIRST_COMPLETED)
+            # ★ 2026-12-23（用户要求）：**卡死检测** —— 原来是 wait(..., FIRST_COMPLETED) 无超时，
+            #   一个员工卡死（艺术组组长）→ 整批永远阻塞、主智能体永远收不到返回。
+            #   现在每 15 秒醒一次：谁超过 _STALL_SEC 没进展 → 主动中止；再给 60 秒宽限还不回
+            #   → 从等待集合摘掉（记 timeout），主循环继续跑剩下的。
+            done_f, _ = wait(list(futures.keys()), timeout=15,
+                             return_when=FIRST_COMPLETED)
+            if not done_f:
+                _now = time.time()
+                for _f in list(futures.keys()):
+                    _sp = futures.get(_f) or {}
+                    _sid = _sp.get("id")
+                    _nm = str(_sp.get("name") or "")
+                    with lock:
+                        _b = dict(board.get(_sid) or {})
+                    _last = float(_b.get("t") or 0) or float(_t_start.get(_sp.get("key")) or _now)
+                    _idle = _now - _last
+                    if _idle < _STALL_SEC:
+                        continue
+                    if not is_aborted(_nm):
+                        abort_subagent(_nm, "已 %d 秒没有任何进展（疑似卡死）" % int(_idle))
+                        notes.append("「%s」已 %d 秒无进展 → 已发中止，等它停手"
+                                     % (_nm, int(_idle)))
+                        _coord("⚠ 「%s」已 %d 秒无进展 → 已中止它，等它停手（不耽误其他任务）"
+                               % (_nm, int(_idle)), state="error")
+                        continue
+                    if _idle < _STALL_SEC + 60:
+                        continue              # 给 should_stop 一个 60 秒生效窗口
+                    # 宽限也过了还不回 → 摘掉，记 timeout 结果，主循环继续
+                    futures.pop(_f, None)
+                    _err = "卡死超时：%d 秒无进展，已中止（不再等它）" % int(_idle)
+                    results[_sp.get("key")] = {
+                        "id": _sid, "name": _nm, "key": _sp.get("key"),
+                        "state": "timeout", "task": _sp.get("task") or "",
+                        "answer": "", "error": _err, "tools": [],
+                        "ms": int(_idle * 1000), "model": _sp.get("model") or "",
+                        "role": _sp.get("role") or "",
+                        "deliverable": _sp.get("deliverable") or "",
+                        "deps": list(_sp.get("deps") or []),
+                        "send_to": list(_sp.get("send_to") or [])}
+                    with lock:
+                        _b2 = board.get(_sid) or {"id": _sid, "name": _nm}
+                        _b2.update({"state": "error", "t": _now, "error": _err,
+                                    "last": "卡死超时，已中止"})
+                        board[_sid] = _b2
+                    notes.append("「%s」卡死（%d 秒无进展）→ 已中止并跳过（结果按超时记）"
+                                 % (_nm, int(_idle)))
+                    _coord("⚠ 「%s」卡死 %d 秒 → 已中止并跳过；要重派请 add_work"
+                           % (_nm, int(_idle)), state="error")
+                    _room("主智能体", "协调",
+                          "⚠ 发现「%s」卡死（%d 秒无进展）→ 已中止、跳过它继续跑剩下的；"
+                          "要重派就 add_work。" % (_nm, int(_idle)), kind="msg")
+                    try:
+                        with _STAFF_LOCK:
+                            _ALERTS.append({"t": _now, "who": _nm,
+                                            "text": "卡死 %d 秒无进展 → 已自动中止" % int(_idle),
+                                            "handled": False})
+                    except Exception:                       # noqa: BLE001
+                        logger.debug("卡死告警写入失败", exc_info=True)
             for f in done_f:
                 sp = futures.pop(f)
                 try:
@@ -4385,7 +4574,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         except Exception:                                   # noqa: BLE001
             logger.debug("实时巡检停止失败", exc_info=True)
         try:
-            pool.shutdown(wait=True)
+            # ★ 2026-12-23：wait=False —— 被中止/卡死的线程可能还挂着，wait=True 会把整个
+            #   收尾又卡死（刚把主循环从卡死里救出来，不能在这儿又等回去）。
+            pool.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            try:
+                pool.shutdown(wait=False)
+            except Exception:                               # noqa: BLE001
+                logger.debug("pool shutdown 失败", exc_info=True)
         except Exception:                                   # noqa: BLE001
             logger.debug("pool shutdown 失败", exc_info=True)
 

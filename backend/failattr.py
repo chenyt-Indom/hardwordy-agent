@@ -117,25 +117,201 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def classify(err: str, stage: str = "") -> tuple:
+# ---------------------------------------------------------------------------
+#  other 的二级细分（sub_kind）
+#
+#  ★ 为什么加：kind="other" 是「未归类」的兜底桶，实测它就是个垃圾桶 ——
+#    「KeyError: 'items'」和「JSONDecodeError @ 某个 .json」都被压成同一句
+#    「未归类」，反思端按 kind 聚类时只看见「other×7」，既不知道是哪种异常、
+#    也不知道出在哪类文件，只能写一句「把原因写清楚」的废话。
+#    这里在 classify 的兜底分支上再分一层：**异常类型 × 文件后缀**，
+#    写进 fail_attribution.jsonl 的 sub_kind 字段（kind 仍然是 "other"，
+#    所以按 kind 统计的老口径一个数都不会变）。
+#
+#  sub_kind 形状：`exc_<异常名小写>` / `ext_<后缀>`，两者都有用 `+` 拼起来，
+#  取不到就只留抽到的那一半，两半都抽不到则是 "unknown"。例：
+#      exc_keyerror+ext_py / ext_json / exc_typeerror / unknown
+# ---------------------------------------------------------------------------
+
+_SUB_EXT_NAMES = (
+    "py", "js", "mjs", "ts", "jsx", "json", "jsonl", "md", "txt", "html",
+    "css", "csv", "tsv", "log", "yaml", "yml", "toml", "ini", "cfg", "sql",
+    "sh", "bat", "ps1", "xlsx", "xls", "docx", "doc", "pptx", "ppt", "pdf",
+    "png", "jpg", "jpeg", "zip", "mp4", "mp3", "wav",
+)
+_SUB_EXT_RE = re.compile(
+    r"\.(" + "|".join(_SUB_EXT_NAMES) + r")(?![A-Za-z0-9_])", re.IGNORECASE)
+
+# 异常类型：Python 的 XxxError/XxxException、JS 的 XxxError 都长这样。
+_SUB_EXC_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]{1,40}?(?:Error|Exception|Interrupt|Exit|Warning))\b",
+    re.IGNORECASE)
+
+# 只有「类名的标准写法」时用它纠回大小写（traceback 里是全大写的少见）。
+_SUB_EXC_CANON = {n.lower(): n for n in (
+    "AssertionError", "AttributeError", "BaseException", "BlockingIOError",
+    "BrokenPipeError", "ChildProcessError", "ConnectionError",
+    "ConnectionRefusedError", "ConnectionResetError", "EOFError",
+    "Exception", "FileExistsError", "FileNotFoundError", "ImportError",
+    "IndentationError", "IndexError", "IsADirectoryError", "KeyError",
+    "KeyboardInterrupt", "LookupError", "MemoryError", "ModuleNotFoundError",
+    "NameError", "NotADirectoryError", "NotImplementedError", "OSError",
+    "OverflowError", "PermissionError", "RecursionError", "ReferenceError",
+    "RuntimeError", "StopIteration", "SyntaxError", "SystemExit", "TabError",
+    "TimeoutError", "TypeError", "UnboundLocalError", "UnicodeDecodeError",
+    "UnicodeEncodeError", "ValueError", "ZeroDivisionError",
+    "EvalError", "RangeError", "URIError",
+)}
+
+# 日志里常常只写短语、不抛类名的几种错误（按出现顺序取第一个命中的）。
+_SUB_EXC_HINTS = (
+    ("econnrefused", "ConnectionRefusedError"),
+    ("connection refused", "ConnectionRefusedError"),
+    ("econnreset", "ConnectionResetError"),
+    ("connection reset", "ConnectionResetError"),
+    ("eaddrinuse", "OSError"),
+    ("enospc", "OSError"),
+    ("errno 28", "OSError"),
+    ("out of memory", "MemoryError"),
+    ("cannot read propert", "TypeError"),
+    ("is not a function", "TypeError"),
+    ("unsupported operand", "TypeError"),
+    ("is not defined", "ReferenceError"),
+    ("invalid literal for int", "ValueError"),
+    ("none object", "AttributeError"),
+    ("nonetype", "AttributeError"),
+    ("'none' object", "AttributeError"),
+)
+
+# 按异常给「下次怎么做」——二级细分的价值就在这里：同一句「未归类」，
+# KeyError 和 JSONDecodeError 的修法完全不同。
+_SUB_EXC_ADVICE = {
+    "keyerror": "取字段前先打印一次真实结构；不确定就 .get(k, 默认值)，别直接下标",
+    "typeerror": "先确认入参类型/签名：None 与 str/int 混用、参数个数不对最常见",
+    "attributeerror": "对象可能是 None 或还没初始化；先打印真实类型再取属性",
+    "valueerror": "入参格式和假设不符：用真实输入跑一次最小复现，再写解析",
+    "indexerror": "列表/切片越界：先判空、先看长度再取下标",
+    "zerodivisionerror": "除数可能为 0（或空列表求均值）：先判空再算",
+    "filenotfounderror": "路径是拼出来的就打印出来看；别假设目录/文件已存在",
+    "jsondecodeerror": "先看原始文本再解析（空文件 / HTML 错误页最常见），加容错解析",
+    "connectionrefusederror": "服务没起或端口不对：先探一次端口再发请求",
+    "connectionreseterror": "对端主动断开：加重试 + 超时，别一次失败就当没救",
+    "timeouterror": "单步太长：拆小 + 加超时检查点，别把大活塞进一次调用",
+    "memoryerror": "数据量太大：改流式/分批，别一次读整份",
+    "recursionerror": "结构自引用或递归没收敛：加深度上限/改成迭代",
+    "unicodeerror": "编码不一致：读写都显式 encoding='utf-8'，必要时再试 gbk",
+    "oserror": "系统调用失败：先确认路径/权限/磁盘，再加有限重试",
+    "runtimeerror": "看 traceback 里真正抛错的那一帧，别只看最后一行",
+}
+
+# 没有异常类型、只有文件后缀时的兜底教训（按后缀给方向）。
+_SUB_EXT_ADVICE = {
+    "py": "Python 侧：先 py_compile 过语法，再跑最小复现确认异常消失",
+    "js": "前端 JS：先 node --check 过语法，再看浏览器控制台栈；改完刷新确认",
+    "json": "json 读写前先 json.loads 校验格式，写完再读一次确认能解析",
+    "jsonl": "jsonl 必须一行一条合法 JSON；写完逐行 json.loads 校验一遍",
+    "md": "md/txt 读写注意编码（utf-8 / gbk）与被占用，别硬覆盖",
+    "txt": "md/txt 读写注意编码（utf-8 / gbk）与被占用，别硬覆盖",
+    "css": "样式问题先在页面上复现一次（元素截图）再改，别凭印象调",
+    "html": "先确认选择器/节点真的存在（id、class 拼写），再改结构",
+}
+
+_SUB_UNKNOWN_LESSON = (
+    "兜底类失败：把 traceback 末行（异常类型）和报错文件后缀写进原因，"
+    "下次才能细分到 sub_kind")
+
+
+def _sub_exc_of(err: str) -> str:
+    """从错误文本里抽异常类型（取第一个像 XxxError 的 token），抽不到返回 ""。"""
+    s = str(err or "")
+    m = _SUB_EXC_RE.search(s)
+    if m:
+        raw = m.group(1)
+        if raw.islower():                     # 'keyerror' -> 'KeyError'
+            raw = raw[0].upper() + raw[1:]
+        return _SUB_EXC_CANON.get(raw.lower(), raw)
+    low = s.lower()
+    for kw, name in _SUB_EXC_HINTS:
+        if kw in low:
+            return name
+    return ""
+
+
+def _sub_ext_of(err: str, files=None) -> str:
+    """从错误文本（优先）或 files 里抽文件后缀（小写、不带点），抽不到返回 ""。"""
+    m = _SUB_EXT_RE.search(str(err or ""))
+    if m:
+        return m.group(1).lower()
+    cnt = {}
+    for f in (files or []):
+        m2 = _SUB_EXT_RE.search(str(f))
+        if m2:
+            e = m2.group(1).lower()
+            cnt[e] = cnt.get(e, 0) + 1
+    if cnt:
+        return sorted(cnt.items(), key=lambda x: (-x[1], x[0]))[0][0]
+    return ""
+
+
+def sub_classify(err: str, files=None) -> tuple:
+    """other 的二级细分：返回 (sub_kind, sub_zh, sub_lesson)。
+
+    只给 kind="other" 用（其它 kind 已经有明确归类，不需要再分）。
+    sub_kind 是机读的、可以直接按它 group by；sub_zh 是给人/提示词看的小标签。
+    """
+    s = str(err or "")
+    exc = _sub_exc_of(s)
+    ext = _sub_ext_of(s, files)
+    parts = []
+    if exc:
+        parts.append("exc_" + exc.lower())
+    if ext:
+        parts.append("ext_" + ext)
+    sub_kind = "+".join(parts) or "unknown"
+    zh = " @ ".join(x for x in (exc, ("." + ext) if ext else "") if x) or "无特征"
+    lesson = _SUB_EXC_ADVICE.get(exc.lower(), "") if exc else ""
+    if not lesson and ext:
+        lesson = _SUB_EXT_ADVICE.get(ext, "")
+    if not lesson:
+        lesson = _SUB_UNKNOWN_LESSON
+    return (sub_kind, zh, lesson)
+
+
+def classify(err: str, stage: str = "", files=None, with_sub: bool = False):
     """把一段错误文本归类成 (kind, 中文名, 教训)。
 
     没有命中任何规则时返回 ("other", "未归类", ...)，**不猜**。
+    兜底的 other 会在内部再走一次二级细分（`sub_classify`：异常类型 × 文件后缀）：
+      · with_sub=False（默认，向后兼容）—— 仍然返回 3 元组；
+      · with_sub=True  —— 返回 4 元组 (kind, 中文名, 教训, sub_kind)，
+        非 other 的 sub_kind 是 ""。
+    files：本轮改动/报错涉及的文件（可空），用来在错误文本没写后缀时补后缀。
     """
     s = (err or "").lower()
     if not s.strip():
-        return ("other", "未归类", "先把失败原因写清楚，没有原因就无法归因")
+        _lbl, _lsn = "未归类", "先把失败原因写清楚，没有原因就无法归因"
+        if with_sub:
+            return ("other", _lbl, _lsn, sub_classify(err, files)[0])
+        return ("other", _lbl, _lsn)
     for kind, label, lesson, keys in _RULES:
         for kw in keys:
             if kw.lower() in s:
+                if with_sub:
+                    return (kind, label, lesson, "")
                 return (kind, label, lesson)
     # 补丁工具的另一类报错是「命中 3 处：…」（find 命中了多处被拒绝）。
     # 它是动态数字，子串规则匹配不到；不加这条会归成「未归类」，
     # 反思端按 kind 聚类时就聚不到「锚点没命中」这一类上。
     if _MULTI_HIT_RE.search(s):
         _lbl, _lsn = _KIND_MAP.get("patch_not_found", ("改动锚点没命中", ""))
+        if with_sub:
+            return ("patch_not_found", _lbl, _lsn, "")
         return ("patch_not_found", _lbl, _lsn)
-    return ("other", "未归类", "先把失败原因写清楚，没有原因就无法归因")
+    # ★ 兜底：other 再分一层，教训跟着细化（原来只有一句「把原因写清楚」）
+    _sub_kind, _sub_zh, _sub_lesson = sub_classify(err, files)
+    if with_sub:
+        return ("other", "未归类", _sub_lesson, _sub_kind)
+    return ("other", "未归类", _sub_lesson)
 
 
 def record(kind: str = "", stage: str = "", title: str = "",
@@ -156,10 +332,24 @@ def record(kind: str = "", stage: str = "", title: str = "",
     """
     try:
         why_failed = str(why_failed or "")[:2400]
-        _kind, _label, _lesson = classify(why_failed, stage)
+        _given_lesson = str(lesson or "").strip()
+        _kind, _label, _lesson, _sub_kind = classify(
+            why_failed, stage, files=files, with_sub=True)
         kind = str(kind or _kind).strip() or _kind
         label = _KIND_MAP.get(kind, ("", ""))[0] or _label
-        lesson = str(lesson or "").strip() or _KIND_MAP.get(kind, ("", ""))[1] or _lesson
+        lesson = _given_lesson or _KIND_MAP.get(kind, ("", ""))[1] or _lesson
+        # ★ 2026-12-23：kind 落到兜底的 other 时才做二级细分（异常类型 × 文件后缀），
+        #   写进 sub_kind 字段。异常类型基本只出现在完整堆栈里，所以这里把
+        #   why_failed + traceback 合起来抽，比只抽 why_failed 准得多；
+        #   教训也跟着细化（除非调用方自己给了 lesson）。
+        sub_kind, sub_zh = "", ""
+        if kind == "other":
+            _stxt = why_failed
+            if traceback_text:
+                _stxt = _stxt + "\n" + str(traceback_text)[:4000]
+            sub_kind, sub_zh, _sub_lesson = sub_classify(_stxt, files)
+            if not _given_lesson:
+                lesson = _sub_lesson
         rec = {
             "ts": time.time(),
             "iso": _now(),
@@ -174,8 +364,13 @@ def record(kind: str = "", stage: str = "", title: str = "",
             "why_failed": why_failed,
             "why_rollback": str(why_rollback or "")[:1200],
             "lesson": lesson[:400],
+            # other 的二级细分（异常类型 × 文件后缀）。非 other 的 kind 已经是
+            # 明确归类，这里写空串 —— 字段恒定存在，读的一端不用判 key 在不在。
+            "sub_kind": sub_kind,
             "model": str(model or "")[:80],
         }
+        if sub_zh:
+            rec["sub_zh"] = sub_zh
         # 完整堆栈单独存，不吃 why_failed 的额度
         _tb = str(traceback_text or "")[:6000].strip()
         if _tb:
@@ -375,22 +570,28 @@ def stats(days: int = 30) -> dict:
     """按类型 / 文件 / 环节聚合，并标出「重复 ≥3 次」的高频坑。"""
     since = time.time() - max(1, int(days)) * 86400
     rows = [r for r in load() if float(r.get("ts") or 0) >= since]
-    by_kind, by_file, by_stage = {}, {}, {}
+    by_kind, by_file, by_stage, by_sub = {}, {}, {}, {}
     for r in rows:
         k = str(r.get("kind") or "other")
         by_kind[k] = by_kind.get(k, 0) + 1
+        sub = str(r.get("sub_kind") or "").strip()
+        if sub:
+            by_sub[sub] = by_sub.get(sub, 0) + 1
         st = str(r.get("stage_zh") or r.get("stage") or "未标注")
         by_stage[st] = by_stage.get(st, 0) + 1
         for f in (r.get("files") or []):
             by_file[str(f)] = by_file.get(str(f), 0) + 1
     top_kind = sorted(by_kind.items(), key=lambda x: -x[1])
     top_file = sorted(by_file.items(), key=lambda x: -x[1])
+    top_sub = sorted(by_sub.items(), key=lambda x: -x[1])
     return {
         "total": len(rows),
         "days": days,
         "by_kind": dict(top_kind),
         "by_kind_zh": {(_KIND_MAP.get(k, ("", ""))[0] or k): v
                        for k, v in top_kind},
+        # ★ other 的二级细分（异常类型 × 文件后缀）：空串（非 other 记录）不计入
+        "by_sub_kind": dict(top_sub),
         "by_file": dict(top_file[:10]),
         "by_stage": dict(sorted(by_stage.items(), key=lambda x: -x[1])),
         "repeat": [{"kind": k, "count": v,
@@ -451,6 +652,12 @@ def brief(limit: int = 8, days: int = 30, max_chars: int = 2400,
             top = list(st["by_kind_zh"].items())[:6]
             lines.append("Top 失败类型：" + "、".join("%s×%d" % (k, v)
                                                     for k, v in top))
+        # ★ 未归类（other）的二级细分：异常类型 × 文件后缀。不说出这一步，
+        #   反思端看到的永远只是一句「未归类×N」，写不出针对性的修法。
+        _subs = list((st.get("by_sub_kind") or {}).items())[:6]
+        if _subs:
+            lines.append("未归类的细分（异常类型 × 文件后缀）：" + "、".join(
+                "%s×%d" % (k, v) for k, v in _subs))
         if st.get("by_stage"):
             lines.append("失败环节：" + "、".join(
                 "%s×%d" % (k, v) for k, v in list(st["by_stage"].items())[:5]))
@@ -533,6 +740,12 @@ def brief(limit: int = 8, days: int = 30, max_chars: int = 2400,
                     seg.append("   为什么回滚：%s" % wr)
                 if ls:
                     seg.append("   教训：%s" % ls)
+                _sk = str(r.get("sub_kind") or "").strip()
+                if _sk:
+                    # 未归类的二级细分（异常类型 × 文件后缀）：光说「未归类」
+                    # 模型没法下手，带上它才知道该看哪类异常、哪类文件。
+                    seg.append("   二级细分：%s（%s）"
+                               % (r.get("sub_zh") or _sk, _sk))
                 if r.get("too_vague"):
                     seg.append("   ⚠️ 这条原因写得过于笼统（不足 24 字），"
                                "下次遇到同类问题必须先补全具体错误再动手")
