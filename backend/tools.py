@@ -671,7 +671,7 @@ _WS_RUN_SCHEMA = {
         "description": ("【开发工作区】运行工作区里的一个 .py 文件，拿到**真实输出与报错**。"
                         "工作目录就是该文件所在目录，所以脚本里的相对路径是对的。"
                         "写完文件后**用它验证**，不要凭空猜运行结果。"
-                        "⚠️ 它只能跑「算完就退出」的程序（默认最多 60 秒）。"
+                        "⚠️ 它只能跑「算完就退出」的程序（默认最多 20 分钟 —— 验证脚本跑得久也等得起）。"
                         "**计时器 / 服务器 / 游戏 / 图形界面这类要一直跑的程序不要用它跑完整** ——"
                         "工具只会跑前几秒做冒烟测试，**那不是报错、也不说明代码有问题**，"
                         "更**不要为了绕过它去改代码**（加线程、加 signal 都没用）。"
@@ -3162,7 +3162,7 @@ def _run_py_schema() -> dict:
                 "⚠️ 代码里**有 `input()` 又没给 `stdin`** → 程序会读到 EOF 直接报错，"
                 "**那不代表你的代码写错了**：要么用 stdin 把输入按行喂进去，"
                 "要么改成从命令行参数/常量取输入。\n"
-                "⚠️ 它**只能跑「算完就退出」的代码**（默认最多 60 秒）。"
+                "⚠️ 它**只能跑「算完就退出」的代码**（默认最多 20 分钟）。"
                 "**计时器 / 服务器 / 游戏 / 图形界面这类要一直跑的程序不要用它跑完整** —— "
                 "工具只会跑前几秒做冒烟测试，那是**正常的、不是代码报错**；"
                 "这种程序写好交给用户，让用户点代码卡片上的「▶ 运行」（那里不设时限）。\n"
@@ -4129,7 +4129,7 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
     if name == "workspace_write":
         return _do_workspace_write(arguments, ui_events)
     if name == "workspace_run":
-        return _do_workspace_run(arguments, ui_events)
+        return _do_workspace_run(arguments, ui_events, context)
     # 「写代码」单独交给专用代码模型（见 _do_write_code 的说明：那是实测出来的分工）
     if name == "write_code":
         # ⚠️ 该工具默认**不暴露**（见 make_schemas 里的注释），但 dispatch 这条分支一直在。
@@ -7087,7 +7087,34 @@ def run_timeout() -> int:
         v = int((_cfg.load_config() or {}).get("run_timeout") or RUN_TIMEOUT)
     except Exception:
         v = RUN_TIMEOUT
-    return max(5, min(v, 600))
+    return max(5, min(v, 1800))
+
+
+# ★ 2026-12-24（用户要求）：**所有智能体跑脚本 / 做测试都给足耐心** ——
+#   复核员这类岗位要跑验证脚本，实测有的要 5 分钟甚至 20 分钟，60 秒根本不够，
+#   跑到一半就被强杀 → 它以为脚本有问题、或者直接判"失败"。
+#   脚本时限默认 1200 秒（20 分钟），可在 config.json 用 sub_run_timeout 覆盖（30~1800）。
+SUB_RUN_TIMEOUT = 1200
+
+
+def sub_run_timeout() -> int:
+    """子智能体跑脚本 / 测试的时限（秒）。"""
+    try:
+        from . import config as _cfg
+        v = int((_cfg.load_config() or {}).get("sub_run_timeout") or SUB_RUN_TIMEOUT)
+    except Exception:
+        v = SUB_RUN_TIMEOUT
+    return max(30, min(v, 1800))
+
+
+def run_limit_for(context=None) -> int:
+    """跑脚本 / 做测试的时限：**所有智能体**（主智能体 + 子智能体）一律按脚本时限
+    给足耐心（默认 1200s）。只有「要一直跑」的程序（persistent）才回落到 RUN_PROBE 的
+    几秒冒烟窗口 —— 那条逻辑在 run_code / run_file 里，不看这个值。"""
+    try:
+        return max(run_timeout(), sub_run_timeout())
+    except Exception:                                       # noqa: BLE001
+        return max(RUN_TIMEOUT, SUB_RUN_TIMEOUT)
 
 
 # ⚠️⚠️ **「跑不完」不等于「代码有问题」**（真实踩坑，必须记住）：
@@ -7187,7 +7214,8 @@ def scan_risky(code: str) -> list:
     return hits
 
 
-def run_code(code: str, allow_risky: bool = False, stdin_text: str = "") -> dict:
+def run_code(code: str, allow_risky: bool = False, stdin_text: str = "",
+             limit: int = 0) -> dict:
     """执行一段 Python，返回**结构化**结果（工具与前端接口共用）。
 
     字段：needs_confirm / risky / out / err / rc / seconds / persistent
@@ -7215,7 +7243,7 @@ def run_code(code: str, allow_risky: bool = False, stdin_text: str = "") -> dict
     t0 = time.time()
     # 识别"要一直跑"的程序 → 只跑几秒冒烟测试，结论按"不是报错"说
     persistent = looks_persistent(code)
-    limit = RUN_PROBE if persistent else run_timeout()
+    limit = RUN_PROBE if persistent else (limit or run_timeout())
     with tempfile.TemporaryDirectory(prefix="mm_run_") as d:
         path = os.path.join(d, "snippet.py")
         try:
@@ -7269,7 +7297,7 @@ def run_code(code: str, allow_risky: bool = False, stdin_text: str = "") -> dict
 
 
 def run_file(path: str, allow_risky: bool = False, args: str = "",
-             stdin_text: str = "") -> dict:
+             stdin_text: str = "", limit: int = 0) -> dict:
     """运行**磁盘上真实存在的** .py 文件（工作区里的项目文件）。
 
     和 `run_code` 的区别：这里 **cwd 设成文件所在目录**，并且直接跑原文件 ——
@@ -7298,7 +7326,7 @@ def run_file(path: str, allow_risky: bool = False, args: str = "",
     # 计时器 / 服务器这类"要一直跑"的程序：只给几秒冒烟测试，
     # 并把结论说成"不是报错"（理由见 looks_persistent 上面的说明）。
     persistent = looks_persistent(code)
-    limit = RUN_PROBE if persistent else run_timeout()
+    limit = RUN_PROBE if persistent else (limit or run_timeout())
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -7407,7 +7435,7 @@ def _do_workspace_write(arguments, ui_events=None) -> str:
         "；旧版已备份进回收站" if r.get("backup") else "")
 
 
-def _do_workspace_run(arguments, ui_events=None) -> str:
+def _do_workspace_run(arguments, ui_events=None, context=None) -> str:
     """跑工作区里的 .py（cwd = 文件所在目录），把真实输出回给模型。"""
     from . import workspace as _ws
     rel = str((arguments or {}).get("rel") or "").strip()
@@ -7421,7 +7449,8 @@ def _do_workspace_run(arguments, ui_events=None) -> str:
         return ("当前只能直接运行 .py 文件。如果你想验证网页，"
                 "写好后让用户点开发台上的「🌐 预览」。")
     r = run_file(p, allow_risky=False, args=str((arguments or {}).get("args") or ""),
-                 stdin_text=str((arguments or {}).get("stdin") or ""))
+                 stdin_text=str((arguments or {}).get("stdin") or ""),
+                 limit=run_limit_for(context))
     if r.get("needs_confirm"):
         risk = "、".join(r.get("risky") or [])
         return ("这段代码里有需要用户确认的操作（%s），**没有执行**。"
@@ -9550,7 +9579,8 @@ def _do_run_python(arguments, ui_events=None, context=None):
     # `EOFError` / `ValueError: invalid literal for int(): ''`，
     # 模型会误以为自己的代码写错了（实测就是这么绕了好几轮的）。
     _stdin = str(a.get("stdin") or "")
-    r = run_code(code, allow_risky=False, stdin_text=_stdin)
+    r = run_code(code, allow_risky=False, stdin_text=_stdin,
+                 limit=run_limit_for(context))
     if r.get("needs_confirm"):
         ask = (context or {}).get("confirm")
         risk = "、".join(r.get("risky") or [])
@@ -9566,7 +9596,8 @@ def _do_run_python(arguments, ui_events=None, context=None):
                     "先把你要做什么、为什么这么做说清楚，等用户同意再试。\n"
                     "⚠️ **绝对不要编造执行结果或用模拟数据冒充真实输出** ——"
                     "那会让用户以为结果是真的。如实说明「被拒绝了」即可。" % risk)
-        r = run_code(code, allow_risky=True, stdin_text=_stdin)
+        r = run_code(code, allow_risky=True, stdin_text=_stdin,
+                     limit=run_limit_for(context))
     # 把这次执行的代码与结果推给前端 → 界面渲染成"可直接编辑重跑"的代码卡片
     if isinstance(ui_events, list):
         ui_events.append({"type": "code", "code": code, "stdin": _stdin,
