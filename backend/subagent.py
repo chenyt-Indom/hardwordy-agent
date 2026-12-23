@@ -289,6 +289,32 @@ def member_activity_set(name, doing=None, state=None, wait_for=None,
     return {}
 
 
+def _hb_watchdog(board, lock, sid, interval=10.0):
+    """★ 2026-12-23（复核员指出）：阻塞型调用（工具 dispatch / 计划环节 LLM）期间
+    每隔 interval 秒刷新 board[sid]['t'] —— 不然「在干活但没出事件」的员工会被
+    卡死判定（4709 行 / 自动巡视 920 行）误杀。返回一个 stop 函数；sid 为空时空操作。"""
+    if not sid or not isinstance(board, dict):
+        return lambda: None
+    _stop = threading.Event()
+
+    def _loop():
+        while not _stop.wait(interval):
+            try:
+                with lock:
+                    _b = board.get(sid)
+                    if isinstance(_b, dict):
+                        _b["t"] = time.time()
+            except Exception:                                # noqa: BLE001
+                return
+
+    try:
+        threading.Thread(target=_loop, daemon=True).start()
+    except Exception:                                        # noqa: BLE001
+        logger.debug("心跳看门狗启动失败", exc_info=True)
+        return lambda: None
+    return _stop.set
+
+
 def arg_brief(tname: str, targs) -> str:
     """给「正在调 <工具>：…」凑一句 ≤20 字摘要（从参数里挑最像内容的字段）。"""
     try:
@@ -917,7 +943,8 @@ def _patrol_once() -> str:
         idle = now - float(v.get("t") or now)
         # ★ 2026-12-23（用户要求）：**自动发现卡死并主动中止** —— 超过 _STALL_SEC 没进展
         #   → 置中止标记（should_stop 会让它当场停手）+ 告警；主智能体在 patrol 里能看到。
-        if idle > _STALL_SEC and not is_aborted(nm) \
+        # ★ 2026-12-23（复核员指出）：宽限与 wait 循环（4720）对齐，多等 60 秒再动手。
+        if idle > _STALL_SEC + 60 and not is_aborted(nm) \
                 and _PATROL["helped"].get("stall:" + nm, 0) < now - 300:
             _PATROL["helped"]["stall:" + nm] = now
             try:
@@ -3386,14 +3413,23 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 会议收尾失败", exc_info=True)
 
+    # ★ 2026-12-23（复核员指出）：_plan_check / _auto_meeting 里是同步 LLM 调用，
+    #   期间没有任何心跳 → 慢模型/重试时会被卡死判定误杀。这段也挂看门狗。
+    _hb_stop0 = _hb_watchdog(board, lock, str((_subc or {}).get("id") or ""))
     try:
-        _plan_check()
-    except Exception:                                       # noqa: BLE001
-        logger.debug("subagent 计划环节监督失败", exc_info=True)
-    try:
-        _auto_meeting()
-    except Exception:                                       # noqa: BLE001
-        logger.debug("subagent 自动开会失败", exc_info=True)
+        try:
+            _plan_check()
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 计划环节监督失败", exc_info=True)
+        try:
+            _auto_meeting()
+        except Exception:                                   # noqa: BLE001
+            logger.debug("subagent 自动开会失败", exc_info=True)
+    finally:
+        try:
+            _hb_stop0()
+        except Exception:                                   # noqa: BLE001
+            pass
 
     for _sp in specs:
         _room(_sp["name"], _sp.get("role") or "成员",
@@ -4162,11 +4198,19 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                                 % (tname, arg_brief(tname, targs) or "执行"), state="run",
                                 wait_for="")
             ev = []
+            # ★ 2026-12-23（复核员指出）：工具阻塞期间（meet / MCP / 长 web / 派活等待…）
+            #   没有事件 → board['t'] 不刷新 → 会被卡死判定误杀。这段加个心跳看门狗。
+            _hb_stop = _hb_watchdog(board, lock, sid)
             try:
                 res = _tools.dispatch(tname, targs if isinstance(targs, dict) else {},
                                       ev, sub_ctx)
             except Exception as e:                          # noqa: BLE001
                 res = "[工具执行失败] %s：%s" % (tname, e)
+            finally:
+                try:
+                    _hb_stop()
+                except Exception:                           # noqa: BLE001
+                    pass
             # ★ 2026-12-23（分组调度）：工具执行完 → 上报「正在<工具名>：<摘要>」
             member_activity_set(name, doing="正在%s：%s"
                                 % (tname, arg_brief(tname, targs) or "处理结果"), state="run",
@@ -4706,7 +4750,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     _nm = str(_sp.get("name") or "")
                     with lock:
                         _b = dict(board.get(_sid) or {})
-                    _last = float(_b.get("t") or 0) or float(_t_start.get(_sp.get("key")) or _now)
+                    # ★ 2026-12-23（复核员指出）：缺 t 时原本回退到派活时刻 _t_start（会误杀）；
+                    #   改成和自动巡视 917 行一致：缺 t 当「刚有进展」（宁可漏杀，不误杀）。
+                    _last = float(_b.get("t") or 0) or _now
                     _idle = _now - _last
                     if _idle < _STALL_SEC:
                         continue

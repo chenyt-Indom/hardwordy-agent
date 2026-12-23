@@ -1,0 +1,112 @@
+== A) 11 模式通用：R（3→2→1→0 + 棋盘回滚） / E（items 递减 + freeze 5.0） ==
+[PASS] A0 marathon  开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 marathon  R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 marathon  R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 marathon  R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 marathon  R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 marathon  E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 sprint    开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 sprint    R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 sprint    R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 sprint    R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 sprint    R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 sprint    E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 battle    开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 battle    R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 battle    R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 battle    R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 battle    R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 battle    E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 zen       开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 zen       R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 zen       R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 zen       R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 zen       R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 zen       E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 daily     开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 daily     R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 daily     R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 daily     R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 daily     R@0 连按 100 次：0.0001s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 daily     E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 surge     开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 surge     R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 surge     R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 surge     R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 surge     R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 surge     E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 combo     开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 combo     R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 combo     R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 combo     R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 combo     R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 combo     E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 blitz     开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 blitz     R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 blitz     R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 blitz     R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 blitz     R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 blitz     E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 dungeon   开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 dungeon   R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 dungeon   R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 dungeon   R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 dungeon   R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 dungeon   E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 order     开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 order     R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 order     R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 order     R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 order     R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 order     E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+[PASS] A0 cascade   开局无快照按 R：toast='还没有可以倒流的落子' rewinds=3 未扣次数=True   
+[PASS] A1 cascade   R 次数 3->2->1->0 | 棋盘回滚 [True, True, True] | 方块回出生点 [True, True, True] history=3
+[PASS] A2 cascade   R@0（history 空）不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 棋盘不变=True 
+[PASS] A3 cascade   R@0（再落一块后）返回 False 不异常：toast='时间倒流次数用完了（每局 3 次）' rewinds=0 未回滚=True 
+[PASS] A4 cascade   R@0 连按 100 次：0.0000s，不卡死/不死循环，rewinds=0，state=playing 
+[PASS] A5 cascade   E: items 3->2->1->0->0 | freeze 0.0->5.0(tick)->4.5 | E@0 toast='没有道具：消行会掉落道具' 冰冻期间 tick 方块 y 0->0
+
+== B) order（甜蜜订单）专项：消 4 行完成订单 → R 回滚 → 重放仍能完成 ==
+[PASS] B1 order 落竖 I 消 4 行：lines=4 order_done=1 order_score=500 order_streak=1 game_over=False 
+[PASS] B2 order 按 R 后：rewinds=2 棋盘回滚=True 订单状态回滚=True（done=0 score=0 streak=0 cards同=True） 
+   B2 附注：R 后 score=36（=硬降距离分 18*2，快照在 hard_drop 加分之后拍，core.py:409→411）
+[PASS] B3 order 倒流后重放同一块：仍能完成订单 done=1 score=500                      
+[PASS] B4 order R 到 0：2→1(无toast) →R@1无快照 toast='还没有可以倒流的落子' →落子→R→0 →落子→R toast='时间倒流次数用完了（每局 3 次）' 不回滚=True 
+[PASS] B5 order E@0：toast='没有道具：消行会掉落道具' 不崩 state=playing             
+[PASS] B6 order R@0 连按 100 次：0.0000s 不卡死/不死循环 rewinds=0               
+
+== C) cascade（连锁崩塌）专项：2 层连锁 → R 回滚 → 重放再触发 ==
+[PASS] C1 cascade 落 O 触发连锁：chain=2 rows=1 lines=2 best=2 score=2140   
+[PASS] C2 cascade 按 R：rewinds=2 棋盘回滚=True chain=0 rows=0 best=0 lines=0 
+   C2 附注：R 后 score=40（=硬降距离分 20*2，同 B2 说明）
+[PASS] C3 cascade 倒流后重放同一块：chain=2 rows=1 lines=2（与首次一致）              
+[PASS] C4 cascade R 到 0：2→1(无toast) →R@1无快照 toast='还没有可以倒流的落子' →落子→R→0 →落子→R toast='时间倒流次数用完了（每局 3 次）' 不回滚=True 
+[PASS] C5 cascade E@0：toast='没有道具：消行会掉落道具' 不崩 state=playing           
+
+=== 11 模式 R/E 实测结果表 ===
+| 模式 | 按R前 rewinds_left | 按R后 rewinds_left | 棋盘回滚 | 按E前 items | 按E后 items | freeze_timer |
+|---|---|---|---|---|---|---|
+| marathon | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| sprint | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| battle | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| zen | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| daily | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| surge | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| combo | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| blitz | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| dungeon | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| order | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+| cascade | 3 | 3→2→1→0 | 是 | 3 | 3→2→1→0 | 5.0 |
+
+== D) exe 时间戳对比 ==
+   main.py                     94848 B  2026-12-23 20:20:33
+   core.py                     55235 B  2026-12-23 20:24:15
+   dist\CandyTetris.exe     29033500 B (27.69 MB)  2026-12-23 20:31:59
+   dist\CandyTetris_old.exe 29016060 B (27.67 MB)  2026-12-23 13:16:10
+[PASS] D1 exe(20:31) 晚于 main.py 与 core.py 的最后修改                       exe-main=686s exe-core=464s
+[PASS] D2 exe 大小 ~29.0 MB 量级（27.69 MB）且旧版 exe 仍在（13:16）               
+
+=== 汇总：共 79 项，PASS 79，FAIL 0 ===
+RE 11-MODE VERIFY: ALL PASS
+
+--- STDERR ---

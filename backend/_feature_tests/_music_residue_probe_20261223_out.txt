@@ -1,0 +1,82 @@
+==============================================================================
+俄罗斯方块 · 「后台一直有音乐在响」残留路径排查探针  (2026-12-23)
+==============================================================================
+
+--- A. 存档现状 ---
+项目 savedata/save.json : settings.music_on = True
+[PASS] 项目 savedata/save.json → music_on 存在且为 true（默认开着）
+exe 自己的 dist/savedata/save.json : 有 music_on 键? False → '<缺失>'（缺失时按默认 True）
+[PASS] exe 自己的存档里没有 music_on 键（老格式）→ exe 启动时默认按「开」处理
+
+--- B. 启动（存档 music_on=True）---
+audio.ok=True  settings.music_on=True  bgm 声道数=1  _bgm_playing=True
+[PASS] 启动后 BGM 真的在播（声道数 1）
+
+--- C. 主菜单按 M 键 ---
+按 M 后: music_on=False  声道数=0  toast='音乐：已关闭（BGM 已停）'
+[PASS] 主菜单按 M → music_on=False，BGM 声道数 0
+[PASS] 按 M 关掉后立即落盘：save.json 里 music_on=false
+再按 M 后: music_on=True  声道数=1
+[PASS] 再按 M → 开，BGM 声道数 1
+
+--- D. 设置页「音乐开/关（BGM）」开关 ---
+[PASS] 设置页画出了音乐开关那一行（Rect(670,298,480,56) 在 buttons 里）
+点一下: music_on=False  声道数=0
+[PASS] 设置页点开关 → music_on=False，BGM 声道数 0
+[PASS] 设置页关掉也立即落盘 music_on=false
+
+--- E. 关掉后「重启」（新建 App）---
+新 App: music_on=False  声道数=0  _bgm_playing=False
+[PASS] 重启后不响（声道数 0）
+
+--- F. 退出路径：post QUIT → app.run() 走完 ---
+准备：music_on=True  声道数=1
+run() 返回后: running=False  mixer.get_init()=None  声道数=<error: mixer not initialized>
+[PASS] 退出后 mixer 已 deinit（pygame.mixer.get_init() is None）
+[PASS] running=False（主循环已退出）
+
+--- G. 只调 audio.close()（不 pygame.quit）---
+App 启动后: 声道数=1  mixer.get_init()=(44100, -16, 2)
+audio.close() 后: 声道数=0  mixer.get_init()=(44100, -16, 2)  _bgm_playing=True
+[PASS] audio.close() → BGM 声道数 0（bgm.stop 生效）
+[PASS] audio.close() 只 stop 了 bgm，没有 mixer.quit（mixer 仍 init）
+再 pygame.quit() 后: mixer.get_init()=None
+[PASS] 再 pygame.quit() → mixer deinit
+
+--- H. 直接 pygame.quit()（不 audio.close）---
+App 启动后: 声道数=1
+pygame.quit() 后: mixer.get_init()=None
+[PASS] 不调 audio.close、只 pygame.quit() 也能把 mixer 关掉
+
+--- I. 失焦 / 最小化 ---
+投递 WINDOWFOCUSLOST / WINDOWMINIMIZED 后: 声道数=1  _bgm_playing=True  running=True
+[PASS] 失焦 / 最小化后 BGM 照常播（声道数仍 1，无人处理焦点事件）
+
+--- J. 对局中按 M ---
+对局中按 M: 前 (True, 1) → 后 (True, 1)
+[PASS] 对局中按 M 不生效（M 只在主菜单 state=='menu' 才处理）
+
+--- K. 20:31 的 exe 是否带 M 键开关 ---
+CandyTetris.exe: 内嵌 main 代码对象含 music_on=True  toggle_music=True  apply_music_state=True  toggle_setting=True
+[PASS] 20:31 exe 内嵌 main 含 music_on / toggle_music / apply_music_state
+[PASS] 20:31 exe 内嵌 main 含设置页开关文案「音乐开/关（BGM）」与停播 toast 文案
+exe main 代码签名 84f9654fd23e7663…  当前 main.py 编译签名 84f9654fd23e7663…  一致=True
+[PASS] 20:31 exe 内嵌 main 与当前 main.py 源码编译结果完全一致（含 20:20 的 M 键改动）
+exe 内嵌 audio.close co_names = ('ok', 'bgm', 'stop', 'Exception')
+[PASS] exe 内嵌 audio 模块与当前 audio.py 一致（close 里只有 bgm.stop、无 mixer.quit）
+
+--- L. 旧 exe（CandyTetris_old.exe, 13:16）---
+old exe: music_on=False  toggle_music=False
+[PASS] 旧 exe（13:16）没有 music_on 开关（有人在 dist 里双击它会一直响）
+
+--- M. 旧 exe 的 storage.load() 会丢掉 music_on 键 ---
+旧 storage.load() 读 {music_on: False} → 结果里有 music_on 吗: False | settings keys = ['keys', 'music', 'sfx', 'shake', 'vpad', 'name', 'skin', 'rewind', 'ghost', 'powerups', 'beat', 'events', 'coach']
+[PASS] 旧 exe 的 storage.load() 不认 music_on（读出来就没了；旧版一旦存盘 → 新 exe 再读就回默认 True）
+
+--- N. 当前有没有残留的 CandyTetris.exe 进程 ---
+tasklist 含 candy/tetris 的行数 = 0
+[PASS] 当前没有残留的 CandyTetris.exe 进程
+
+==============================================================================
+ALL PASS
+==============================================================================
