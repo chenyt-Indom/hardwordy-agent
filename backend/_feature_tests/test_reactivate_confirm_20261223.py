@@ -22,6 +22,10 @@ from backend import subagent as sa             # noqa: E402
 from backend import deepseek_client as ds      # noqa: E402
 
 _R = []
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 
 def check(name, cond, detail=""):

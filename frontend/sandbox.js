@@ -2284,6 +2284,15 @@
     // ★ 2026-12-31（用户报：中层领导卡在「spawn_subagents · 进行中」看不出在等谁）：
     //   等待态只更新卡片上的「状态 / 在等什么」，不往步骤里塞（否则每 15 秒多出一步）
     if (u.state === "wait") {
+      // ★ 2026-12-23（用户要求）：上级已做决策（resolved）→ 之前标红的失败/被中止卡片
+      //   也要翻成正常色，并把「决策是什么」写在卡片上（不许标红完就没人管）。
+      if (u.resolved) {
+        s.state = "wait"; s.error = ""; s._resolved = 1;
+        s._wait = String(u.wait_for || u.text || "").slice(0, 80);
+        s._doing = String(u.text || "").slice(0, 120);
+        renderSubs(tl); renderDock(tl); updateMiniState(tl); kick();
+        return;
+      }
       // 已经完成 / 失败的卡片不许被迟到的 wait 事件翻回「等待中」
       if (s.state === "done" || s.state === "error") return;
       s.state = "wait";

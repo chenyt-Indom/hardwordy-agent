@@ -1017,6 +1017,9 @@ def respond(text: str, mentions=None, all_active: bool = False) -> list:
         try:
             from . import subagent as _sa_br
             _sa_br.boss_reply_async([n for n in out if n != "主智能体"], text)
+            # ★ 2026-12-23（用户要求）：@ 了主智能体也一样 —— 不能只回「收到！这条我接下。」
+            if "主智能体" in out:
+                _sa_br.main_boss_reply_async(text)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room boss_reply_async 失败", exc_info=True)
     return out

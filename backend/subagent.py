@@ -170,8 +170,9 @@ def auto_wrap_leads(specs, size="medium"):
                     "把它们派成 tier=\"member\" 的组员（每人写清 task / role / deliverable；"
                     "可按你的理解拆细或合并，但主智能体的要求一条都不能漏）。\n"
                     "【第二步】派完就**直接开工**（组内没分歧就不用开会；真要统一口径 / 有争议再 "
-                    "meet_subagents）；谁交差就立刻验收，不合格就用 add_work 打回——打回时**只列有问题的那几处**，"
-                    "让它局部修补、其余保持原样（不要整份推倒重来）。\n"
+                    "meet_subagents）；谁交差就立刻验收 —— 不合格**别一上来就打回**：先读懂内容和方向，"
+                    "能自己小改（措辞 / 补数据 / 调结构）就自己操刀改好；实在救不回来才用 add_work 打回，"
+                    "打回时**只列有问题的那几处**，让它局部修补、其余保持原样（不要整份推倒重来）。\n"
                     "【第三步】全组验收通过后，把本组结论汇总成一段交给主智能体。\n\n"
                     "【本组组员任务清单（主智能体原话）】\n%s" % (gid, len(bk), "\n".join(lines)))
             if shared:
@@ -865,6 +866,92 @@ def _llm_say(system_prompt: str, user_text: str, max_tokens: int = 320) -> str:
         return ""
 
 
+@_utag("sub-aux")
+def _llm_full(system_prompt: str, user_text: str, max_tokens: int = 1600) -> str:
+    """和 _llm_say 一样问一次云端模型，但**不截断**（上级亲自操刀改稿要用全文）。"""
+    key = _auto_key()
+    if not key:
+        return ""
+    try:
+        from . import deepseek_client as _ds
+        acc = []
+        for _k, _v in _ds.chat_stream_with_tools(
+                [{"role": "user", "content": user_text}], _DEFAULT_MODEL, key, [],
+                lambda _n, _a: "（不需要调用工具）", max_rounds=1,
+                temperature=0.3, max_tokens=max_tokens, thinking=False,
+                system_prompt=system_prompt):
+            if _k == "content" and _v:
+                acc.append(str(_v))
+        return "".join(acc).strip()
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent _llm_full 失败", exc_info=True)
+        return ""
+
+
+_TRIAGE_SYS = (
+    "你是上级（主智能体）。下级交来的东西质量没过关（问题清单见下）。\n"
+    "**不许一上来就打回**：先读懂它的内容和方向，判断能不能自己小规模改好。\n"
+    "· 能改（措辞、补一句、调结构、改几处格式/数据）→ 第一行只写 ACTION: self_fix，"
+    "从第二行起给出**改好的完整内容**（只小改，别重写、别换方向、保留原结构）。\n"
+    "· 救不回来（方向错了 / 缺关键数据 / 编造）→ 第一行只写 ACTION: rework，"
+    "从第二行起写 2~4 条**具体要求**（要下级改哪几处、怎么改）。\n"
+    "不要解释、不要寒暄。"
+)
+
+
+def _leader_triage(hit, hit_issues, results, spec_by_key, by, room_fn, coord_fn):
+    """★ 2026-12-23（用户要求）：质量不过关**先由上级亲自下场操刀** —— 能自己小规模改好
+    就不打回（改完进下一轮复核）；实在救不回来才打回，并把上级的具体要求一起交给下级。
+    返回仍需要打回的 key 列表。"""
+    left = []
+    for k in list(hit):
+        try:
+            cur = str((results.get(k) or {}).get("answer") or "")
+            if len(cur) < 120:              # 没内容 / 太空 → 没法改，直接打回
+                left.append(k)
+                continue
+            iss = hit_issues.get(k) or []
+            _is = "\n".join(
+                "· %s%s" % (str(x.get("problem") or "-")[:200],
+                             (" → 建议：" + str(x.get("fix") or "")[:120]) if x.get("fix") else "")
+                for x in iss[:6]) or "· 质量不过关（未列明具体问题）"
+            _txt = _llm_full(_TRIAGE_SYS,
+                             "【问题清单】\n%s\n\n【下级交来的内容（底稿）】\n%s"
+                             % (_is, clip_text(cur, 6000)), max_tokens=1800)
+            if not _txt:
+                left.append(k)
+                continue
+            head, _, body = _txt.partition("\n")
+            _h = head.lower()
+            act = "self_fix" if "self_fix" in _h else ("rework" if "rework" in _h else "")
+            body = body.strip()
+            # 改完的内容太短（疑似被截断 / 敷衍）→ 当改不好，照样打回
+            if act == "self_fix" and len(body) >= max(80, int(len(cur) * 0.5)):
+                nm = (spec_by_key.get(k) or {}).get("name") or k
+                results[k]["answer"] = body
+                results[k]["leader_fixed"] = True
+                try:
+                    room_fn("主智能体", "协调",
+                            "上级亲自操刀（小改，不打回）：%s —— 按 %d 条问题自己改好了，其余保持原样"
+                            % (nm, len(iss)), kind="plan")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("_leader_triage 协作室消息失败", exc_info=True)
+                try:
+                    coord_fn("上级亲自操刀：%s 的交付已小改（不打回）→ 进下一轮复核" % nm, state="run")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("_leader_triage 协调事件失败", exc_info=True)
+            else:
+                if act == "rework" and body:
+                    hit_issues.setdefault(k, []).append(
+                        {"who": k, "problem": "上级研判：自己改不了，打回",
+                         "fix": clip_text(body, 400)})
+                left.append(k)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("_leader_triage 单项失败", exc_info=True)
+            left.append(k)
+    return left
+
+
 def boss_reply(name: str, text: str) -> str:
     """★ 2026-12-31（用户要求）：老板在协作室 @ 了「name」→ 另起一条**实质回应**。
 
@@ -884,9 +971,10 @@ def boss_reply(name: str, text: str) -> str:
                  "②你接下来具体怎么调整（1~3 个动作）"
                  "③若需要主智能体协调（补人 / 改分工 / 开会），另起一行写「需主智能体协调：…」。"
                  "不要 Markdown，不要客套。" % (nm, role))
-        ut = ("【老板说】%s\n【你的分工】%s\n【交付物】%s\n请回应。"
+        ut = ("【老板说】%s\n【你的分工】%s\n【交付物】%s\n【你现在在做】%s\n请回应。"
               % (tx, clip_text(m.get("task") or "-", 300),
-                 clip_text(m.get("deliverable") or "-", 120)))
+                 clip_text(m.get("deliverable") or "-", 120),
+                 clip_text(str(m.get("doing") or "（暂无）"), 120)))
         rep = _llm_say(sys_t, ut)
         if not rep:
             # ★ 2026-12-23（用户要求）：@ 了就必须**正面回应** —— LLM 失败也不能只回「收到！」敷衍
@@ -923,6 +1011,48 @@ def boss_reply_async(names, text: str) -> None:
             _spawn_child(boss_reply, (nm, text), label="回应老板:%s" % nm)
         except Exception:                                   # noqa: BLE001
             logger.debug("boss_reply_async 派生线程失败", exc_info=True)
+
+
+def _main_boss_reply(text: str) -> str:
+    """★ 2026-12-23（用户要求）：老板在协作室 @ 了**主智能体** → 主智能体必须**正面回应内容**，
+    不能只回一句「收到！这条我接下。」。写进协作室（kind=reply），前端「💡」那条就是它。"""
+    tx = clip_text(text, 600)
+    if not tx:
+        return ""
+    try:
+        from . import collab_room as _cr
+        st = []
+        try:
+            for m in (_cr.team() or []):
+                nm = str(m.get("name") or "")
+                if not nm or nm == "主智能体":
+                    continue
+                st.append("%s（%s｜%s）" % (nm, m.get("role") or "成员",
+                                            clip_text(str(m.get("doing") or m.get("task") or "待机"), 60)))
+        except Exception:                                   # noqa: BLE001
+            logger.debug("_main_boss_reply 取在岗失败", exc_info=True)
+        sys_t = ("你是主智能体（协调员），老板在协作室 @ 了你。"
+                 "请用 2~4 句话（≤220 字）**直接回答老板说的内容**："
+                 "① 你对这条要求的理解 ② 你接下来怎么做（自己做什么 / 派谁做什么）"
+                 "③ 有需要老板确认的就明确问一句。不要客套、不要 Markdown、不要复述原话。")
+        ut = "【老板说】%s\n【当前在岗】%s" % (tx, "；".join(st[:8]) or "只有我")
+        rep = _llm_say(sys_t, ut, max_tokens=420)
+        if not rep:
+            rep = ("老板，你这条我收到了：%s —— 我按它来安排：该派活的立刻派、"
+                   "该自己做的我自己做，主对话里给你完整答复。" % clip_text(tx, 80))
+        _cr.post("主智能体", "协调", rep, kind="reply", to="老板")
+        return rep
+    except Exception:                                       # noqa: BLE001
+        logger.debug("_main_boss_reply 失败", exc_info=True)
+        return ""
+
+
+def main_boss_reply_async(text: str) -> None:
+    """老板 @ 主智能体 → 后台线程另起一条实质回应（不阻塞接口）。"""
+    try:
+        _spawn_child(_main_boss_reply, (text,), label="主智能体回应老板")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("main_boss_reply_async 派生线程失败", exc_info=True)
 
 
 _STALL_SOFT: dict = {}      # ★ 2026-12-23：卡死「软处理」记账 nm -> 上次发「重新安排」指令的时间
@@ -1783,6 +1913,33 @@ def react_pending() -> dict:
         return {}
 
 
+def _decide_card(names, text, ui_events=None) -> None:
+    """★ 2026-12-23（用户要求）：上级已经决策 → 把前端那张「标红（失败 / 被中止）」的卡
+    改成正常色并写清决策（state=wait + resolved=True；前端见 resolved 会覆盖 error 态）。"""
+    try:
+        bd = _STAFF.get("board") or {}
+        by = {}
+        for _sid, _v in list(bd.items()):
+            _n = str((_v or {}).get("name") or "")
+            if _n:
+                by[_n] = _sid
+        for _n in (names or []):
+            _n = str(_n or "").strip()
+            _sid = by.get(_n)
+            if not _sid:
+                continue
+            ev = {"type": "subagent", "id": _sid, "name": _n, "state": "wait",
+                  "wait_for": clip_text(text, 120), "text": clip_text(text, 200),
+                  "resolved": True}
+            try:
+                if isinstance(ui_events, list):
+                    ui_events.append(ev)
+            except Exception:                               # noqa: BLE001
+                logger.debug("_decide_card 追加事件失败", exc_info=True)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("_decide_card 失败", exc_info=True)
+
+
 def _reactivate_line(names, why: str = "已停下") -> str:
     """停下之后给主智能体的「再确认一次」硬要求（工具结果里直接甩给它，当场就要定）。"""
     ns = [str(n).strip() for n in (names or []) if str(n).strip()]
@@ -1821,6 +1978,7 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             logger.debug("patrol standby 置待机失败", exc_info=True)
     if _sbd:
         lines.append("· 已置待机（上级判定不需要它干活了）：" + "、".join(_sbd))
+        _decide_card(_sbd, "上级决策：已置待机（任务完成，待机中）", ui_events)
         _react_pending_add(_sbd, "已置待机")
         lines.append(_reactivate_line(_sbd, "已置待机"))
     # ★ 2026-12-23（用户要求）：**主智能体主动控制任意子智能体** —— abort=[名字…] 立刻中止它
@@ -1854,6 +2012,7 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
         try:
             member_activity_set(_nm, doing=_REACT_DONE_TXT, state="standby", wait_for="")
             _react_pending_clear([_nm])
+            _decide_card([_nm], "上级决策：当前任务已完成，不需要再次激活", ui_events)
             _nrd.append(_nm)
             try:
                 from . import collab_room as _cr_nr
@@ -1955,6 +2114,18 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             lines.append("· 非 done 条目：" + "；".join(
                 "%s=%s" % (v.get("name") or v.get("id") or "?", v.get("state") or "?")
                 for v in _nd[:10]))
+        # ★ 2026-12-23（用户要求）：标红（失败 / 被中止）的卡片不许晾着 —— 巡视时直接催上级决策
+        try:
+            _pend = react_pending()
+            _un = [str(v.get("name") or v.get("id") or "?") for v in bd.values()
+                   if isinstance(v, dict) and str(v.get("state") or "") == "error"
+                   and str(v.get("name") or "") in _pend]
+            if _un:
+                lines.append("· ⚠ 标红（失败 / 被中止）还没处理：" + "、".join(_un[:8]) +
+                             " → 立刻决策：要它继续就 add_work 重派；不要就写明"
+                             "「当前任务已完成，不需要再次激活」+ patrol_subagents(no_reactivate=[…])")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("patrol 标红未处理列表失败", exc_info=True)
     with _STAFF_LOCK:
         _ld = [dict(v, name=k) for k, v in _LOADS.items()]
         _al = [a for a in _ALERTS if not a.get("handled")]
@@ -4471,7 +4642,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                       "把任务清单里的活派成 tier=\"member\" 的组员（每组 ≤%d 人，只能派本组）；"
                       "派完再调 **meet_subagents** 开一轮组内会（对齐口径 / 验收标准）。"
                       % GROUP_MEMBER_MAX)
-            pl.append("· 【中层领导 · 过程】谁交差就立刻验收：不合格 → add_work 打回重做；"
+            pl.append("· 【中层领导 · 过程】谁交差就立刻验收 —— **别一上来就打回**：先读懂内容和方向，"
+                      "能自己小改（改几处措辞 / 补数据 / 调结构）就**亲自操刀改好**，改完告诉对方改了哪几处；"
+                      "实在救不回来才 add_work 打回（只列有问题的那几处、要求微调）；"
                       "要改要求 → revise_subagent；缺人就 add_work 加派。"
                       "全组过了再把结论汇总成一段交给主智能体（别只回「已派活」）。")
             pl.append("· 【中层领导 · 你同时是本组的监督员 + 质检员】边生产边查：组员一交差就"
@@ -5431,6 +5604,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             if not hit:
                 break
             _by = "质检员终检" if rvres.get("_qc") else "监督员"
+            # ★ 2026-12-23（用户要求）：质量不过关**不许一上来就打回** —— 上级先读懂内容与方向，
+            #   能自己小规模改好就亲自操刀改（改完不打回、进下一轮复核）；救不回来才打回。
+            try:
+                hit = _leader_triage(hit, hit_issues, results, spec_by_key, _by, _room, _coord)
+            except Exception:                               # noqa: BLE001
+                logger.debug("leader_triage 失败", exc_info=True)
+            if not hit:
+                continue                                    # 全由上级自己改好了 → 不打回
             # ★ 2026-12-21：主智能体实时协调 —— 质检打回后决定谁重做
             try:
                 _coord("%s不通过（%d 处问题）→ 打回重做：%s"
@@ -5693,15 +5874,34 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-30：中止了就别再往时间线 / 协作室写「收尾」（这一轮已经不归它了）
     if not _aborted:
         try:
+            # ★ 2026-12-23（用户要求）：异常停下（失败 / 被中止）不许就这么标红晾着 ——
+            #   上级立刻接手：卡片改成「上级决策中」（正常色 + 写清在等什么），并登记待确认，
+            #   等主智能体给出决策（add_work 重派 / 换人 / 自己补做 / 明确收尾）再落定。
+            _failn = [str(r.get("name") or "?") for r in results_list
+                      if r.get("state") != "done"]
+            _dec_txt = ("；⚠ 异常停下 %d 位（%s）→ 上级已接手决策：重新派活 / 换人 / 自己补做 / 明确收尾"
+                        % (len(_failn), "、".join(_failn[:6]))) if _failn else ""
+            if _failn:
+                _react_pending_add(_failn, "异常停下（失败/被中止）")
+                try:
+                    parts.append("⚠【上级必须立刻决策】以下员工异常停下：%s —— "
+                                 "① 需要继续 → 立刻 add_work 重派（或换人重派）；"
+                                 "② 不需要 → 回复里写明「<名字>：当前任务已完成，不需要再次激活」"
+                                 "并 patrol_subagents(no_reactivate=[...]) 留痕；"
+                                 "③ 自己能补就自己补。不许搁着不管。"
+                                 % "、".join(_failn[:6]))
+                except Exception:                           # noqa: BLE001
+                    logger.debug("异常停下决策提示追加失败", exc_info=True)
             _coord("收尾：成功 %d / 失败 %d，用时 %.1fs%s"
                    % (n_ok, n_err, dur_ms / 1000.0,
-                      ("；监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
-                                            else "未通过")) if review_log else ""
+                      (("；监督员：%s" % ("通过" if (review_log and review_log[-1].get("pass"))
+                                              else "未通过")) if review_log else "")
                       + (("；质检员：%s" % ("通过" if all(x.get("pass") for x in _QC_LOG)
-                                           else "不通过 %d 处"
-                                                % sum(len(x.get("issues") or []) for x in _QC_LOG)))
-                         if _QC_LOG else "")),
-                   state="done" if not n_err else "error")
+                                         else "不通过 %d 处"
+                                              % sum(len(x.get("issues") or []) for x in _QC_LOG)))
+                         if _QC_LOG else "")
+                      + _dec_txt),
+                   state="wait" if _failn else "done")
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 收尾协调事件发送失败", exc_info=True)
         try:
