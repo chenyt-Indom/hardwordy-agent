@@ -887,7 +887,14 @@ def boss_reply(name: str, text: str) -> str:
         ut = ("【老板说】%s\n【你的分工】%s\n【交付物】%s\n请回应。"
               % (tx, clip_text(m.get("task") or "-", 300),
                  clip_text(m.get("deliverable") or "-", 120)))
-        rep = _llm_say(sys_t, ut) or "收到，我按老板这条要求调整做法。"
+        rep = _llm_say(sys_t, ut)
+        if not rep:
+            # ★ 2026-12-23（用户要求）：@ 了就必须**正面回应** —— LLM 失败也不能只回「收到！」敷衍
+            _st = clip_text(m.get("doing") or "", 60)
+            rep = ("老板，你 @ 我这条我看到了：%s —— 我的分工是「%s」%s；"
+                   "我接下来按你这条要求调整并回话。"
+                   % (clip_text(tx, 80), clip_text(m.get("task") or "-", 60),
+                      ("，现在：" + _st) if _st else ""))
         _cr.post(nm, role, rep, kind="reply", to="老板", color=str(m.get("color") or ""))
         if ("需主智能体协调" in rep) or ("主智能体" in rep and "协调" in rep):
             _w = {"t": time.time(),
@@ -918,6 +925,104 @@ def boss_reply_async(names, text: str) -> None:
             logger.debug("boss_reply_async 派生线程失败", exc_info=True)
 
 
+_STALL_SOFT: dict = {}      # ★ 2026-12-23：卡死「软处理」记账 nm -> 上次发「重新安排」指令的时间
+
+
+def _stall_peer_check(nm: str, now: float | None = None) -> dict:
+    """★ 2026-12-23（用户要求）：判「卡死」之前先**看其他智能体**确认 ——
+    组员干得久 → 领导一直在等，不是卡死。
+
+    ★ 2026-12-24（用户要求）：**光看自己的下属不够** —— 还要看其他智能体（跨组 / 同组）：
+      · 该员工自己在 wait，wait_for 里点名的人还在干 → 在等，不是卡死；
+      · 队伍里别的智能体还在干（团队仍在推进）且它是在等人的角色（有下属 / 在 wait）
+        → 不判死，继续等。
+    返回：
+      · {"verdict": "waiting", "busy": [...], "subs": [...]} → 还在等 → 调用方**继续等**（刷新时间戳）；
+      · {"verdict": "idle", "busy": [], "subs": [...]} → 没有还在干的人 → 调用方走「软处理」
+        （让它停下当前步骤 / 重新安排），**不**把它整条命中止。
+    """
+    now = time.time() if now is None else float(now)
+    out = {"verdict": "idle", "busy": [], "subs": [], "others": [], "why": ""}
+    try:
+        from . import collab_room as _cr
+        team = _cr.team() or []
+        roster = _cr.roster() or []
+    except Exception:                                       # noqa: BLE001
+        return out
+    subs = []
+    for m in roster:
+        try:
+            if str(m.get("lead") or "") == nm:
+                s = str(m.get("name") or "")
+                if s and s != nm and s not in subs:
+                    subs.append(s)
+        except Exception:                                   # noqa: BLE001
+            continue
+    out["subs"] = subs
+    try:
+        bd = _STAFF.get("board") or {}
+        byname = {str(v.get("name") or ""): v for v in list(bd.values())
+                  if isinstance(v, dict) and v.get("name")}
+    except Exception:                                       # noqa: BLE001
+        byname = {}
+    tmap = {str(m.get("name") or ""): m for m in team}
+    my_b = byname.get(nm) or {}
+    my_t = tmap.get(nm) or {}
+    my_state = str(my_b.get("state") or my_t.get("state") or "")
+
+    def _busy(x: str) -> bool:
+        """这位智能体还在干活吗（state 不是收尾态、时间戳新鲜）。"""
+        v = byname.get(x) or {}
+        tm = tmap.get(x) or {}
+        st = str(v.get("state") or tm.get("state") or "")
+        if st in ("done", "error", "standby"):
+            return False
+        last = float(v.get("t") or 0) or float(tm.get("doing_at") or 0)
+        return bool(last and (now - last) < _STALL_SEC)
+
+    for s in subs:
+        if _busy(s) and s not in out["busy"]:
+            out["busy"].append(s)
+    # 它自己在等的人（组员 / 跨组 / 上级都算）还在干 → 在等，不是卡死
+    if not out["busy"] and my_state == "wait":
+        wf = str(my_b.get("wait_for") or my_t.get("wait_for") or "")
+        for x in list(tmap) + list(byname):
+            if x and x != nm and x in wf and _busy(x) and x not in out["busy"]:
+                out["busy"].append(x)
+    # 其他智能体（不分组的）还在干 → 团队仍在推进 → 继续等（不是卡死）
+    if not out["busy"]:
+        for x in list(tmap):
+            if x and x not in (nm, "主智能体") and _busy(x) and x not in out["others"]:
+                out["others"].append(x)
+    if out["busy"]:
+        out["verdict"] = "waiting"
+        out["why"] = "组员 / 它在等的人还在干"
+    elif out["others"] and (subs or my_state == "wait"):
+        out["verdict"] = "waiting"
+        out["why"] = "其他智能体还在干：%s" % "、".join(out["others"][:3])
+    return out
+
+
+def _stall_soft_hint(nm: str, idle: int) -> str:
+    """「软处理」指令：不把它整条命中止，而是让它停下当前步骤、重新安排任务。"""
+    return ("你已 %d 秒没有新进展 → 不要继续卡着：立刻停止当前步骤，"
+            "① 已完成的马上汇总交差；② 没做完的说清卡在哪（report_blocker）；"
+            "③ 把剩下的任务重新安排一下（能简化就简化）。" % int(idle))
+
+
+def _stall_reassign_hint(nm: str, idle: int) -> str:
+    """★ 2026-12-24（用户要求）：**不中止子智能体** —— 改成「停止当前任务 + 重新安排」。
+
+    第一次软处理它没响应 → 再下一条更明确的：停掉手上这一步，改任务 / 重排剩余活。
+    与 _stall_soft_hint 的区别：明确说「你没有被中止」，并把「改任务」摆到第一位。
+    """
+    return ("你已 %d 秒没有新进展 —— **你没有被中止**，但不要卡在这一步："
+            "① 立刻停止当前这个任务（别再等同一个东西 / 别再重试同一件事）；"
+            "② 能交差的先交差（已完成的立刻汇总）；"
+            "③ 把剩下的任务改一改重新安排：能拆就拆、能换做法就换、能删就删；"
+            "④ 确实做不了就 report_blocker 说清卡在哪。" % int(idle))
+
+
 def _patrol_once() -> str:
     """自动巡视一次：进度板 / 告警 / 停住的员工 → 写协作室 + 给员工发帮助指令。"""
     now = time.time()
@@ -941,35 +1046,79 @@ def _patrol_once() -> str:
         run_n += 1
         nm = str(v.get("name") or v.get("id") or "?")
         idle = now - float(v.get("t") or now)
-        # ★ 2026-12-23（用户要求）：**自动发现卡死并主动中止** —— 超过 _STALL_SEC 没进展
-        #   → 置中止标记（should_stop 会让它当场停手）+ 告警；主智能体在 patrol 里能看到。
-        # ★ 2026-12-23（复核员指出）：宽限与 wait 循环（4720）对齐，多等 60 秒再动手。
+        # ★ 2026-12-23（用户要求）：**自动发现卡死** —— 超过 _STALL_SEC 没进展。
+        #   ★ 2026-12-24（用户要求）：**不中止子智能体** ——
+        #     ① 先看其他智能体（_stall_peer_check）：组员 / 它在等的人 / 其他智能体还在干
+        #        → 它在等，不是卡死 → 继续等；
+        #     ② 没有还在干的人 → 「软处理」：停当前步骤 + 重新安排（发指令），仍不中止；
+        #     ③ 60 秒后还不响应 → 再发「停止当前任务 + 重新安排」指令（最多 2 次）；
+        #     ④ 仍不动 → 只发告警让主智能体确认（改派 / 换人 / 继续等），**不中止**。
         if idle > _STALL_SEC + 60 and not is_aborted(nm) \
-                and _PATROL["helped"].get("stall:" + nm, 0) < now - 300:
+                and _PATROL["helped"].get("stall:" + nm, 0) < now - 120:
             _PATROL["helped"]["stall:" + nm] = now
-            try:
-                abort_subagent(nm, "已 %d 秒没有任何进展（自动巡视判定卡死）" % int(idle))
-                with _STAFF_LOCK:
-                    _ALERTS.append({"t": now, "who": nm,
-                                    "text": "卡死：%d 秒无进展 → 自动巡视已中止" % int(idle),
-                                    "handled": False})
-                _react_pending_add([nm], "卡死被自动中止")
-                actions.append("⚠ 「%s」卡死 %d 秒 → 已自动中止 —— 立刻确认是否需要重新激活："
-                               "需要就 add_work 重派；不需要就 patrol_subagents(no_reactivate=[\"%s\"]) "
-                               "标注「当前任务已完成，不需要再次激活」" % (nm, int(idle), nm))
-            except Exception:                               # noqa: BLE001
-                logger.debug("自动中止卡死员工失败", exc_info=True)
+            _ev = _stall_peer_check(nm, now)
+            if _ev["verdict"] == "waiting":
+                _who_b = (_ev["busy"] or _ev.get("others") or [])[:3]
+                try:
+                    with _STAFF_LOCK:
+                        for _bv in list((_STAFF.get("board") or {}).values()):
+                            if isinstance(_bv, dict) and str(_bv.get("name") or "") == nm:
+                                _bv["t"] = now
+                    member_activity_set(nm,
+                                        doing="等待中：%s 仍在干活（已等 %d 秒）"
+                                              % ("、".join(_who_b) or "-", int(idle)),
+                                        state="wait",
+                                        wait_for="等 " + ("、".join(_who_b) or "-") + " 交差")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("卡死旁证→继续等 写状态失败", exc_info=True)
+                actions.append("「%s」%d 秒无新进展，但 %s 还在干 → 不是卡死，继续等"
+                               % (nm, int(idle), "、".join(_who_b) or "-"))
+                continue
+            # 没有还在干的人 → 先「软处理」：停当前步骤、重新安排（不中止）
+            _soft_t = float(_STALL_SOFT.get(nm) or 0)
+            if _soft_t and float(v.get("t") or 0) > _soft_t:
+                _STALL_SOFT.pop(nm, None)      # 软指令之后有进展 → 本轮重新算
+                _STALL_SOFT.pop("n:" + nm, None)
+                _STALL_SOFT.pop("alert:" + nm, None)
+                _soft_t = 0
+            if not _soft_t:
+                _STALL_SOFT[nm] = now
+                push_directive(nm, _stall_soft_hint(nm, int(idle)))
+                actions.append("「%s」%d 秒无新进展（组员都已结束）→ 已让它停止当前步骤、"
+                               "重新安排/收尾（不直接中止）" % (nm, int(idle)))
+                continue
+            if now - _soft_t < 60:
+                continue                        # 软指令刚发出去，等它响应（60 秒）
+            # ★ 2026-12-24（用户要求）：重排指令（停当前任务 + 重新安排），最多 2 次，**不中止**
+            _n_r = int(_STALL_SOFT.get("n:" + nm) or 0)
+            if _n_r < 2:
+                _STALL_SOFT["n:" + nm] = _n_r + 1
+                _STALL_SOFT[nm] = now
+                push_directive(nm, _stall_reassign_hint(nm, int(idle)))
+                actions.append("「%s」%d 秒无新进展 → 已让它停止当前任务、重新安排"
+                               "（第 %d 次重排；不中止，继续等）" % (nm, int(idle), _n_r + 1))
+                continue
+            # 重排 2 次仍不动 → 只告警（**不中止**），交主智能体确认
+            if _STALL_SOFT.get("alert:" + nm) != _n_r:
+                _STALL_SOFT["alert:" + nm] = _n_r
+                try:
+                    with _STAFF_LOCK:
+                        _ALERTS.append({"t": now, "who": nm,
+                                        "text": "「%s」%d 秒无进展、已重排 2 次仍不动 → 未中止，"
+                                                "请主智能体确认：改派 / 换人 / 继续等"
+                                                % (nm, int(idle)),
+                                        "handled": False})
+                    actions.append("⚠ 「%s」%d 秒无进展、已重排 2 次仍不动 → 未中止，"
+                                   "请主智能体确认要不要改派" % (nm, int(idle)))
+                except Exception:                           # noqa: BLE001
+                    logger.debug("卡死重排告警写入失败", exc_info=True)
             continue
         if idle > 240 and _PATROL["helped"].get(nm, 0) < now - 300:
             _PATROL["helped"][nm] = now
-            adv = _llm_say(
-                "你是主智能体，正在巡视子智能体。员工「%s」（%s）已经 %d 秒没有新进展，"
-                "当前状态：%s。请给出一句具体、可执行的帮助或指示（≤100 字，不要客套）。"
-                % (nm, v.get("role") or "成员", int(idle), st),
-                "【它的任务】%s\n【它最近一步】%s\n请给出帮助 / 指示。"
-                % (clip_text(v.get("task") or "-", 200),
-                   clip_text(v.get("last") or "-", 120)), max_tokens=200)
-            adv = adv or "卡住就先 report_blocker 说清卡点；需要资料用 tell_peer 找同伴要。"
+            # ★ 2026-12-23（用户要求：token 太贵）：巡视帮助改成**模板句** ——
+            #   原来每次巡视都给停住的员工单独调一次 LLM（每天上千次）。模板同样可执行。
+            adv = ("你已停了一会儿 → 先 report_blocker 说清卡在哪；需要资料用 tell_peer 找同伴要；"
+                   "能交差就先把已完成的汇总交差。")
             push_directive(nm, "主智能体巡视发现你停了一会儿 → " + clip_text(adv, 300))
             actions.append("给「%s」发了帮助指令：%s" % (nm, clip_text(adv, 100)))
     for a in alerts:
@@ -1755,9 +1904,10 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             if _idle2 >= _STALL_SEC:
                 _stall.append((str(_v.get("name") or _v.get("id") or "?"), int(_idle2)))
         if _stall:
-            lines.append("· ⚠ 疑似卡死（超过 %d 秒无进展）：%s —— 立刻处理："
-                         "patrol_subagents(abort=[名字]) 中止后 add_work 重派，"
-                         "或 tell_subagent 给指示。" % (
+            lines.append("· ⚠ 超过 %d 秒没新进展：%s —— 先别急着 abort："
+                         "① 先看它是不是在等组员（组员还在干 = 在等，不是卡死 → 继续等）；"
+                         "② 不是 → 先 tell_subagent 让它停止当前步骤、重新安排/收尾；"
+                         "③ 还不理才 patrol_subagents(abort=[名字]) 重派。" % (
                              _STALL_SEC,
                              "；".join("%s（%d 秒）" % x for x in _stall)))
     except Exception:                                       # noqa: BLE001
@@ -4510,7 +4660,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             "truncated": bool(_trunc),
         }
 
-    _SUB_RETRY = 2          # ★ 2026-12-21（用户要求放宽）：失败自动重试 1 次 → 2 次（共最多 3 次尝试）
+    _SUB_RETRY = 1          # ★ 2026-12-23（用户要求：省 token）：重试 2 次 → 1 次（共最多 2 次尝试）
 
     def _worker(spec, extra=""):
         """跑一个子智能体：失败自动重试 _SUB_RETRY 次。"""
@@ -4756,18 +4906,52 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     _idle = _now - _last
                     if _idle < _STALL_SEC:
                         continue
-                    if not is_aborted(_nm):
-                        abort_subagent(_nm, "已 %d 秒没有任何进展（疑似卡死）" % int(_idle))
-                        notes.append("「%s」已 %d 秒无进展 → 已发中止，等它停手"
-                                     % (_nm, int(_idle)))
-                        _coord("⚠ 「%s」已 %d 秒无进展 → 已中止它，等它停手（不耽误其他任务）"
-                               % (_nm, int(_idle)), state="error")
+                    # ★ 2026-12-23（用户要求）：判卡死前先**看其他智能体** ——
+                    #   它的组员还在干 = 它在等组员，不是卡死 → 继续等（刷新它自己的时间戳）。
+                    _ev2 = _stall_peer_check(_nm, _now)
+                    if _ev2["verdict"] == "waiting":
+                        with lock:
+                            _cb3 = board.get(_sid)
+                            if isinstance(_cb3, dict):
+                                _cb3["t"] = _now
                         continue
-                    if _idle < _STALL_SEC + 60:
-                        continue              # 给 should_stop 一个 60 秒生效窗口
-                    # 宽限也过了还不回 → 摘掉，记 timeout 结果，主循环继续
+                    # ★ 没有还在干的组员 → 先「软处理」：让它停下当前步骤、重新安排/收尾，
+                    #   不直接把子智能体整条命中止；给 120 秒响应窗口，还不动才中止。
+                    _soft_t = float(_STALL_SOFT.get(_nm) or 0)
+                    if _soft_t and _last > _soft_t:
+                        _STALL_SOFT.pop(_nm, None)    # 软指令之后有进展 → 本轮重新算
+                        _STALL_SOFT.pop("n:" + _nm, None)
+                        _soft_t = 0
+                    if not _soft_t:
+                        _STALL_SOFT[_nm] = _now
+                        try:
+                            push_directive(_nm, _stall_soft_hint(_nm, int(_idle)))
+                        except Exception:                       # noqa: BLE001
+                            logger.debug("卡死软处理指令写入失败", exc_info=True)
+                        notes.append("「%s」%d 秒无进展 → 已让它停止当前步骤、重新安排/收尾"
+                                     "（不直接中止，给 60 秒响应）" % (_nm, int(_idle)))
+                        continue
+                    if _now - _soft_t < 60:
+                        continue              # 软指令刚发出去，等它响应（60 秒）
+                    # ★ 2026-12-24（用户要求）：**不中止子智能体** —— 再下一条「停止当前任务 +
+                    #   重新安排」指令（最多 2 次），然后继续等它。
+                    _n_r = int(_STALL_SOFT.get("n:" + _nm) or 0)
+                    if _n_r < 2 and not is_aborted(_nm):
+                        _STALL_SOFT["n:" + _nm] = _n_r + 1
+                        _STALL_SOFT[_nm] = _now
+                        try:
+                            push_directive(_nm, _stall_reassign_hint(_nm, int(_idle)))
+                        except Exception:                       # noqa: BLE001
+                            logger.debug("卡死重排指令写入失败", exc_info=True)
+                        notes.append("「%s」%d 秒无进展 → 已让它停止当前任务、重新安排"
+                                     "（第 %d 次重排；不中止，继续等）"
+                                     % (_nm, int(_idle), _n_r + 1))
+                        continue
+                    # 重排 2 次仍不动 → 不再等它（**不中止它**），记 timeout，主循环跑剩下的；
+                    # 它之后自己交差，结果仍会写回 board。
                     futures.pop(_f, None)
-                    _err = "卡死超时：%d 秒无进展，已中止（不再等它）" % int(_idle)
+                    _err = ("等待超时：%d 秒无进展、已重排 2 次未响应（未中止它，可改派）"
+                            % int(_idle))
                     results[_sp.get("key")] = {
                         "id": _sid, "name": _nm, "key": _sp.get("key"),
                         "state": "timeout", "task": _sp.get("task") or "",
@@ -4780,19 +4964,22 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     with lock:
                         _b2 = board.get(_sid) or {"id": _sid, "name": _nm}
                         _b2.update({"state": "error", "t": _now, "error": _err,
-                                    "last": "卡死超时，已中止"})
+                                    "last": "等待超时（未中止）"})
                         board[_sid] = _b2
-                    notes.append("「%s」卡死（%d 秒无进展）→ 已中止并跳过（结果按超时记）"
+                    notes.append("「%s」%d 秒无进展 → 已 2 次重排未响应，不再等它（未中止）"
                                  % (_nm, int(_idle)))
-                    _coord("⚠ 「%s」卡死 %d 秒 → 已中止并跳过；要重派请 add_work"
-                           % (_nm, int(_idle)), state="error")
+                    _coord("⚠ 「%s」%d 秒无进展 → 已 2 次重排未响应，不再等它"
+                           "（未中止，可 add_work 改派）" % (_nm, int(_idle)), state="error")
                     _room("主智能体", "协调",
-                          "⚠ 发现「%s」卡死（%d 秒无进展）→ 已中止、跳过它继续跑剩下的；"
-                          "要重派就 add_work。" % (_nm, int(_idle)), kind="msg")
+                          "⚠ 「%s」%d 秒无进展、已 2 次重排未响应 → 先跳过它跑剩下的"
+                          "（**没有中止它**，它交差仍会写回）；要改派请 add_work。"
+                          % (_nm, int(_idle)), kind="msg")
                     try:
                         with _STAFF_LOCK:
                             _ALERTS.append({"t": _now, "who": _nm,
-                                            "text": "卡死 %d 秒无进展 → 已自动中止" % int(_idle),
+                                            "text": "「%s」%d 秒无进展、已重排 2 次仍不动 → 未中止，"
+                                                    "请确认：改派 / 换人 / 继续等"
+                                                    % (_nm, int(_idle)),
                                             "handled": False})
                     except Exception:                       # noqa: BLE001
                         logger.debug("卡死告警写入失败", exc_info=True)
@@ -5386,7 +5573,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         results_list.append(r)
 
     dur_ms = int((time.time() - t_all) * 1000)
-    n_err = sum(1 for r in results_list if r.get("state") == "error")
+    n_err = sum(1 for r in results_list if r.get("state") in ("error", "timeout"))
     n_ok = len(results_list) - n_err
     n_retry = sum(1 for r in results_list if r.get("retried"))
     n_rev = sum(1 for r in results_list if r.get("revised"))
@@ -5444,7 +5631,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             tag += "｜重试过"
         if r.get("truncated"):
             tag += "｜被轮次上限截断（结论可能不完整）"
-        if r["state"] == "error":
+        if r["state"] == "timeout":
+            parts.append("\n■ %s（等待超时%s）\n  任务：%s\n  错误：%s"
+                         % (r["name"], tag, clip_text(r["task"], 160),
+                            clip_text(r.get("error") or "卡死超时，已中止", 300)))
+        elif r["state"] == "error":
             parts.append("\n■ %s（失败%s）\n  任务：%s\n  错误：%s"
                          % (r["name"], tag, clip_text(r["task"], 160),
                             clip_text(r["error"], 300)))

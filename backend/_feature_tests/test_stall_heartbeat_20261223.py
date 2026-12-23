@@ -216,7 +216,7 @@ check("B3 等待期间 t 被刷新过（末次采样 > 首次采样 + 5s）",
 # ============================================================ C
 print()
 print("=" * 70)
-print("【C】真卡死仍被中止（批次隔离：清中止标记 / 清巡视冷却 / 全新 board + 全新员工名）")
+print("【C】真卡住不中止、只重排 2 次后超时跳过（批次隔离：清中止标记 / 清巡视冷却 / 全新 board + 全新员工名）")
 print("=" * 70)
 
 sa.clear_abort()                                       # 清掉 A 段残留的中止标记
@@ -233,7 +233,7 @@ cr.upsert_member("组长Y", role="中层领导", task="等组员", gen=cr.room_g
 evs2, lives2 = [], []
 ctx2 = _mk_lead_ctx(board2, evs2, lives2, "lead-2", "组长Y")
 
-HANG = 100      # _STALL_SEC(20) + 60 宽限 = 80 → 100 秒足够走完「中止 + 60s 宽限 + 摘掉」
+HANG = 320      # 2026-12-24 改：不中止 —— 软处理(60s)+重排×2(各60s)=20+180=200 → 320 秒足够走完「超时跳过」
 ds.chat_stream_with_tools = _fake({"正常组员": 4}, hang_name="卡死组员", hang_sec=HANG)
 
 t1 = time.time()
@@ -248,9 +248,14 @@ print("OUT>>>", out2[:700].replace("\n", " | "))
 print("is_aborted: 卡死组员=%s 组长Y=%s 正常组员=%s" % (
     sa.is_aborted("卡死组员"), sa.is_aborted("组长Y"), sa.is_aborted("正常组员")))
 
-check("C1 真卡死组员被中止（is_aborted(卡死组员)==True）", sa.is_aborted("卡死组员") is True)
-check("C2 结果含 timeout / 卡死超时", ("timeout" in out2) or ("卡死超时" in out2),
-      [x for x in out2.split("\n") if "卡死" in x or "timeout" in x][:2])
+check("C1 卡住组员**没有被中止**（is_aborted(卡死组员)==False）",
+      sa.is_aborted("卡死组员") is False)
+check("C2 结果含「等待超时」（不再等它，但没中止）",
+      ("等待超时" in out2) or ("timeout" in out2),
+      [x for x in out2.split("\n") if "超时" in x or "timeout" in x][:2])
+check("C2b 发过「停止当前任务、重新安排」指令（重排）",
+      ("重新安排" in out2) or ("重排" in out2),
+      [x for x in out2.split("\n") if "重排" in x or "重新安排" in x][:2])
 check("C3 正常组员照常交差（没被连坐）", "结论正常组员：正常干活查到 4 条真实数据" in out2)
 check("C4 组长Y 没被误判卡死", sa.is_aborted("组长Y") is False)
 check("C5 宽限段跑完（elapsed > _STALL_SEC+60）", elapsed2 > sa._STALL_SEC + 60,

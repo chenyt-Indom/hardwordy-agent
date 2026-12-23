@@ -646,6 +646,32 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
             logger.debug("silent-except", exc_info=True)
 
 
+def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4):
+    """★ 2026-12-23（用户要求：token 太贵）：上下文超预算时把**较早的工具输出**压缩。
+
+    只压 content、不删消息（保住 tool_call_id 的对应关系）；最近 _keep_tail 条工具结果
+    原样保留。返回省下的字符数。预算内不动。
+    """
+    _tot = sum(len(str(m.get("content") or "")) for m in _ms)
+    if _tot <= _budget:
+        return 0
+    _idxs = [i for i, m in enumerate(_ms) if m.get("role") == "tool"]
+    _cut = 0
+    _tail = set(_idxs[-_keep_tail:]) if _keep_tail else set()
+    for i in _idxs:
+        if i in _tail:
+            continue
+        _c = str(_ms[i].get("content") or "")
+        if len(_c) > 1200:
+            _new = _c[:600] + ("\n…（早期工具输出已压缩，原 %d 字）" % len(_c))
+            _ms[i]["content"] = _new
+            _cut += len(_c) - len(_new)
+            _tot -= len(_c) - len(_new)
+            if _tot <= _budget * 0.7:
+                break
+    return _cut
+
+
 def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                            tools: list[dict], tool_executor,
                            max_rounds: int = 120,
@@ -720,6 +746,11 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     _think_on = bool(thinking)
 
     for rnd in range(max_rounds):
+        if rnd:
+            try:
+                slim_tool_msgs(msgs)
+            except Exception:                               # noqa: BLE001
+                logger.debug("上下文压缩失败", exc_info=True)
         # ★ 2026-11-23：**用户点了「■ 终止」就立刻停** —— 云端通道原来完全没接终止，
         #   /api/chat/stop 只对本地通道有效，这条流照样跑到完（用户看到"点了没停"，
         #   而且还在继续烧 API 费用）。

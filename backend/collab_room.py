@@ -981,6 +981,15 @@ def respond(text: str, mentions=None, all_active: bool = False) -> list:
                     out.append(nm)
                 continue
             if known and nm not in known:
+                # ★ 2026-12-23（用户要求）：@ 了谁都必须有回应，不能不理睬 ——
+                #   名字不在名册 → 主智能体当场说明（不静默跳过）。
+                try:
+                    post("主智能体", "协调",
+                         "老板 @ 的「%s」不在员工名册里 —— 没找到这个智能体。"
+                         "你是想 @ 别的名字，还是要新招一位叫「%s」的？" % (nm, nm),
+                         kind="msg", to="老板")
+                except Exception:                           # noqa: BLE001
+                    logger.debug("collab_room @未知名回应失败", exc_info=True)
                 continue
             add_active(nm)                      # 被老板点名 → 招进来
             if nm not in out:
