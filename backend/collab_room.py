@@ -2224,12 +2224,40 @@ def meeting_list(open_only: bool = False) -> list:
 
 
 def meeting_join(mid: str, who: str) -> bool:
-    """★ 2026-12-22：主智能体（或别的员工）加入一场进行中的会议。已散会 → False。"""
+    """★ 2026-12-22：主智能体（或别的员工）加入一场进行中的会议。已散会 → False。
+
+    ★ 2026-12-23 修（复核员 P1）：中途加入后**重算 cross_group 并回写** ——
+      原来只在 meeting_start 时按当时的 participants 算一次，中途拉别的组的人进来
+      就永远不带「🔀 跨组」，跨组开会也照样看不到。
+    """
     m = _MEETINGS.get(mid)
     if not m or m.get("state") != "open" or not str(who or "").strip():
         return False
     if who not in m["participants"] and who != m.get("host"):
         m["participants"].append(who)
+    try:
+        if not m.get("cross_group"):
+            _gm = {}
+            for _x in (team() or []):
+                _gm[str(_x.get("name") or "")] = str(_x.get("group") or "").strip()
+            _gs = set()
+            for _p in list(m.get("participants") or []) + [m.get("host") or ""]:
+                _g = _gm.get(str(_p) or "", "")
+                if _g and _g != "指挥":        # 主智能体的「指挥」不算一个组
+                    _gs.add(_g)
+            if len(_gs) > 1:
+                m["cross_group"] = True
+                post("主智能体", "主持人",
+                     "🔀 本场会议已标为【跨组会议】（有其它组成员加入）",
+                     kind="meeting",
+                     meta={"meeting_id": mid, "topic": m.get("topic") or "",
+                           "participants": list(m.get("participants") or []),
+                           "state": m.get("state") or "open",
+                           "round": m.get("round") or 1,
+                           "max_rounds": m.get("max_rounds") or 1,
+                           "cross_group": True})
+    except Exception:                                       # noqa: BLE001
+        pass
     return True
 
 

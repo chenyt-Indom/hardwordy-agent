@@ -329,7 +329,8 @@
           ".sbx-rm-stby{font-size:9px;color:#94a3b8;margin-left:2px;white-space:nowrap}",
          ".sbx-rm-eid{color:#0369a1;font-weight:700}",
          ".sbx-rm-ava{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;background:#6366f1;color:#fff;font-size:11px;font-weight:700;flex:none}",
-          ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
+           ".sbx-room-meets{flex:none;max-height:34%;overflow:auto;padding:2px 0 6px}",
+           ".sbx-room-msgs{flex:1 1 auto;min-height:80px;overflow:auto;padding:8px 2px}",
           ".sbx-rm-more{text-align:center;padding:2px 0 8px}",
          ".sbx-rm-msg{display:flex;gap:6px;margin-bottom:8px;align-items:flex-start}",
          ".sbx-rm-msg.me{flex-direction:row-reverse}",
@@ -2836,6 +2837,8 @@
         '<div class="sbx-rg-list"></div>' +
         '<div class="sbx-rg-detail" hidden>' +
           '<div class="sbx-room-mem"></div>' +
+          // ★ 2026-12-23（用户要求：跨群看不到跨组开会）：组详情里的会议记录（含跨组会议）
+          '<div class="sbx-room-meets"></div>' +
           '<div class="sbx-room-msgs"></div>' +
         '</div>' +
         // ★ 2026-12-23：待发送卡片（和主输入框共用同一份队列：可堆叠 / 折叠 / 拖动 / 改了立刻转达）
@@ -2856,6 +2859,7 @@
       list: host.querySelector(".sbx-rg-list"),
       detail: host.querySelector(".sbx-rg-detail"),
       mem: host.querySelector(".sbx-room-mem"),
+      meets: host.querySelector(".sbx-room-meets"),
       msgs: host.querySelector(".sbx-room-msgs"),
       atts: host.querySelector(".sbx-room-atts"),
       inRow: host.querySelector(".sbx-room-in"),
@@ -3046,6 +3050,7 @@
   function _roomPull(host, force) {
     var now = Date.now();
     if (!force && (now - _roomPullAt) < 800) return;
+    if (!force && document.hidden) return;      // ★ 2026-12-23：页面在后台就不拉（省无效请求）
     _roomPullAt = now;
     // ★ 2026-12-31（用户报：协作室消息随推移消失）：一次取 1000 条（原来 200 条 → 老消息很快被挤出窗口）；
     //   更早的用「⏬ 载入更早消息」按钮往前翻页（/api/sandbox/room?before=）
@@ -3256,11 +3261,14 @@
   }
   // ★ 2026-12-23（用户要求）：会议记录面板 —— 从任务开始到现在的大小会议都留记录，
   //   点开能看详情（目标 / 参会 / 轮次 / 是否达成一致 / 会议是否成功 / 结论）
-  function _roomMeetRecHtml(host) {
-    var ms = host._roomMeetings || [];
+  // ★ 2026-12-23（用户要求：跨群看不到跨组开会）—— 支持传入「筛过的会议列表」，
+  //   组详情里也渲染与本组相关的会议（含跨组会议，带 🔀 跨组 标记）。
+  function _roomMeetRecHtml(host, msIn, openN) {
+    var ms = msIn || host._roomMeetings || [];
+    var _open = (typeof openN === "number") ? openN : (host._meetingsOpen || 0);
     if (!ms.length) return "";
     var h = '<details class="sbx-meet sbx-mrec"><summary class="sbx-meet-sum">🗒 会议记录 ' +
-            ms.length + ' 场 · 进行中 ' + (host._meetingsOpen || 0) + ' 场' +
+            ms.length + ' 场 · 进行中 ' + _open + ' 场' +
             '<span class="sbx-meet-n">点开看详情</span></summary><div class="sbx-meet-body">';
     for (var i = 0; i < ms.length && i < 30; i++) {
       var m = ms[i] || {};
@@ -3329,15 +3337,48 @@
   function _roomRender(host, items) {
     var e = _roomEls(host);
     _roomRenderGroups(host);
+    var _meetRel = null;      // ★ 2026-12-23（用户要求：跨群看不到跨组开会）：组详情相关会议 id 表
     if (host._roomGid) {
       // 组详情：只显示本组成员的消息（老板消息都显示）
       var _g = _roomGroupOf(host, host._roomGid);
       var _names = {};
       if (_g) for (var _gi = 0; _gi < (_g.members || []).length; _gi++) _names[(_g.members[_gi] || {}).name] = 1;
+      // 本组参与的会议 + 全部跨组会议 → 组详情顶部也显示「会议记录」
+      var _relMs = [], _relIds = {};
+      var _allM = host._roomMeetings || [];
+      for (var _mi2 = 0; _mi2 < _allM.length; _mi2++) {
+        var _mm2 = _allM[_mi2] || {};
+        var _pl2 = [_mm2.host || ""].concat(_mm2.participants || []);
+        var _hit2 = !!_mm2.cross_group;
+        for (var _pi2 = 0; _pi2 < _pl2.length; _pi2++) {
+          if (_names[_pl2[_pi2]]) { _hit2 = true; break; }
+        }
+        if (_hit2) { _relMs.push(_mm2); _relIds[_mm2.id] = 1; }
+      }
+      _meetRel = _relIds;
+      if (e.meets) {
+        var _openRel = 0;
+        for (var _oi2 = 0; _oi2 < _relMs.length; _oi2++) {
+          if (_relMs[_oi2].state === "open") _openRel++;
+        }
+        // ★ 2026-12-23（复核员指出）：内容没变就别重写 innerHTML —— 否则 1.5 秒轮询会把
+        //   用户点开的 <details> 会议记录每轮都折叠回去。
+        var _mh = _roomMeetRecHtml(host, _relMs, _openRel);
+        if (e.meets._html !== _mh) {
+          e.meets._html = _mh;
+          e.meets.innerHTML = _mh;
+        }
+      }
       items = (items || []).filter(function (m) {
         // ★ 2026-12-23（用户要求）：组详情里也要能看到**跨组交流**的消息（带 🔀 跨组）
-        return m && (m.sender === "老板" || _names[m.sender] || (m.meta && m.meta.cross_group));
+        // 本组参与的会议 / 跨组会议的发言（meeting_id 命中）也要显示
+        var _mid2 = m && m.meta && m.meta.meeting_id;
+        return m && (m.sender === "老板" || _names[m.sender] || (m.meta && m.meta.cross_group)
+                     || (_mid2 && _meetRel && _meetRel[_mid2]));
       });
+    } else if (e.meets) {
+      e.meets._html = "";
+      e.meets.innerHTML = "";
     }
     // ★ 2026-12-31（用户报：消息随推移消失）：往前翻页载入的更早消息（host._roomOlder）拼在最前面，
     //   按 id 去重（质检指出：原写法点「载入更早消息」后要等下一轮 1.5s 轮询才显示 → 现在点了立刻显示）
@@ -3359,7 +3400,10 @@
       var _nx = {};
       if (_gx) for (var _gxi = 0; _gxi < (_gx.members || []).length; _gxi++) _nx[(_gx.members[_gxi] || {}).name] = 1;
       items = items.filter(function (m) {
-        return m && (m.sender === "老板" || _nx[m.sender] || (m.meta && m.meta.cross_group));
+        // ★ 2026-12-23：本组参与的会议 / 跨组会议的发言（meeting_id 命中）也放行
+        var _mid3 = m && m.meta && m.meta.meeting_id;
+        return m && (m.sender === "老板" || _nx[m.sender] || (m.meta && m.meta.cross_group)
+                     || (_mid3 && _meetRel && _meetRel[_mid3]));
       });
     }
     // ★ 2026-12-22：签名里带上正文长度 —— 流式消息 id 不变、内容在变长，必须据此重绘
@@ -3371,6 +3415,13 @@
     for (i = 0; i < actSig.length; i++) sig += "~" + (actSig[i] || "");
     // ★ 2026-12-23（分组调度）：分组 / 当前组 / 每人 doing·state 也算进签名（变化即重绘）
     sig += "#" + (host._roomGid || "");
+    // ★ 2026-12-23：会议进展（says / state）也计入签名 → 跨组会议有新发言时组详情会重绘
+    //   （组详情只看相关会议 _relMs；字段之间加分隔符，避免拼接撞车）
+    var _sigMs = (host._roomGid && _relMs) ? _relMs : (host._roomMeetings || []);
+    for (i = 0; i < _sigMs.length; i++) {
+      var _ms0 = _sigMs[i] || {};
+      sig += "&" + (_ms0.id || "") + "|" + (_ms0.says || 0) + "|" + (_ms0.state || "") + ";";
+    }
     var _gs = host._roomGroups || [];
     for (i = 0; i < _gs.length; i++) {
       var _g0 = _gs[i] || {};
