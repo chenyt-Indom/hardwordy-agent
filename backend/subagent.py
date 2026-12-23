@@ -558,17 +558,73 @@ def clear_abort(names=None) -> None:
         logger.debug("clear_abort 失败", exc_info=True)
 
 
+_DIR_SEQ = [0]                # ★ 2026-12-24：单调序号（收件箱游标按 seq 走 —— 时间戳会撞，seq 不会）
+
+
 def push_directive(name: str, text: str) -> dict:
     """记一条「主智能体调整了 X 的任务」指令（只对同名员工生效，只留最近 30 条）。"""
     nm = clip_text(name, 40)
     tx = clip_text(text, 400)
     if not nm or not tx:
         return {}
-    rec = {"t": time.time(), "name": nm, "text": tx}
     with _DIRECTIVE_LOCK:
+        _DIR_SEQ[0] += 1
+        rec = {"t": time.time(), "seq": _DIR_SEQ[0], "name": nm, "text": tx}
         _DIRECTIVES.append(rec)
-        del _DIRECTIVES[:-_DIRECTIVES_MAX]
+        # ★ 2026-12-24 修 P2（复核员提）：满了先丢「非主智能体」的旧指令，
+        #   别让别人的 directive 把发给主智能体的提醒挤掉。
+        while len(_DIRECTIVES) > _DIRECTIVES_MAX:
+            _drop = next((i for i, d in enumerate(_DIRECTIVES)
+                          if str(d.get("name") or "") != "主智能体"), 0)
+            _DIRECTIVES.pop(_drop)
     return rec
+
+
+# ★ 2026-12-24（用户要求：提醒必须真的送到主智能体手里）
+#   以前 push_directive("主智能体", …) 只写进 _DIRECTIVES，而 directives_since 只在子智能体里被调用
+#   → 主智能体根本没有读取通道，「X 已失败，等主智能体决定下一步」这条提醒永远送不到它手上。
+#   main_inbox_take()：给主智能体一个收件箱游标，工具返回时把没读过的一并带出来。
+_MAIN_INBOX_SEQ = [0]         # 已读到的 seq（按 seq 走，不按时间戳 —— 时间戳会撞）
+_MAIN_INBOX_LEFT = [0]        # 本次没读完还剩几条（下次返回会带上）
+_MAIN_INBOX_LOCK = threading.Lock()
+
+
+def main_inbox_take(limit: int = 6) -> list:
+    """取走「还没读过的、发给主智能体的 directive」。
+
+    ★ 2026-12-24 修 P1（复核员复现）：原来取的是**最后** limit 条、游标却推到最新
+      → 超过 limit 时前面那几条永久丢失。现在改成「按 seq 取最早的 limit 条，
+      游标只推到已取走那条」，剩下的下次再读（_MAIN_INBOX_LEFT 会提示还有几条）。
+    锁顺序：先 _MAIN_INBOX_LOCK 再 _DIRECTIVE_LOCK；push_directive / directives_since
+    只拿 _DIRECTIVE_LOCK → 不会反向获取，无死锁。
+    """
+    try:
+        with _MAIN_INBOX_LOCK:
+            with _DIRECTIVE_LOCK:
+                cand = [dict(d) for d in _DIRECTIVES
+                        if str(d.get("name") or "") == "主智能体"
+                        and int(d.get("seq") or 0) > int(_MAIN_INBOX_SEQ[0])]
+            cand.sort(key=lambda d: int(d.get("seq") or 0))
+            take = cand[:limit]
+            _MAIN_INBOX_LEFT[0] = max(0, len(cand) - len(take))
+            if take:
+                _MAIN_INBOX_SEQ[0] = int(take[-1].get("seq") or 0)
+        return take
+    except Exception:                                       # noqa: BLE001
+        return []
+
+
+def main_inbox_text(limit: int = 6) -> str:
+    """把主智能体收件箱拼成一段文本（附在工具返回末尾）。没有 → 空串。"""
+    items = main_inbox_take(limit)
+    if not items:
+        return ""
+    lines = ["", "📥 主智能体收件箱（还没处理的提醒 · 立刻处理，别只口头提一句）"]
+    for d in items:
+        lines.append("  · " + clip_text(str(d.get("text") or ""), 300))
+    if _MAIN_INBOX_LEFT[0] > 0:
+        lines.append("  （还有 %d 条没读 —— 下次工具返回会带上）" % _MAIN_INBOX_LEFT[0])
+    return "\n".join(lines)
 
 
 def directives_since(t0: float, name: str = "") -> list:
@@ -2191,6 +2247,9 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
         lines.append("· 已把未处理告警标记为「已处理」。")
     lines.append("下一步：有告警 / 负载偏高 → adjust_staff 增派或重分组；"
                  "有会 → meet_subagents 传 meeting_id 加入（可加发言 / 收尾）。")
+    _inb = main_inbox_text()      # ★ 2026-12-24：把「X 已失败，等主智能体决定」这类提醒真的送到主智能体
+    if _inb:
+        lines.append(_inb)
     return "\n".join(lines)
 
 
@@ -4341,7 +4400,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return out
 
     @_utag("subagent")
-    def _attempt(spec, extra="", attempt_no=1):
+    def _attempt(spec, extra="", attempt_no=1, notify=True):
         """跑一次（不重试）。返回 result dict。"""
         sid, name = spec["id"], spec["name"]
         role = spec.get("role") or ""
@@ -4823,17 +4882,18 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         # ★ 2026-12-23（用户要求 · 分组调度）：跑完不许「静默完事」—— 立刻标成「等上级决策」
         #   并给上级下一条 directive（上级 = roster 里的 lead，缺省主智能体），
         #   上级收到后要么 add_work 派新活，要么 patrol_subagents(standby=[名字]) 置待机。
-        try:
-            _sup = str((roster_entry_of(name) or {}).get("lead") or "主智能体").strip() or "主智能体"
-            _v = "失败" if err else "完成"
-            member_activity_set(name, doing="已%s，等 %s 决定下一步" % (_v, _sup),
-                                state="wait", wait_for="等 %s 决策" % _sup)
-            push_directive(_sup, "%s 已%s：%s。请立刻决定：需要重新激活就 add_work；"
-                                 "不需要就 patrol_subagents(standby=[\"%s\"], no_reactivate=[\"%s\"]) "
-                                 "置待机并标注「当前任务已完成，不需要再次激活」。"
-                           % (name, _v, clip_text(answer or err or "", 200), name, name))
-        except Exception:                                   # noqa: BLE001
-            logger.debug("subagent 完成→请示上级 失败", exc_info=True)
+        if notify:      # ★ 2026-12-24：还在自动重试途中先不通知上级（免得误报「已失败，等主智能体决定」）
+            try:
+                _sup = str((roster_entry_of(name) or {}).get("lead") or "主智能体").strip() or "主智能体"
+                _v = "失败" if err else "完成"
+                member_activity_set(name, doing="已%s，等 %s 决定下一步" % (_v, _sup),
+                                    state="wait", wait_for="等 %s 决策" % _sup)
+                push_directive(_sup, "%s 已%s：%s。请立刻决定：需要重新激活就 add_work；"
+                                     "不需要就 patrol_subagents(standby=[\"%s\"], no_reactivate=[\"%s\"]) "
+                                     "置待机并标注「当前任务已完成，不需要再次激活」。"
+                               % (name, _v, clip_text(answer or err or "", 200), name, name))
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 完成→请示上级 失败", exc_info=True)
 
         return {
             "id": sid, "name": name, "key": spec["key"], "state": ("error" if err else "done"),
@@ -4845,26 +4905,46 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             "truncated": bool(_trunc),
         }
 
-    _SUB_RETRY = 1          # ★ 2026-12-23（用户要求：省 token）：重试 2 次 → 1 次（共最多 2 次尝试）
+    _SUB_RETRY = 2          # ★ 2026-12-24（用户要求：失败必须自动把它重新拉起来）1 → 2（共最多 3 次尝试）
 
     def _worker(spec, extra=""):
-        """跑一个子智能体：失败自动重试 _SUB_RETRY 次。"""
-        res = _attempt(spec, extra=extra, attempt_no=1)
+        """跑一个子智能体：失败就自动把它重新拉起来（最多 _SUB_RETRY 次，带退避）。
+        最终定稿（成功或彻底失败）才通知上级一次 —— 重试途中不误报「已失败」。"""
+        res = _attempt(spec, extra=extra, attempt_no=1, notify=False)
         _att = 1
         while res["state"] == "error" and _att <= _SUB_RETRY:
             if _stop_for(spec["name"])():
-                return res      # ★ 已中止 / 被主智能体 abort / 被撤下 → 别重试了（再跑也是立刻中止）
+                break           # ★ 已中止 / 被主智能体 abort / 被撤下 → 别重试了（再跑也是立刻中止）
             _emit({"type": "subagent", "id": spec["id"], "name": spec["name"],
                    "state": "retry", "role": spec.get("role") or "",
                    "text": "失败，自动重试第 %d 次：" % _att + clip_text(res["error"], 120)})
+            try:
+                time.sleep(2.0 if _att == 1 else 5.0)   # 退避：让上游的超时 / 限流缓一下
+            except Exception:                           # noqa: BLE001
+                pass
             hint = ("【上一轮失败】%s\n请换一种做法（换个工具 / 换个关键词 / 简化步骤）重试，"
-                    "不要重复同样的动作。" % clip_text(res["error"], 200))
+                    "不要重复同样的动作；如果是超时 / 连接错误，把上一步的大输出压短、少调工具。"
+                    % clip_text(res["error"], 200))
             if extra:
                 hint = extra + "\n\n" + hint
             _att += 1
-            res = _attempt(spec, extra=hint, attempt_no=_att)
+            res = _attempt(spec, extra=hint, attempt_no=_att, notify=False)
             res["retried"] = True
             res["retries"] = _att - 1
+        # 定稿：写状态 + 通知上级（只通知这一次）
+        try:
+            _nm2 = spec["name"]
+            _sup = str((roster_entry_of(_nm2) or {}).get("lead") or "主智能体").strip() or "主智能体"
+            _v = "失败" if res.get("state") == "error" else "完成"
+            member_activity_set(_nm2, doing="已%s，等 %s 决定下一步" % (_v, _sup),
+                                state="wait", wait_for="等 %s 决策" % _sup)
+            push_directive(_sup, "%s 已%s：%s。请立刻决定：需要重新激活就 add_work；"
+                                 "不需要就 patrol_subagents(standby=[\"%s\"], no_reactivate=[\"%s\"]) "
+                                 "置待机并标注「当前任务已完成，不需要再次激活」。"
+                           % (_nm2, _v,
+                              clip_text(res.get("answer") or res.get("error") or "", 200), _nm2, _nm2))
+        except Exception:                               # noqa: BLE001
+            logger.debug("subagent 定稿→请示上级 失败", exc_info=True)
         return res
 
     # ---- DAG 调度：依赖满足就开跑，互不依赖的并行 ----
@@ -5972,4 +6052,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     pass
     except Exception:                                       # noqa: BLE001
         logger.debug("撤下自动派生员工失败", exc_info=True)
+    _inb2 = main_inbox_text()     # ★ 2026-12-24：主智能体收件箱（失败待处理 / 等决策的提醒）
+    if _inb2:
+        parts.append(_inb2)
     return "\n".join(parts)

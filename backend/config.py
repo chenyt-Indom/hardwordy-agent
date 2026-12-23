@@ -408,6 +408,15 @@ DEFAULT_CONFIG = {
     # 智能体跑脚本 / 做测试的时限（秒，30~1800）。默认 1200（20 分钟）——
     # 用户 2026-12-24：复核员跑验证脚本可能要 5 分钟甚至 20 分钟，60 秒就被强杀。
     "sub_run_timeout": 1200,
+    # ---------- DeepSeek 连接超时（秒）----------
+    # ★ 2026-12-24（中层领导·2组 报「连接 DeepSeek 失败：('Connection aborted.',
+    #   TimeoutError('The write operation timed out'))」）：requests 的 timeout 只有
+    #   (连接, 读/写) 两档 —— 写超时用的也是第二档。原来写死 (10, 300)：连接 10 秒偏紧
+    #   （本机 → api.deepseek.com 要过 CDN），读/写 300 秒太长（链路挂死要等 5 分钟才报错）。
+    #   统一调到 (15, 180)：既覆盖思考模型首字 30~120 秒的长等待，挂死时也能更快进重试。
+    #   由 subagent 调用 DeepSeek 前应用到 deepseek_client.TIMEOUT（见 subagent._attempt）。
+    "deepseek_connect_timeout": 15,
+    "deepseek_read_timeout": 180,
 }
 
 

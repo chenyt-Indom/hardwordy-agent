@@ -512,7 +512,10 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
     #   两条路径必须一致：550 换连接重试；连接类异常重试 2 次再放弃。
     resp = None
     last_exc = None
-    for _attempt in range(3):
+    # ★ 2026-12-24：和 with_tools 对齐 —— 纯对话这条路径也可能「写超时」
+    #   （消息长了 POST 体大）。同样给 5 次、超时前压上下文、退避递增。
+    _attempts = 5
+    for _attempt in range(_attempts):
         try:
             resp = _session().post(
                 f"{BASE}/chat/completions",
@@ -528,10 +531,17 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
             )
         except requests.RequestException as e:
             last_exc = e
-            if _attempt < 2:
-                # ★ 2026-12-23（提速）：0.4 → 0.1。连接类异常绝大多数是瞬时抖动，
-                #   0.4s 的等待直接串在首字之前；0.1s 足够让瞬时抖动过去。
-                time.sleep(0.1)
+            if _attempt < _attempts - 1:
+                _msg = str(e).lower()
+                if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in _msg \
+                        or "timeout" in _msg:
+                    _cut = slim_tool_msgs(messages, _budget=24000, _hard=True)
+                    logger.warning("[ds] 连接超时(第 %d 次)，已压上下文 -%d 字后重试",
+                                   _attempt + 1, _cut)
+                    time.sleep(0.4 + 0.8 * _attempt)
+                else:
+                    # ★ 2026-12-23（提速）：连接类异常绝大多数是瞬时抖动，0.1s 足够
+                    time.sleep(0.1)
                 continue
             # 注意：异常消息里可能带 URL（不含 Key，但万一有 header 回显也要打码）
             # 超时单独归类：调用方据此切 ollama 或把中间结果落盘续跑
@@ -543,7 +553,7 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
                 logger.debug("checkpoint save failed", exc_info=True)
             raise DeepSeekError(f"连接 DeepSeek 失败：{scrub(e)}",
                                 code=_code) from None
-        if resp.status_code == 550 and _attempt < 2:
+        if resp.status_code == 550 and _attempt < _attempts - 1:
             # 同 with_tools：本机会随机落到腾讯 EdgeOne CDN，它对大 POST 概率性
             # 回 550（Content-Length: 0）。换一条连接常常就落到真实服务器。
             try:
@@ -646,11 +656,15 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
             logger.debug("silent-except", exc_info=True)
 
 
-def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4):
+def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4, _hard=False):
     """★ 2026-12-23（用户要求：token 太贵）：上下文超预算时把**较早的工具输出**压缩。
 
     只压 content、不删消息（保住 tool_call_id 的对应关系）；最近 _keep_tail 条工具结果
     原样保留。返回省下的字符数。预算内不动。
+
+    ★ 2026-12-24：`_hard=True` 时**连尾部（最近几条）工具输出也压** —— 只有 1~4 条
+    工具结果但每条几十万字时，原来 keep_tail 会全部放过 → 请求体照样巨大 →
+    写超时重试还是失败（中层领导·2组 就是这么挂的）。只在超时重试路径用。
     """
     _tot = sum(len(str(m.get("content") or "")) for m in _ms)
     if _tot <= _budget:
@@ -669,6 +683,17 @@ def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4):
             _tot -= len(_c) - len(_new)
             if _tot <= _budget * 0.7:
                 break
+    if _hard and _tot > _budget:
+        # 尾部（最近几条）也太大 → 硬压一轮（只保留开头 600 字）
+        for i in _idxs:
+            _c = str(_ms[i].get("content") or "")
+            if len(_c) > 1500:
+                _new = _c[:600] + ("\n…（超时重试已压缩，原 %d 字）" % len(_c))
+                _ms[i]["content"] = _new
+                _cut += len(_c) - len(_new)
+                _tot -= len(_c) - len(_new)
+                if _tot <= _budget * 0.7:
+                    break
     return _cut
 
 
@@ -796,8 +821,25 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
         #   配合 main.py 里把工具集压到 ~18KB，3 次重试实测成功率 99%+。
         resp = None
         last_exc = None
-        for _attempt in range(3):
+        # ★ 2026-12-24 硬修（中层领导·2组 报
+        #   「连接 DeepSeek 失败：('Connection aborted.', TimeoutError('The write
+        #   operation timed out'))」）：
+        #   子智能体上下文大 → POST 体几百 KB → 弱网下**写超时**；原来只会原样重发
+        #   同一份大包 3 次（间隔 0.4s），三次全败就整轮报废、组长直接标「已失败」。
+        #   现在：① 请求体 >200KB 先压上下文再发；② 超时类异常**先压上下文再重试**；
+        #   ③ 重试 3→5 次、退避 0.4s→1.2s 递增（给链路恢复时间）。
+        _attempts = 5
+        for _attempt in range(_attempts):
             try:
+                # 用 data= 显式 UTF-8：json= 默认 ensure_ascii=True，
+                # 中文工具描述会被转义，请求体膨胀 1.6 倍（65KB→105KB）
+                _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
+                if len(_data) > 200_000:
+                    _cut0 = slim_tool_msgs(msgs, _budget=30000, _hard=True)
+                    if _cut0:
+                        _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
+                        logger.warning("[ds] 请求体 %d 字节偏大，已压上下文 -%d 字",
+                                       len(_data), _cut0)
                 resp = _session().post(
                     f"{BASE}/chat/completions",
                     headers={
@@ -805,19 +847,24 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                         "Content-Type": "application/json",
                         "Accept": "text/event-stream",
                     },
-                    # 用 data= 显式 UTF-8：json= 默认 ensure_ascii=True，
-                    # 中文工具描述会被转义，请求体膨胀 1.6 倍（65KB→105KB）
-                    data=json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8"),
+                    data=_data,
                     stream=True, timeout=TIMEOUT, proxies=NO_PROXY_MAP,
                 )
             except requests.RequestException as e:
                 last_exc = e
-                if _attempt < 2:
-                    time.sleep(0.4)
+                if _attempt < _attempts - 1:
+                    _msg = str(e).lower()
+                    if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in _msg \
+                            or "timeout" in _msg:
+                        # 超时 → 压上下文再重发（原样重发大包只会再超时一次）
+                        _cut = slim_tool_msgs(msgs, _budget=24000, _hard=True)
+                        logger.warning("[ds] 连接超时(第 %d 次)，已压上下文 -%d 字后重试",
+                                       _attempt + 1, _cut)
+                    time.sleep(0.4 + 0.8 * _attempt)
                     continue
                 raise DeepSeekError(f"连接 DeepSeek 失败：{scrub(e)}",
                                     code=_code_for_exc(e)) from None
-            if resp.status_code == 550 and _attempt < 2:
+            if resp.status_code == 550 and _attempt < _attempts - 1:
                 try:
                     resp.close()
                 except Exception:
