@@ -252,8 +252,18 @@ def _probe_hit(rel: str, needle: str):
     """
     p = os.path.join(_PROJECT_ROOT, rel.replace("/", os.sep))
     try:
-        with open(p, "r", encoding="utf-8", errors="ignore") as f:
-            return needle in f.read()
+        # ★ 2026-12-24 提速：同一份源码被 49 条教训的探针反复整份读取（0.64s/轮）。
+        #   按 mtime+size 缓存文本，文件没改就直接复用。
+        _st = os.stat(p)
+        _ck = (p, _st.st_mtime_ns, _st.st_size)
+        _txt = _FILE_TEXT_CACHE.get(_ck)
+        if _txt is None:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                _txt = f.read()
+            if len(_FILE_TEXT_CACHE) > 24:
+                _FILE_TEXT_CACHE.clear()
+            _FILE_TEXT_CACHE[_ck] = _txt
+        return needle in _txt
     except OSError as e:
         _note_silent(e)
         return None
@@ -293,7 +303,22 @@ def read_quality() -> dict:
         return dict(_READ_STATS)
 
 
+_JSONL_CACHE: dict = {}   # (abspath, mtime_ns, size) -> list[dict]
+_FILE_TEXT_CACHE: dict = {}   # (path, mtime_ns, size) -> str（_probe_hit 用）
+
+
 def _read_jsonl(p: str) -> list:
+    # ★ 2026-12-24 提速：chat 组装系统提示时 hint()->audit()->judge() 会对
+    #   同一批 jsonl（actlog / fail_attribution）反复读几十次（实测 0.64s/轮，
+    #   用户报「每次发对话都要等几秒」的主因之一）。文件没变就复用解析结果。
+    try:
+        _st = os.stat(p)
+        _ck = (os.path.abspath(p), _st.st_mtime_ns, _st.st_size)
+        _hit = _JSONL_CACHE.get(_ck)
+        if _hit is not None:
+            return list(_hit)
+    except OSError:
+        _ck = None
     out = []
     if not os.path.isfile(p):
         return out
@@ -330,6 +355,10 @@ def _read_jsonl(p: str) -> list:
     with _READ_LOCK:
         _READ_STATS["files"] += 1
         _READ_STATS["lines"] += len(out) + len(bad_lines)
+    if _ck is not None:
+        if len(_JSONL_CACHE) > 128:
+            _JSONL_CACHE.clear()
+        _JSONL_CACHE[_ck] = out
     return out
 
 

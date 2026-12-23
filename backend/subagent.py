@@ -4830,25 +4830,75 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
         try:
             from . import deepseek_client as _ds
-            for kind, val in _ds.chat_stream_with_tools(
-                    msgs, spec["model"], api_key,
-                    schemas_for((_lead_schemas if str(spec.get("tier") or "") == "lead"
-                                 else tool_schemas), spec["allow"]) + [_TELL_MAIN_SCHEMA, _MEET_SCHEMA,
-                                                               _TELL_PEER_SCHEMA,
-                                                               _PROPOSE_SCHEMA, _BLOCKER_SCHEMA], _exec,
-                    max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
-                    max_tokens=8192, thinking=True,
-                    system_prompt=sys_prompt,
-                    should_stop=_stop_for(name)):
-                if kind == "content":
-                    if val:
-                        acc.append(str(val))
-                elif kind == "thinking":
-                    if val:
-                        _thk["buf"] += str(val)
-                        _flush_think()
-                elif kind == "error":
-                    raise RuntimeError(str(val))
+            # ★ 2026-12-24 修（中层领导·2组 报「DeepSeekError: 连接 DeepSeek 失败：
+            #   ('Connection aborted.', TimeoutError('The write operation timed out'))」）：
+            #   ① 超时档位统一读 config（deepseek_connect_timeout / deepseek_read_timeout，
+            #      默认 15 / 180 秒）—— requests 的 timeout 只有 (连接, 读/写) 两档，
+            #      写超时用的也是第二档。
+            #   ② 连接/写超时都是「一个字都还没吐」的网络抖动：原来直接冒出去等 _worker 整轮
+            #      重来，重发的还是同一份大上下文（history + 任务原文），弱网下照样写超时。
+            #      现在原地重试 3 次（退避 1.5 / 3 / 6 秒），每重试一次把 msgs 缩一档
+            #      （先丢 history → 再截短任务原文）—— 请求体小了才发得出去。
+            #   已经吐过正文再断的（免得重复输出）不原地重试，仍交给 _worker 整轮重来。
+            try:
+                from . import config as _cfg_mod
+                _cfg_to = _cfg_mod.load_config() or {}
+                _ds_to = (max(3, int(_cfg_to.get("deepseek_connect_timeout") or 15)),
+                          max(30, int(_cfg_to.get("deepseek_read_timeout") or 180)))
+                if tuple(getattr(_ds, "TIMEOUT", ()) or ()) != _ds_to:
+                    _ds.TIMEOUT = _ds_to
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 应用 DeepSeek 超时配置失败", exc_info=True)
+            _ds_schema = schemas_for((_lead_schemas if str(spec.get("tier") or "") == "lead"
+                                      else tool_schemas), spec["allow"]) + [_TELL_MAIN_SCHEMA,
+                                                                            _MEET_SCHEMA,
+                                                                            _TELL_PEER_SCHEMA,
+                                                                            _PROPOSE_SCHEMA,
+                                                                            _BLOCKER_SCHEMA]
+            _net_keys = ("连接 DeepSeek 失败", "TimeoutError", "timed out", "Connection",
+                         "RemoteDisconnected", "ConnectionReset", "Max retries exceeded")
+            _msgs_try = msgs
+            _net_err = None
+            for _ntry in range(4):                          # 1 次正常 + 最多 3 次原地重试
+                try:
+                    for kind, val in _ds.chat_stream_with_tools(
+                            _msgs_try, spec["model"], api_key, _ds_schema, _exec,
+                            max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
+                            max_tokens=8192, thinking=True,
+                            system_prompt=sys_prompt,
+                            should_stop=_stop_for(name)):
+                        if kind == "content":
+                            if val:
+                                acc.append(str(val))
+                        elif kind == "thinking":
+                            if val:
+                                _thk["buf"] += str(val)
+                                _flush_think()
+                        elif kind == "error":
+                            raise RuntimeError(str(val))
+                    _net_err = None
+                    break
+                except Exception as _ne:                    # noqa: BLE001
+                    _nes = "%s: %s" % (type(_ne).__name__, str(_ne)[:300])
+                    if acc or _ntry >= 3 or not any(k in _nes for k in _net_keys):
+                        raise
+                    _net_err = _ne
+                    _wait = 1.5 * (2 ** _ntry)              # 1.5 → 3 → 6 秒退避
+                    logger.warning("[subagent] %s 连接/写超时（第 %d 次）：%s → %.1fs 后原地重试",
+                                   name, _ntry + 1, _nes, _wait)
+                    _emit({"type": "subagent", "id": sid, "name": name, "state": "retry",
+                           "role": role,
+                           "text": "连接超时，%.1fs 后原地重试（第 %d 次）" % (_wait, _ntry + 1)})
+                    try:
+                        time.sleep(_wait)
+                    except Exception:                       # noqa: BLE001
+                        pass
+                    if _ntry == 0:                          # 先丢历史上下文
+                        _msgs_try = [{"role": "user", "content": utxt}]
+                    else:                                   # 再截短任务原文
+                        _msgs_try = [{"role": "user", "content": clip_text(utxt, 4000)}]
+            if _net_err is not None:
+                raise _net_err
             _flush_think(True)
             # ★ 2026-12-30 修：被中止时（用户点停止 / 本轮被新任务取代）chat_stream_with_tools
             #   是**静默 return** 的 —— 原来这里照样把半截内容（甚至空内容）当「完成」交差，
