@@ -1416,6 +1416,16 @@ def active_brief(include_main: bool = False) -> str:
         _doing = str(m.get("doing") or "").strip()[:60]
         seg += "；组 %s｜上级 %s｜%s｜%s" % (
             _grp, _lead, _stxt, _doing or "正在干什么未写明")
+        # ★ 2026-12-23（用户要求）：停下后还没确认「是否需要重新激活」的 → 清单里直接标出来
+        if _st == "standby":
+            try:
+                from . import subagent as _sa_rp
+                if nm in (_sa_rp.react_pending() or {}):
+                    seg += ("｜⚠ 已停下待确认：需要重新激活→立刻 add_work；不需要→"
+                            "patrol_subagents(no_reactivate=[\"%s\"]) "
+                            "标注「当前任务已完成，不需要再次激活」" % nm)
+            except Exception:                               # noqa: BLE001
+                logger.debug("active_brief 读待确认名单失败", exc_info=True)
         if task:
             seg += "；分工：%s" % task[:80]
         if dl:

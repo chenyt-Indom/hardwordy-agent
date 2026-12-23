@@ -8363,7 +8363,12 @@ class _SystemPrompt:
                "★ **任务中随时微调**（用户要求）：发现方向偏了 / 交付物不对 / 有人做得更好 → 用 revise_subagent 改某人的 task / deliverable（在跑的人下一轮就收到新要求），用 add_work 给某人加活（单人也能派），用 prune_subagents 撤掉没用的人，必要时再招新人；不要硬着头皮等所有人做完再说。\n"
                "★ **积极开会、但别开没用的会**（用户要求）：用 meet_subagents 主动召集 1~N 个在岗员工开会（带议题、会上各自发言）。**必须开的 4 个节点**：① 一批结果回来、要定下一步之前 ② 要打回 / 返工之前 ③ 两人交付有冲突或口径不一致 ④ 收尾核对之前。**不该开的**：只有 1 个员工在岗、单一事实问答、进展顺利且没有分歧 —— 别为鸡毛蒜皮的小事开会；一次会只议一个议题，每人发言 ≤150 字，会完必须落到『谁去做什么』。\n",
                 "★ **巡视 + 调度（用户 2026-12-22 要求）**：① 主智能体要不断巡视所有子智能体（含监督员 / 质检员）—— 用 patrol_subagents 看全员状态、把关负载、未处理告警、进行中的会议；② 监督员是**统一岗位**（既监督计划环节也监督质量，统称「监督员」，不再分「质量类 / 计划类」两种监督员）；③ 监督员 / 质检员**不是 1:1 配** —— 数量由你自主规划（spawn 的 review.supervisors / review.qc 可指定，默认按工作量算、不 1:1），忙不过来就用 adjust_staff 增派或重新定编；④ 他们负载高 / 有想法会主动发告警或开会找你，你要第一时间响应（adjust_staff / revise_subagent / 开会）；⑤ 会议可以多轮（meet_subagents 传 rounds）、可以同时开多场、会议之间可互相转达（forward_to）、你可以用 meeting_id 加入正在进行的会（先看议程再决定是否调整）。\n",
-               # ★ 2026-12-21（用户要求）：前端顶栏【协同】开关关掉时 ——
+                "★ **子智能体停下之后必须再确认一次（用户 2026-12-23 要求）**：谁停下了（置待机 / 被中止 / 卡死被中止 / 交差后等决策）→ 你**必须立刻再确认**："
+                "① 还需要它继续干 → **立刻** add_work 重新激活（当场调工具，不许只口头说「待会派」）；"
+                "② 不需要 → **明确标注**「<名字>：当前任务已完成，不需要再次激活」（写进回复里），"
+                "并调 patrol_subagents(no_reactivate=[名字]) 留痕（自动巡视就不再催）。"
+                "patrol_subagents 输出里「⚠ 停下后待确认」列出的名字都要处理掉，不许晾着。\n",
+                # ★ 2026-12-21（用户要求）：前端顶栏【协同】开关关掉时 ——
                #   把规则写进系统提示：禁止派子智能体，全部由主智能体自己完成。
                ("" if bool(cfg.get("collab_enabled", True)) else
                 "\n⛔【本轮「协同」开关已被用户关闭】\n"
@@ -9011,7 +9016,10 @@ async def chat(req: ChatRequest,
                     "· **收尾时**（C 类）：回复里附「智能体分工报告」Markdown 表格"
                     "（名字｜角色｜这次发挥了什么作用｜详细分工），**不要生成文件**；"
                     "表格里的名字与人数必须跟上面这份清单**完全一致、不多不少**"
-                    "（含主智能体·协调 那一行；作用发挥得早的员工也要写上）。")
+                    "（含主智能体·协调 那一行；作用发挥得早的员工也要写上）。\n"
+                    "· ⚠ **停下后再确认（用户要求）**：清单里标「⚠ 已停下待确认」的员工 —— "
+                    "需要重新激活就**立刻** add_work；不需要就 patrol_subagents(no_reactivate=[名字]) "
+                    "标注「当前任务已完成，不需要再次激活」。")
             # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到（下一次调完工具就看到）
             # ★ 2026-12-31 补：这条只是「用户消息回声」→ for_main=False（不注入回主智能体，
             #   否则每轮会把用户原话当成「老板中途指令」重复注入一遍）
@@ -12795,7 +12803,10 @@ async def chat_deepseek(req: ChatRequest,
                     "· **收尾时**（C 类）：回复里附「智能体分工报告」Markdown 表格"
                     "（名字｜角色｜这次发挥了什么作用｜详细分工），**不要生成文件**；"
                     "表格里的名字与人数必须跟上面这份清单**完全一致、不多不少**"
-                    "（含主智能体·协调 那一行；作用发挥得早的员工也要写上）。")
+                    "（含主智能体·协调 那一行；作用发挥得早的员工也要写上）。\n"
+                    "· ⚠ **停下后再确认（用户要求）**：清单里标「⚠ 已停下待确认」的员工 —— "
+                    "需要重新激活就**立刻** add_work；不需要就 patrol_subagents(no_reactivate=[名字]) "
+                    "标注「当前任务已完成，不需要再次激活」。")
             # ★ 2026-12-22（用户要求）：用户随时发话 → 在岗子智能体「偷听」到
             # ★ 2026-12-31 补：同本地通道 —— 这条只是「用户消息回声」→ for_main=False
             try:
@@ -15167,7 +15178,13 @@ def chat_stop(body: dict | None = None):
     try:
         from . import collab_room as _cr_stop
         _cr_stop.bump_stop_epoch()
-        _cr_stop.standby_all()
+        _st_ns = _cr_stop.standby_all() or []
+        # ★ 2026-12-23（用户要求）：停下之后 → 主智能体要再确认是否需要重新激活
+        try:
+            from . import subagent as _sa_stop
+            _sa_stop._react_pending_add(_st_ns, "老板点了「■ 终止」→ 已转待机")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("停止→记停下待确认失败", exc_info=True)
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 中断转待机失败", exc_info=True)
     logger.warning("[stop] 收到终止请求 session=%r 掐连接=%d 置令牌=%d",
@@ -15197,7 +15214,13 @@ def chat_pause(body: dict | None = None):
     try:
         from . import collab_room as _cr_pause
         _cr_pause.bump_stop_epoch()
-        _cr_pause.standby_all()
+        _pz_ns = _cr_pause.standby_all() or []
+        # ★ 2026-12-23（用户要求）：停下之后 → 主智能体要再确认是否需要重新激活
+        try:
+            from . import subagent as _sa_pause
+            _sa_pause._react_pending_add(_pz_ns, "老板点了「⏸ 暂停」→ 已转待机")
+        except Exception:                                   # noqa: BLE001
+            logger.debug("暂停→记停下待确认失败", exc_info=True)
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 暂停转待机失败", exc_info=True)
     with _cancel_lock:
@@ -19628,7 +19651,10 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
                     "· **收尾时**（C 类）：回复里附「智能体分工报告」Markdown 表格"
                     "（名字｜角色｜这次发挥了什么作用｜详细分工），**不要生成文件**；"
                     "名字与人数必须跟上面这份清单**完全一致、不多不少**"
-                    "（含主智能体·协调 那一行，和界面「智能体名单」同一份）。")
+                    "（含主智能体·协调 那一行，和界面「智能体名单」同一份）。\n"
+                    "· ⚠ **停下后再确认（用户要求）**：清单里标「⚠ 已停下待确认」的员工 —— "
+                    "需要重新激活就**立刻** add_work；不需要就 patrol_subagents(no_reactivate=[名字]) "
+                    "标注「当前任务已完成，不需要再次激活」。")
         except Exception:
             logger.debug("hive 注入子智能体清单失败", exc_info=True)
 

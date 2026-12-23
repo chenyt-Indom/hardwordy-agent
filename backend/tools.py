@@ -3923,7 +3923,11 @@ _PATROL_SCHEMA = {
             "· 参数：resolve=true 表示把未处理告警标记为「已处理」；"
             "standby=[名字,…] 把已确认无活可干、正在等决策的员工置为「任务完成，待机中」；"
             "abort=[名字,…] **立刻中止**卡死 / 跑偏的子智能体（它会当场停手，"
-            "要重派再用 add_work 重发任务）。\n"
+            "要重派再用 add_work 重发任务）；"
+            "no_reactivate=[名字,…] 明确标注「当前任务已完成，不需要再次激活」（停下后确认过不再用它）。\n"
+            "· ⚠ 子智能体停下（置待机 / 被中止）之后，**必须再确认一次**是否需要重新激活："
+            "需要 → **立刻** add_work 重派；不需要 → 明确标注「<名字>：当前任务已完成，"
+            "不需要再次激活」并传 no_reactivate=[名字] 留痕。\n"
             "· 输出里按组列出每位成员的 state / doing / wait_for，state=wait 超 60 秒的会标⚠；"
             "**超过 480 秒无进展的会标「⚠ 疑似卡死」**——看到就立刻 abort 或 tell_subagent 给指示。"
         ),
@@ -3938,6 +3942,11 @@ _PATROL_SCHEMA = {
                           "description": ("要立刻中止的子智能体名字列表（卡死 / 跑偏时用；"
                                           "中止后要重派就用 add_work）")},
                 "reason": {"type": "string", "description": "中止原因（写进协作室，可选）"},
+                "no_reactivate": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": ("明确标注「当前任务已完成，不需要再次激活」的员工名字列表"
+                                    "（子智能体停下后，主智能体确认过不再重新激活它时传）"),
+                },
             },
             "required": [],
         },
@@ -4094,6 +4103,12 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
         _pr = _cr_prune.prune_members(drop=(arguments or {}).get("drop"),
                                       keep=(arguments or {}).get("keep"),
                                       reason=str((arguments or {}).get("reason") or ""))
+        # ★ 2026-12-23（用户要求）：被撤下的人不再需要「停下待确认」→ 清掉
+        try:
+            from . import subagent as _sa_pr
+            _sa_pr._react_pending_clear(_pr.get("dropped") or [])
+        except Exception:                                   # noqa: BLE001
+            logger.debug("prune 清待确认失败", exc_info=True)
         _pe = _cr_prune.ensure_eids()     # ★ 2026-12-21：撤下名单带工号（撤的是谁都看得清）
         _pd = "、".join(("%s[%s]" % (n, _pe[n]) if _pe.get(n) else n)
                         for n in (_pr.get("dropped") or [])) or "无"

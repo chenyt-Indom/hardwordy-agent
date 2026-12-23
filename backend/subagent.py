@@ -926,8 +926,10 @@ def _patrol_once() -> str:
                     _ALERTS.append({"t": now, "who": nm,
                                     "text": "卡死：%d 秒无进展 → 自动巡视已中止" % int(idle),
                                     "handled": False})
-                actions.append("⚠ 「%s」卡死 %d 秒 → 已自动中止（要重派就 add_work）"
-                               % (nm, int(idle)))
+                _react_pending_add([nm], "卡死被自动中止")
+                actions.append("⚠ 「%s」卡死 %d 秒 → 已自动中止 —— 立刻确认是否需要重新激活："
+                               "需要就 add_work 重派；不需要就 patrol_subagents(no_reactivate=[\"%s\"]) "
+                               "标注「当前任务已完成，不需要再次激活」" % (nm, int(idle), nm))
             except Exception:                               # noqa: BLE001
                 logger.debug("自动中止卡死员工失败", exc_info=True)
             continue
@@ -980,6 +982,20 @@ def _patrol_once() -> str:
                               str(_m.get("wait_for") or "等上级决策")))
     except Exception:                                       # noqa: BLE001
         logger.debug("_patrol_once 等决策提醒失败", exc_info=True)
+    # ★ 2026-12-23（用户要求）：停下（待机 / 被中止）之后，主智能体还没确认「是否重新激活」的
+    #   → 自动巡视每 120 秒提醒一次（写协作室 + 进 actions），直到 add_work 或 no_reactivate 标注。
+    try:
+        _rp3 = react_pending()
+        for _nm3, _rv3 in list(_rp3.items()):
+            if _PATROL["helped"].get("recheck:" + _nm3, 0) > now - 120:
+                continue
+            _PATROL["helped"]["recheck:" + _nm3] = now
+            actions.append("「%s」%s，还没确认是否重新激活 → 需要就**立刻** add_work 重派；"
+                           "不需要就 patrol_subagents(no_reactivate=[\"%s\"]) "
+                           "标注「当前任务已完成，不需要再次激活」"
+                           % (_nm3, (_rv3 or {}).get("why") or "已停下", _nm3))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("_patrol_once 待确认提醒失败", exc_info=True)
     _PATROL["n"] += 1
     # ★ 2026-12-23（用户要求：等待/调度去冗余）：没有异常就不再每 25 秒往协作室刷一条
     #   「在跑 N 人，暂无异常」—— 只有真有事（actions）才写；空转时每 5 次才留一条心跳。
@@ -1551,6 +1567,59 @@ def _watch_brief():
         return ""
 
 
+# ★ 2026-12-23（用户要求）：子智能体**停下之后**（待机 / 被中止 / 卡死被中止）——
+#   主智能体**必须再确认一次**是否需要重新激活：
+#     · 需要 → **立刻** add_work 重新激活（当场调工具）；
+#     · 不需要 → 明确标注「<名字>：当前任务已完成，不需要再次激活」。
+#   这里记「待确认」名单（名字 → {t, why}）：直到主智能体 add_work 重新派活
+#   （_run_impl 里清）或 patrol_subagents(no_reactivate=[名字]) 标注「不需要」才消掉。
+_REACT_PENDING = {}
+_REACT_LOCK = threading.Lock()
+_REACT_DONE_TXT = "当前任务已完成，不需要再次激活"
+
+
+def _react_pending_add(names, why: str = "已停下") -> None:
+    try:
+        with _REACT_LOCK:
+            for _n in (names or []):
+                _nm = str(_n or "").strip()
+                if _nm and _nm != "主智能体":
+                    _REACT_PENDING[_nm] = {"t": time.time(), "why": str(why or "已停下")}
+    except Exception:                                       # noqa: BLE001
+        logger.debug("_react_pending_add 失败", exc_info=True)
+
+
+def _react_pending_clear(names) -> None:
+    try:
+        with _REACT_LOCK:
+            for _n in (names or []):
+                _REACT_PENDING.pop(str(_n or "").strip(), None)
+    except Exception:                                       # noqa: BLE001
+        logger.debug("_react_pending_clear 失败", exc_info=True)
+
+
+def react_pending() -> dict:
+    """停下后还没确认「是否需要重新激活」的员工：{名字: {t, why}}。"""
+    try:
+        with _REACT_LOCK:
+            return {k: dict(v) for k, v in _REACT_PENDING.items()}
+    except Exception:                                       # noqa: BLE001
+        return {}
+
+
+def _reactivate_line(names, why: str = "已停下") -> str:
+    """停下之后给主智能体的「再确认一次」硬要求（工具结果里直接甩给它，当场就要定）。"""
+    ns = [str(n).strip() for n in (names or []) if str(n).strip()]
+    if not ns:
+        return ""
+    return ("⚠ 停下后必须再确认一次（用户要求）：「%s」%s —— ① 需要重新激活 → **立刻** "
+            "add_work 重派（现在就调，不许只口头说「待会派」）；② 不需要 → 明确标注"
+            "「%s：当前任务已完成，不需要再次激活」（回复里写明 + "
+            "patrol_subagents(no_reactivate=[%s]) 留痕）。"
+            % ("、".join(ns), why, "」「".join(ns),
+               "、".join('"%s"' % n for n in ns)))
+
+
 def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
     """★ 2026-12-22（用户要求）：主智能体**巡视** —— 一眼看清全员状态（含监督员 / 质检员）、
     把关负载、未处理告警、进行中的会议；发现问题就用 adjust_staff / meet_subagents / revise 调度。
@@ -1576,6 +1645,8 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             logger.debug("patrol standby 置待机失败", exc_info=True)
     if _sbd:
         lines.append("· 已置待机（上级判定不需要它干活了）：" + "、".join(_sbd))
+        _react_pending_add(_sbd, "已置待机")
+        lines.append(_reactivate_line(_sbd, "已置待机"))
     # ★ 2026-12-23（用户要求）：**主智能体主动控制任意子智能体** —— abort=[名字…] 立刻中止它
     #   （置中止标记 → deepseek_client 的 should_stop 每片都查 → 线程当场停手）。
     _ab = args.get("abort")
@@ -1593,6 +1664,44 @@ def patrol_subagents(arguments=None, context=None, ui_events=None) -> str:
             logger.debug("patrol abort 失败", exc_info=True)
     if _abd:
         lines.append("· 已中止（立刻停手；要重派就用 add_work 重发任务）：" + "、".join(_abd))
+        _react_pending_add(_abd, "已被中止")
+        lines.append(_reactivate_line(_abd, "已被中止"))
+    # ★ 2026-12-23（用户要求）：主智能体确认「不需要重新激活」→ 明确标注 + 协作室留痕
+    _nr = args.get("no_reactivate")
+    if isinstance(_nr, str):
+        _nr = [x for x in re.split(r"[,，、\s]+", _nr) if x]
+    _nrd = []
+    for _nm in (_nr or []):
+        _nm = str(_nm or "").strip()
+        if not _nm or _nm == "主智能体":
+            continue
+        try:
+            member_activity_set(_nm, doing=_REACT_DONE_TXT, state="standby", wait_for="")
+            _react_pending_clear([_nm])
+            _nrd.append(_nm)
+            try:
+                from . import collab_room as _cr_nr
+                _cr_nr.post("主智能体", "协调",
+                            "✅ 确认：%s 当前任务已完成，不需要再次激活" % _nm, kind="note")
+            except Exception:                               # noqa: BLE001
+                logger.debug("no_reactivate 写协作室失败", exc_info=True)
+        except Exception:                                   # noqa: BLE001
+            logger.debug("no_reactivate 标注失败", exc_info=True)
+    if _nrd:
+        lines.append("· ✅ 已标注「当前任务已完成，不需要再次激活」：" + "、".join(_nrd))
+    # ★ 2026-12-23（用户要求）：停下后还没确认是否重新激活的 → 巡视里直接列出来催
+    try:
+        _rpl = react_pending()
+        if _rpl:
+            _tn = time.time()
+            lines.append("· ⚠ 停下后待确认（是否重新激活）：" + "；".join(
+                "%s（%s，%d 秒前）" % (k, (v or {}).get("why") or "已停下",
+                                      int(max(0, _tn - float((v or {}).get("t") or _tn))))
+                for k, v in list(_rpl.items())[:10]))
+            lines.append("   → 需要重新激活就**立刻** add_work 重派；不需要就 "
+                         "patrol_subagents(no_reactivate=[名字]) 标注「当前任务已完成，不需要再次激活」")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("patrol 待确认列表失败", exc_info=True)
     try:
         from . import collab_room as _cr
         team = _cr.team() or []
@@ -2352,6 +2461,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         })
     if not specs:
         return "[spawn_subagents] tasks 里没有一条有效的子任务（每条要有 task 字段）。"
+
+    # ★ 2026-12-23（用户要求）：重新派活 = 重新激活 → 把「停下待确认」标记消掉
+    try:
+        _react_pending_clear([sp["name"] for sp in specs])
+    except Exception:                                       # noqa: BLE001
+        logger.debug("清「停下待确认」失败", exc_info=True)
 
     # ★ 2026-12-20（用户要求，调度规则①）：**至少 2 个互不依赖的子任务才允许派**。
     # ★ 2026-12-28（用户要求）：**add_work 例外** —— 给单个员工派新活 / 加活时，
@@ -4334,9 +4449,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _v = "失败" if err else "完成"
             member_activity_set(name, doing="已%s，等 %s 决定下一步" % (_v, _sup),
                                 state="wait", wait_for="等 %s 决策" % _sup)
-            push_directive(_sup, "%s 已%s：%s。请立刻决定：还有活就 add_work；"
-                                 "没有就 patrol_subagents(standby=[\"%s\"]) 置待机。"
-                           % (name, _v, clip_text(answer or err or "", 200), name))
+            push_directive(_sup, "%s 已%s：%s。请立刻决定：需要重新激活就 add_work；"
+                                 "不需要就 patrol_subagents(standby=[\"%s\"], no_reactivate=[\"%s\"]) "
+                                 "置待机并标注「当前任务已完成，不需要再次激活」。"
+                           % (name, _v, clip_text(answer or err or "", 200), name, name))
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 完成→请示上级 失败", exc_info=True)
 
