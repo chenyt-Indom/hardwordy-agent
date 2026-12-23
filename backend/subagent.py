@@ -3949,6 +3949,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         sub_ctx["subagent"] = {"id": sid, "name": name}
         # 子智能体内部工具的事件由 _exec 统一转发（避免直接写主通道乱序）
         sub_ctx["emit_ui"] = None
+        # ★ 2026-12-31（复核员指出）：等待态心跳不能被 _exec 缓冲（要等工具返回才发）→
+        #   给一条实时通道：只有「调用者自己的等待态」这种受控事件才走它。
+        sub_ctx["emit_live"] = _emit
         # ★ 2026-12-25（用户要求）：沙箱里的子智能体也能问老板 —— 复用主通道弹询问卡片
         #   （主界面能看到，协作室里同时会留一张 ❓ 卡片）；没有主通道时回空，不卡死。
         def _sub_ask(payload=None, *_a, **_k):
@@ -4058,8 +4061,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     # ★ 2026-12-20：子智能体内部工具的 ui 事件打上 subagent_id，
                     #   前端据此归到「子智能体分支」而不是主线（用户要看到分支 + 分步）
                     e2 = dict(e)
-                    e2.setdefault("subagent_id", sid)
-                    e2.setdefault("subagent_name", name)
+                    # ★ 2026-12-31：no_sub 的事件是「给调用者自己的状态更新」（比如中层领导
+                    #   在等组员交差）→ 不打 subagent_id，否则前端会当成它的一步工具结果
+                    if not e2.get("no_sub"):
+                        e2.setdefault("subagent_id", sid)
+                        e2.setdefault("subagent_name", name)
                     _emit(e2)
             # ★ 2026-12-21（用户要求）：每完成一步就**及时交差**（不能等全部做完才交差）——
             #   在协作室里发一条「完成一步」；同时后台让监督员巡检这一步（不阻塞员工）。
@@ -4496,6 +4502,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     _live_th = _spawn_child(_live_loop, (), label="实时巡检")
 
     _wait_sig = {}      # ★ 2026-12-23：排队等上游的子智能体 → 状态写清「在等谁」（不重复写）
+    _w_t0 = time.time()   # ★ 2026-12-31：调用者（中层领导）开始等组员交差的时刻
     try:
         while pending or futures:
             if stop_cb():           # 用户点了停止 / 本轮被新任务取代
@@ -4529,6 +4536,46 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                         logger.debug("排队状态写入失败", exc_info=True)
             if not futures:
                 break
+            # ★ 2026-12-31（用户报：中层领导长时间停在「spawn_subagents · 进行中 · 6.0s」，
+            #   看不出它在等谁）：领导调 spawn_subagents / add_work 时其实是阻塞在这里等组员交差。
+            #   → 把调用者自己的状态改成 wait，写清「已交几份 / 还在等谁 / 已等多少秒」，
+            #   每轮循环（≤15 秒）刷一次心跳（= 后台自动巡检），不再一直挂在「正在调用 spawn_subagents」。
+            if _caller:
+                try:
+                    _w_tot = len(specs)
+                    _w_dn = sum(1 for _sp in specs if _sp["key"] in results)
+                    _w_left = [str(_sp["name"]) for _sp in specs
+                               if _sp["key"] not in results][:3]
+                    _w_sec = int(time.time() - _w_t0)
+                    _cid = str((_subc or {}).get("id") or "")
+                    # ★ 2026-12-31（复核员指出）：心跳要同时刷新进度板的时间戳 —— 不然自动巡检
+                    #   读 board 的 t 以为它 480 秒没进展，会把「只是在等组员」的领导当卡死中止掉。
+                    if _cid:
+                        with lock:
+                            _cb = board.get(_cid)
+                            if isinstance(_cb, dict):
+                                _cb["t"] = time.time()
+                    _w_do = ("等组员交差：已交 %d/%d（还在等 %s）· 已等 %d 秒（后台巡检中）"
+                             % (_w_dn, _w_tot, "、".join(_w_left) or "-", _w_sec))
+                    _w_wf = ("组员交差 %d/%d：还在等 %s"
+                             % (_w_dn, _w_tot, "、".join(_w_left) or "-"))
+                    if _wait_sig.get("__caller__") != _w_do:
+                        _wait_sig["__caller__"] = _w_do
+                        member_activity_set(_caller, doing=_w_do, state="wait",
+                                            wait_for=_w_wf)
+                        if _cid:
+                            _evd = {"type": "subagent", "id": _cid, "name": _caller,
+                                    "state": "wait", "text": _w_do, "wait_for": _w_wf,
+                                    "no_sub": True}
+                            # ★ 2026-12-31（复核员指出）：嵌套 _emit 会被 _exec 缓冲到工具返回
+                            #   之后才发出 → 等待期间前端收不到。有实时通道就直接发。
+                            _live = ctx.get("emit_live")
+                            if callable(_live):
+                                _live(_evd)
+                            else:
+                                _emit(_evd)
+                except Exception:                           # noqa: BLE001
+                    logger.debug("调用者等待态上报失败", exc_info=True)
             # ★ 2026-12-23（用户要求）：**卡死检测** —— 原来是 wait(..., FIRST_COMPLETED) 无超时，
             #   一个员工卡死（艺术组组长）→ 整批永远阻塞、主智能体永远收不到返回。
             #   现在每 15 秒醒一次：谁超过 _STALL_SEC 没进展 → 主动中止；再给 60 秒宽限还不回

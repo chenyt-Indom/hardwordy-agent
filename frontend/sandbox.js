@@ -2281,6 +2281,17 @@
     if (u.plan) s.plan = String(u.plan).slice(0, 1200);
     if (u.color) s.color = String(u.color).slice(0, 16);
     if (u.deliverable) s.deliverable = String(u.deliverable).slice(0, 200);
+    // ★ 2026-12-31（用户报：中层领导卡在「spawn_subagents · 进行中」看不出在等谁）：
+    //   等待态只更新卡片上的「状态 / 在等什么」，不往步骤里塞（否则每 15 秒多出一步）
+    if (u.state === "wait") {
+      // 已经完成 / 失败的卡片不许被迟到的 wait 事件翻回「等待中」
+      if (s.state === "done" || s.state === "error") return;
+      s.state = "wait";
+      s._wait = String(u.wait_for || u.text || "").slice(0, 80);
+      s._doing = String(u.text || "").slice(0, 120);
+      renderSubs(tl); renderDock(tl); updateMiniState(tl); kick();
+      return;
+    }
     // ★ 2026-12-21：质检监督员的审核明细（谁 / 问题 / 建议）→ 列表里逐条列给用户看；
     //   不通过时自动展开这条，用户不用再去点
     if (u.review && typeof u.review === "object") {
@@ -2423,14 +2434,16 @@
         items: {}
       };
     }
-    var run = 0, ok = 0, err = 0, i, alive = {};
+    var run = 0, ok = 0, err = 0, wait = 0, i, alive = {};
     for (i = 0; i < subs.length; i++) {
       if (subs[i].state === "error") err++;
       else if (subs[i].state === "done") ok++;
+      else if (subs[i].state === "wait") wait++;
       else run++;
     }
     var sum = [];
     if (run) sum.push("进行中 " + run);
+    if (wait) sum.push("等待 " + wait);
     if (ok) sum.push("完成 " + ok);
     if (err) sum.push("失败 " + err);
     B.cnt.textContent = subs.length;
@@ -2490,13 +2503,17 @@
       if (nIss) it.iss.textContent = "⚠ " + nIss + " 处问题";
       it.bar.style.width = pct + "%";
       it.bar.className = cls;
-      it.meta.textContent = (cls === "err" ? "失败" : (cls === "ok" ? "已完成" : "进行中")) +
+      // ★ 2026-12-31：等待中不再显示「进行中」—— 写清在等什么（等组员交差 1/3…）
+      it.meta.textContent = (cls === "err" ? "失败" : (cls === "ok" ? "已完成"
+        : (s.state === "wait" ? "等待：" + String(s._wait || s._doing || "等上级决策").slice(0, 26)
+                              : "进行中"))) +
         " · " + stps.length + " 步" + (s.ms ? " · " + (s.ms / 1000).toFixed(1) + "s" : "");
       it.car.textContent = open ? "▾" : "▸";
       // 详情：内容没变就不动它（免得把正在跑的展开动画打断 / 把滚动条弹回顶部）
       var sig = open ? [s.state, stps.length, s.ms || 0, s.answer || "", s.error || "",
                         (s.deps || []).join(","), (s.send_to || []).join(","), nIss,
                         s.review ? String(s.review.pass) : "",
+                        s._wait || "", s._doing || "",
                         stps.length ? String(stps[stps.length - 1].text || "") : ""].join("|") : "";
       if (it.sig !== sig) { it.sig = sig; it.det.innerHTML = open ? subDetailHtml(s, cls) : ""; }
     }
@@ -3099,7 +3116,8 @@
     for (i = 0; i < (team || []).length; i++) {
       var t = team[i] || {};
       s += (t.name || "") + (t.eid || "") + (t.standby ? "待" : "") + (t.role || "") +
-           String(t.task || "").slice(0, 20) + ",";
+           String(t.task || "").slice(0, 20) + (t.state || "") + String(t.doing || "").slice(0, 30) +
+           String(t.wait_for || "").slice(0, 30) + ",";
     }
     return s;
   }
@@ -3123,6 +3141,11 @@
         hit._eid = t.eid || hit._eid || "";
         hit._wait = String(t.wait_for || hit._wait || "");
         hit._doing = String(t.doing || hit._doing || "");
+        // ★ 2026-12-31：team 里的状态（run/wait）同步到卡片 —— 后端把「等组员交差」写成 wait
+        if (hit.state !== "done" && hit.state !== "error" && hit.state !== "idle") {
+          if (t.state === "wait") hit.state = "wait";
+          else if (hit.state === "wait" && t.state === "run") hit.state = "run";
+        }
         if (!hit.role && t.role) hit.role = t.role;
         if (!hit.task && t.task) hit.task = t.task;
         if (!hit.deliverable && t.deliverable) hit.deliverable = t.deliverable;
@@ -3744,7 +3767,7 @@
     var sig = "list|" + (tl.t0 || 0), i;
     for (i = 0; i < subs.length; i++) {
       var s = subs[i];
-      sig += "|" + s.id + ":" + s.state + ":" + (s.steps ? s.steps.length : 0) + ":" + (s.ms || 0) + ":" + (s.issues ? s.issues.length : 0) + ":" + (s._eid || "") + ":" + (s.task || "").length;
+      sig += "|" + s.id + ":" + s.state + ":" + (s.steps ? s.steps.length : 0) + ":" + (s.ms || 0) + ":" + (s.issues ? s.issues.length : 0) + ":" + (s._eid || "") + ":" + (s.task || "").length + ":" + (s._wait || "") + ":" + (s._doing || "");
     }
     if (host.getAttribute("data-k") === sig) return;
     host.setAttribute("data-k", sig);
@@ -3758,6 +3781,8 @@
             : (s2._doing || s2.text || "已派活，尚未开始")));
       if (s2.state === "done" && s2.answer) last = s2.answer;
       if (s2.state === "error" && s2.error) last = s2.error;
+      // ★ 2026-12-31：等待中 → 卡片正文直接显示「在等什么」（别再显示上一句 spawn_subagents）
+      if (s2.state === "wait") last = "⏳ " + (s2._doing || s2._wait || "等待中");
       var pct = (cls === "ok" || cls === "err") ? 100 : Math.min(92, 8 + stps.length * 14);
       h += '<div class="sbx-dsub ' + cls + '" data-dsid="' + sbxEsc(s2.id) + '">' +
              '<span class="sbx-sava" style="background:' + sbxEsc(s2.color || "#6366f1") + '">' + sbxEsc(String(s2.name || "员").replace(/\s+/g, "").slice(0, 1) || "员") + '</span>' +
@@ -3787,7 +3812,8 @@
     var lastQ = stps.length ? stps[stps.length - 1] : null;
     var sig = "det|" + (tl.t0 || 0) + "|" + s.id + "|" + s.state + "|" + stps.length + "|" + (s.ms || 0) + "|" +
       (lastQ ? String(lastQ.text || "").length : 0) + "|" + (s.answer || "").length + "|" +
-      (s.issues ? s.issues.length : 0) + "|" + (s.error || "").length;
+      (s.issues ? s.issues.length : 0) + "|" + (s.error || "").length + "|" +
+      (s._wait || "") + "|" + (s._doing || "");
     if (host.getAttribute("data-k") === sig) return;
     host.setAttribute("data-k", sig);
     var wasBottom = (host.scrollHeight - host.scrollTop - host.clientHeight) < 40;
