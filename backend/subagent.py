@@ -4558,14 +4558,17 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 _step = "%s → %s" % (tname, clip_text(_st, 140) or "完成")
                 _room(name, role or "成员", "完成一步：" + clip_text(_step, 200),
                       kind="step", color=spec.get("color") or "")
-                if mid_n["n"] < 4 and len(_st) >= 60:
+                # ★ 2026-12-24（用户反馈：协同效率太低）：原来每个子智能体最多巡检 4 次、
+                #   且结果满 60 字就触发 —— 6 个组员 = 24 次额外 LLM 调用，比干活本身还贵。
+                #   收到 2 次、且只在「有实质产出（≥200 字）」时才巡；终检仍在收尾统一做。
+                if mid_n["n"] < 2 and len(_st) >= 200:
                     mid_n["n"] += 1
                     _spawn_child(_mid_check, (spec, _step),
                                  label="中途质检:%s" % (spec.get("name") or ""))
                 # ★ 2026-12-26（用户要求）：刚有产出就及时质检 —— 一调产出类工具（文档/表格/
                 #   PPT/图片…），质检员马上看一眼效果（完整性 / 美观 / 排版 / 水印广告），
-                #   每个子智能体最多自动质检 3 次，不阻塞员工。
-                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 3:
+                #   每个子智能体最多自动质检 2 次（原 3 次，2026-12-24 降频），不阻塞员工。
+                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 2:
                     _QC_SEEN[spec["key"]] = _QC_SEEN.get(spec["key"], 0) + 1
                     _qc_spawn(spec, tname, str(res or ""))
             except Exception:                               # noqa: BLE001
@@ -4672,6 +4675,15 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             pl.append("· 你完成后，结论会自动交给：%s。" % "、".join(spec["send_to"]))
         pl.append("· 多个子任务有共同约束（shared）时以它为准；同伴的进展/结论见下面的进度板，"
                   "每次调完工具后会刷新 —— 避免和同伴重复干活或结论打架。")
+        # ★ 2026-12-24（用户反馈：协同质量低 —— 两组各查一遍、给出两套打架的数字）：
+        #   把「事实只查一次、口径必须一致」写成硬规则，从源头掐掉重复查证和口径冲突。
+        pl.append("· 【事实只查一次·口径必须一致】同一个事实（车次 / 票价 / 时间 / 地址 / 电话）"
+                  "只要 shared 或进度板里已经有人给过数字，就直接用它 —— 不许另查一套、"
+                  "更不许给出第二个版本的数字。真发现它错了 → tell_peer 找当事人对齐；"
+                  "对齐不了就写「存疑 + 理由」，别把两个互相打架的数都写进交付物。")
+        pl.append("· 【路径必须真存在】交付物里写的文件路径 / 链接，写之前先验一次"
+                  "（list_directory / read_file）；工具回「路径不存在」时，照它给的候选挑一个"
+                  "真实路径，别原样再试一遍。")
         pl.append("· 你有自己的想法 / 拿不准 / 想改做法 → 调 tell_main 跟主智能体说一句，"
                   "主智能体会当场回复（授权 / 修正 / 补充约束），你按它的回复执行 ——"
                   "最终执行听主智能体的，但你可以主动提想法。")

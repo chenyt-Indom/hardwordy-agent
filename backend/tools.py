@@ -6841,7 +6841,14 @@ def _do_list_directory(arguments):
     if not path:
         return "错误：未提供目录路径。"
     if not os.path.isdir(path):
-        return f"错误：不是有效目录：{path}（若它是文件，请用 read_file）"
+        _fixed, _hint = _fix_missing_path(path)
+        if _fixed and os.path.isdir(_fixed):
+            path = _fixed
+        elif _fixed:
+            # _fixed 是个文件（_hint 为空）—— 别把「它其实是文件」这条信息吞掉
+            return (f"错误：不是有效目录：{path} —— 它是文件，请用 read_file：{_fixed}")
+        else:
+            return f"错误：不是有效目录：{path}（若它是文件，请用 read_file）{_hint}"
     try:
         items = sorted(os.listdir(path))
     except PermissionError as e:
@@ -6915,13 +6922,74 @@ def _do_read_file(arguments, ui_events):
     return f"文件 {path} 的内容：\n{text}"
 
 
+def _fix_missing_path(path):
+    """★ 2026-12-24（用户反馈：一直在报「路径不存在」）：路径写错时别只甩一句错误。
+    子智能体猜的路径经常差一层 / 只给文件名，原样再试一次还是错 —— 同一个错连撞好几轮。
+    这里复用 read_file 那套 resolve_path：命中唯一就直接改用真路径继续干活；
+    有多个候选就把候选列出来让它挑；一个都没有就提示先 list_directory 看上一级。"""
+    _req = os.path.basename(str(path).rstrip("\\/")).lower()
+    # 0) 先按「目录」找：resolve_path 只搜文件（_iter_files 只 yield 文件），
+    #    写错的目录路径它永远找不到 —— 实测 `backen` 会给 8 个无关 .py 候选，
+    #    模型照着调还是失败。所以先在父目录里按前缀找同名目录。
+    try:
+        _parent = os.path.dirname(os.path.abspath(str(path).rstrip("\\/")))
+        if _req and os.path.isdir(_parent):
+            _ds = []
+            for _n in sorted(os.listdir(_parent)):
+                _full = os.path.join(_parent, _n)
+                if os.path.isdir(_full) and _n.lower().startswith(_req):
+                    _ds.append(_full)
+            if len(_ds) == 1:
+                return _ds[0], ""
+            if _ds:
+                return None, ("\n相近的目录（挑一个再调一次）：\n"
+                              + "\n".join("  - [目录] " + x for x in _ds[:8]))
+    except Exception:                                       # noqa: BLE001
+        pass
+    try:
+        rp = file_tools.resolve_path(path)
+    except Exception:                                       # noqa: BLE001
+        rp = {}
+    if rp.get("ok"):
+        if rp.get("how") in ("exact", "relative"):
+            return rp.get("path"), ""
+        # 自动改用之前先过一道同名校验：要的是目录（没后缀）却给了个同名 .py 文件
+        # 这种不能擅自改用（实测 data/sessions → backend/sessions.py），只当候选列出来。
+        _got = os.path.basename(str(rp.get("path") or "")).lower()
+        _same = bool(_req) and (_got == _req or _got.startswith(_req + "."))
+        if _same and not os.path.splitext(_req)[1] and os.path.splitext(_got)[1]:
+            _same = False
+        if rp.get("decisive") and rp.get("path") and _same:
+            return rp.get("path"), ""
+        # 候选过滤低分噪声（实测混进 Device Bound Sessions-journal 这种无关项），
+        # 并标出 [目录]/[文件] 免得模型拿目录去 read_file。
+        _cands = []
+        for _c in (rp.get("candidates") or []):
+            _p = _c.get("path") or ""
+            if not _p or (_c.get("score") or 0) < 70:
+                continue
+            _tag = "[目录]" if os.path.isdir(_p) else "[文件]"
+            _cands.append("%s %s" % (_tag, _p))
+            if len(_cands) >= 8:
+                break
+        if _cands:
+            return None, ("\n相近的路径（挑一个真实存在的再调一次）：\n"
+                          + "\n".join("  - " + x for x in _cands))
+    return None, ("\n没找到相近的路径 —— 先 list_directory 看上一级目录里有什么，"
+                  "别接着猜路径。")
+
+
 def _do_search_files(arguments):
     path = arguments.get("path") or ""
     keyword = (arguments.get("keyword") or "").strip()
     if not path or not keyword:
         return "错误：需要同时提供 path 与 keyword。"
     if not (os.path.isfile(path) or os.path.isdir(path)):
-        return f"错误：路径不存在：{path}"
+        _fixed, _hint = _fix_missing_path(path)
+        if _fixed:
+            path = _fixed
+        else:
+            return f"错误：路径不存在：{path}{_hint}"
     # ⚠️ 2026-11-19：原来是「对 31 个扩展名各做一次 glob 全递归，扫完再 paths[:200]」——
     # 项目根 26 万文件实测 **221.97 秒**，而且因为截断落在前 200 个里，
     # 最后还返回「未找到」（明明有）。改为复用 file_tools.find_hits：
