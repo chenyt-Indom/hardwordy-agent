@@ -3670,6 +3670,11 @@ _SPAWN_SCHEMA = {
              "让监督员照着审；产物是**用户看得到的内容**（前端页面 / 文档排版 / PPT 版式 / "
              "表格颜色分布 / 图表与画图指标 / 图片）时，criteria 里必须写明「要截图亲眼看"
              "（look_at_screen / look_at_image）」。\n"
+             "5-b) ⚠️ **终检必须双通道（硬性，用户要求）**：终检对多页产物（文档 / PPT / 图片集）必须"
+             "**逐页人眼**（look_at_image / look_at_screen 把每一页都亲眼看一遍，不许抽样）＋ "
+             "**代码逐页校验**（run_python 逐页测 非白像素占比 / 标准差 / 渲染尺寸 vs 源图尺寸 / 页数 / 图片对象数），"
+             "报告写明「已看 X / 共 Y 页」（JSON 字段 pages_seen、pages_code_checked，X 必须等于 Y）；"
+             "有一页没看或没测 → 终检直接 pass=false。criteria 里要把这条写明。\n"
               "6) **每轮任务重新定班子（用户要求）**：延续上一轮的对话时在岗员工还在（接着用）；"
               "与上一轮无关的新任务一开始在岗名单已清零，只有你主智能体；"
              "名册里的旧员工只是参考，**不会自动上岗**。要不要派人、派几个、叫什么名字、"
@@ -3751,6 +3756,8 @@ _SPAWN_SCHEMA = {
                                     "criteria 写验收标准（如「必须含时间/地址/交通方式」）；"
                                     "产物是用户看得到的内容（前端/排版/配色/图表/图片）时，"
                                     "必须写明「要截图亲眼看（look_at_screen / look_at_image）」。"
+                                    "终检还必须写明：逐页人眼（look_at_image）+ 代码逐页校验（run_python 像素/结构）双通道，"
+                                    "报告写明「已看 X / 共 Y 页」（pages_seen / pages_code_checked，X 必须等于 Y）。"
                                     "supervisors / qc：监督员 / 质检员人数（主智能体定编，整数或 \"auto\"）—— 不 1:1，忙不过来用 adjust_staff 增派。"),
                     "properties": {
                         "enabled": {"type": "boolean"},

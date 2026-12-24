@@ -1544,14 +1544,24 @@ _QC_SYS = (
     '"fix": "具体怎么改", "redo": false}]}\n'
     "★ redo 字段：**局部小问题一律填 false**（系统会只改你点到的这几处、其余保持原样）；"
     "只有整份都不合格 / 方向错 / 必须推倒重来才填 true。\n"
-    "通过 → pass=true、score≥8、issues=[]；只要发现一处问题 → pass=false。"
+    "通过 → pass=true、score≥8、issues=[]；只要发现一处问题 → pass=false。\n"
+    "【终检双通道 · 硬性（用户要求，绝不抽样、绝不抱侥幸）】\n"
+    "终检面对**多页产物**（文档 / PPT / 图片集）必须**双通道全量覆盖**，缺一条都不算终检：\n"
+    "① 人眼通道：用 look_at_image / look_at_screen **把每一页都亲眼看一遍**（第 1 页到最后一页，一页不落），"
+    "不许抽样、不许只看目录 / 摘要 / 前几页；\n"
+    "② 代码通道：用 run_python **对每一页做像素与结构校验** —— 非白像素占比 / 标准差 / "
+    "图片渲染尺寸 vs 源图尺寸 / 页数 / 图片对象数，把**实测数字**写进报告（哪一页、测得多少，用数字说话）；\n"
+    "③ 报告 JSON **必须**带两个字段：\"pages_seen\": \"X/Y\"、\"pages_code_checked\": \"X/Y\""
+    "（X=实际看/测过的页数，Y=总页数，X 必须等于 Y）；没有分页的纯文字产物也写 \"1/1\"（或 \"0/0\"），不许留空；\n"
+    "④ **只要有一页没看、或有一页没测（字段缺失 / X<Y）→ pass=false**，并在 issues 里写明缺的是哪一页。"
 )
 
 
 # ★ 2026-12-27（用户要求）：质检员「看产物」用的只读工具 —— 能真看到结构 / 图片，
 #   而不是只读一段文字摘要就放行（厦门那份排版不紧凑、留白一堆却没被拦下，就是没真看）。
 _QC_TOOL_NAMES = ("edit_office", "look_at_image", "look_at_screen", "read_file",
-                  "list_directory", "workspace_list", "workspace_read")
+                  "list_directory", "workspace_list", "workspace_read",
+                  "run_python")   # ★ 2026-12-25：终检要「代码逐页读一遍」，必须给 run_python
 
 
 def qc_tool_schemas() -> list:
@@ -1608,6 +1618,84 @@ def qc_strict(out):
             out["pass"] = True
     except Exception:                                       # noqa: BLE001
         logger.debug("silent-except", exc_info=True)
+    return out
+
+
+def _qc_parse_cov(v, total_hint=None):
+    """把 pages_seen / pages_code_checked 的各种写法统一成 (covered, total)；解析不了返回 None。
+    支持：\"39/39\" 字符串（也支持 \"39\" 纯数字串）、{seen, total} dict、int（配合 total_hint）。"""
+    try:
+        if isinstance(v, bool) or v is None:
+            return None
+        if isinstance(v, dict):
+            s = v.get("seen", v.get("checked", v.get("done")))
+            t = v.get("total", v.get("all", total_hint))
+            if s is None or t is None:
+                return None
+            return int(s), int(t)
+        if isinstance(v, (int, float)):
+            n = int(v)
+            if n < 0:
+                return None
+            return n, (int(total_hint) if total_hint is not None else n)
+        if isinstance(v, str):
+            s = v.strip().replace("／", "/")
+            if not s:
+                return None
+            if "/" in s:
+                a, b = s.split("/", 1)
+                return int(a.strip()), int(b.strip())
+            return int(s), (int(total_hint) if total_hint is not None else int(s))
+        return None
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
+def qc_dual_channel(out, data):
+    """★ 2026-12-25（用户要求 · 硬性）：终检必须**双通道** —— 人眼逐页看 + 代码逐页读，不许抽样、不许侥幸。
+    从质检员报告 data 里读 pages_seen / pages_code_checked：
+      · 任一缺失 / 解析不出，或 seen < total → out["pass"]=False，并往 out["issues"] 追加一条
+        {where:"终检覆盖", dimension:"完整性", problem, fix}。
+    容错：任何异常都吞掉（绝不让异常抛出）。返回 out。"""
+    try:
+        if not isinstance(out, dict):
+            return out
+        d = data if isinstance(data, dict) else {}
+        hint = d.get("pages_total", d.get("total_pages"))
+        try:
+            hint = int(hint) if hint is not None else None
+        except Exception:                                   # noqa: BLE001
+            hint = None
+        seen = _qc_parse_cov(d.get("pages_seen"), hint)
+        coded = _qc_parse_cov(d.get("pages_code_checked"), hint)
+        bad = []
+        for label, cov, field in (
+                ("人眼逐页看（look_at_image / look_at_screen）", seen, "pages_seen"),
+                ("代码逐页校验（run_python 像素/结构）", coded, "pages_code_checked")):
+            if cov is None:
+                bad.append("%s：报告缺 %s 字段（或写法解析不出）" % (label, field))
+            elif cov[0] > cov[1] or cov[1] < 0:
+                bad.append("%s：%s 页数对不上（%d/%d），覆盖无从确认" % (label, field, cov[0], cov[1]))
+            elif cov[0] < cov[1]:
+                bad.append("%s：只覆盖 %d/%d 页（还差 %d 页）"
+                           % (label, cov[0], cov[1], cov[1] - cov[0]))
+        if bad:
+            out["pass"] = False
+            issues = out.get("issues")
+            if not isinstance(issues, list):
+                issues = []
+                out["issues"] = issues
+            issues.append({
+                "who": out.get("who") or "",
+                "where": "终检覆盖",
+                "dimension": "完整性",
+                "problem": "终检双通道不完整：" + "；".join(bad),
+                "fix": "逐页补看（look_at_image / look_at_screen）并用 run_python 逐页测像素/结构"
+                       "（非白像素占比 / 标准差 / 渲染尺寸 / 页数 / 图片对象数），报告 JSON 写 "
+                       "pages_seen 与 pages_code_checked（X/Y，X 必须等于 Y）后重交终检",
+                "redo": False})
+    except Exception:                                       # noqa: BLE001
+        logger.debug("qc_dual_channel 失败", exc_info=True)
     return out
 
 
@@ -4849,7 +4937,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             for kind, val in _ds.chat_stream_with_tools(
                     [{"role": "user", "content": "\n".join(lines)}], _DEFAULT_MODEL, api_key,
                     qc_tool_schemas(), lambda _n, _a: qc_tool_exec(_n, _a, _qctx),
-                    max_rounds=6, temperature=0.1, max_tokens=1400, thinking=False,
+                    max_rounds=20, temperature=0.1, max_tokens=1400, thinking=False,   # ★ 2026-12-25 终检要逐页人眼+代码，6 轮不够
                     system_prompt=_QC_SYS,
                     should_stop=stop_cb if callable(stop_cb) else None):
                 if kind == "content" and val:
@@ -4878,6 +4966,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                         "fix": clip_text(it.get("fix") or it.get("suggest") or "", 240),
                         "redo": bool(it.get("redo"))})
         qc_strict(out)
+        qc_dual_channel(out, data)      # ★ 2026-12-25：终检双通道硬校验（逐页人眼 + 逐页代码，缺一即 pass=false）
         ans = (("终检通过（%s 分）" % out["score"]) if out["pass"]
                else ("终检不通过：%d 处问题" % len(out["issues"])))
         _fwt2 = _watch_set(qn, "质检", [sp["name"] for sp in specs], "done", gen=run_gen,
