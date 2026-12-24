@@ -87,12 +87,17 @@ def _fake(messages, model, api_key, tool_sch, tool_executor, **kw):
     yield ("content", "ok")
 
 
-def _run(tasks, review, shared=""):
+def _run(tasks, review, shared="", auto_leads=None):
+    """auto_leads=None → 不传（走默认「≥4 条平铺自动收编中层领导」）；
+    显式 False → 关掉自动建组，用于测顶层「监督员按工作量分组」本身。"""
     orig = ds.chat_stream_with_tools
     ds.chat_stream_with_tools = _fake
     try:
         evs = []
-        subagent.run({"tasks": tasks, "review": review, "shared": shared or "统一交付"},
+        _arg = {"tasks": tasks, "review": review, "shared": shared or "统一交付"}
+        if auto_leads is not None:
+            _arg["auto_leads"] = auto_leads
+        subagent.run(_arg,
                      {"ds_key": "sk-test", "history": [], "emit_ui": evs.append,
                       "subagent_board": {}}, [])
         time.sleep(0.8)

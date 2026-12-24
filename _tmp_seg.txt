@@ -1,0 +1,90 @@
+2871 
+2872     # ★ 2026-12-23（用户要求）：重新派活 = 重新激活 → 把「停下待确认」标记消掉
+2873     try:
+2874         _react_pending_clear([sp["name"] for sp in specs])
+2875     except Exception:                                       # noqa: BLE001
+2876         logger.debug("清「停下待确认」失败", exc_info=True)
+2877 
+2878     # ★ 2026-12-20（用户要求，调度规则①）：**至少 2 个互不依赖的子任务才允许派**。
+2879     # ★ 2026-12-28（用户要求）：**add_work 例外** —— 给单个员工派新活 / 加活时，
+2880     #   add_work 会在 arguments 里塞内部开关 "_allow_single": True 放行单人；
+2881     #   spawn_subagents 本身的「≥2」限制**不动**（它没有这个开关，照样被拦）。
+2882     # ★ 2026-12-23（分组调度）：中层领导可以只派 1 个组员（绕开「≥2」限制）
+2883     if len(specs) < 2 and not bool(args.get("_allow_single")) and not _lead:
+2884         return ("[spawn_subagents] 只给了 %d 个子任务 —— 单个任务没有并行收益，不要派子智能体。\n"
+2885                 "请主智能体**自己直接调用工具**完成这件事。\n"
+2886                 "（spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用 depends_on，"
+2887                 "会自动按依赖顺序排。）" % len(specs))
+2888 
+2889     # ★ 2026-12-23（用户要求 · 分组调度）：**中等及以上任务必须经中层领导** ——
+2890     #   主智能体只给了平铺任务（没人 tier="lead"）→ 自动收编成组，每组配一位中层领导，
+2891     #   由领导自己 spawn 组员（主智能体不用重派，也不用被骂「中层领导呢」）。
+2892     _auto_lead_note = ""
+2893     # ★ 2026-12-23（用户要求：调度去冗余、协作提速）：
+2894     #   · 主智能体已经明确写了 tier / group → 说明它自己排好了，不再自动收编；
+2895     #   · 只有「≥4 条平铺任务」或「规模 large 且 ≥3 条」才套中层领导这一层；
+2896     #     2~3 条的小批量直接并行跑 —— 少一层调度（领导再 spawn 组员）、少一轮组内开会/验收，
+2897     #     实测把 2 个复核任务套成 2 个组后两位领导都卡死 550 秒。
+2898     #   · 主智能体可传 auto_leads=false 显式关掉自动建组。
+2899     if not _lead and args.get("auto_leads", True) is not False:
+2900         try:
+2901             _sz0 = assess_task_size(" ".join(str(s.get("task") or "") for s in specs))
+2902         except Exception:                                       # noqa: BLE001
+2903             _sz0 = "small"
+2904         # ★ 注意：specs 里 tier 默认就是 "member"（不是显式指定）→ 不能拿 tier 判「已指定」；
+2905         #   只有**显式给了 group**（或 tier=lead 会自带 group）才算主智能体自己排好了分组。
+2906         _has_tier = any(str(sp.get("group") or "").strip() for sp in specs)
+2907         _need_wrap = (not _has_tier) and (len(specs) >= 4 or (_sz0 == "large" and len(specs) >= 3))
+2908         if _need_wrap and not any(
+2909                 str(sp.get("tier") or "") == "lead" for sp in specs):
+2910             _n0 = len(specs)
+2911             specs = auto_wrap_leads(specs, _sz0)
+2912             _auto_lead_note = ("\n【自动建组】任务规模=%s，主智能体给的是 %d 条平铺任务 → "
+2913                                "已自动收编为 %d 位中层领导（%s），由他们各自 spawn 组员。"
+2914                                % (_sz0, _n0, len(specs),
+2915                                   "、".join("%s→%s" % (sp["name"], sp.get("group"))
+2916                                             for sp in specs)))
+2917 
+2918     # ★ 2026-12-20（用户报 bug：主智能体没下指令，被撤下的旅行员工又「自己」动起来）：
+2919     #   实测是 spawn_subagents 把「上一轮已撤下的旧员工 + 一模一样的旧任务」整包重派了
+2920     #   （21:26:54 / 21:45:07 两次）。这里拦一道：全部 spec 都是这种复读 → 拒绝，要求按本轮任务重写。
+2921     try:
+2922         from . import collab_room as _cr_rp
+2923         _by = {str(m.get("name") or ""): m for m in _cr_rp.roster() if m.get("name")}
+2924         def _body_of(s):
+2925             t = str(s or "").strip()
+2926             if t.startswith("【所有子任务共同约束"):
+2927                 i = t.find("\n\n")
+2928                 if i > 0:
+2929                     return t[i + 2:].strip()
+2930             return t
+2931 
+2932         _replay = []
+2933         for sp in specs:
+2934             _old = _body_of((_by.get(sp["name"]) or {}).get("task"))
+2935             _new = _body_of(sp.get("task"))
+2936             # ★ 复核员指出：直接比 task 前 80 字会被 shared 前缀占满 → 正常重新派活也被误拦。
+2937             #   这里剥掉「共同约束」前缀，只比任务正文前 60 字。
+2938             if _cr_rp.is_cancelled(sp["name"]) and _old and _new and _old[:60] == _new[:60]:
+2939                 _replay.append(sp["name"])
+2940         if _replay and len(_replay) == len(specs):
+2941             return ("[spawn_subagents] 拦下：这批 %s 全是上一轮**已被撤下**的旧员工，任务文本也和旧的"
+2942                     "一字不差 —— 这是复读旧派活，不是本轮的新分工。请按本轮任务重新想：要不要派人、"
+2943                     "派谁、各自的 task / deliverable 重新写。" % "、".join(_replay))
+2944     except Exception:                                       # noqa: BLE001
+2945         logger.debug("subagent 复读旧派活拦截失败", exc_info=True)
+2946 
+2947     # ★ 2026-12-22（用户要求）：员工只「偷听」这一批开工之后用户说的话
+2948     run_t0 = time.time()
+2949 
+2950     # ★ 2026-12-22（用户要求）：**新任务一开，上一轮员工强制清零** ——
+2951     #   记下本轮的「任务世代号」；新任务开始时 collab_room.session_reset() 会把号 +1，
+2952     #   旧线程一旦发现号变了：不再调模型、不再写协作室、不再把自己加回在岗名单。
+2953     try:
+2954         from . import collab_room as _cr_gen
+2955         run_gen = int(_cr_gen.room_gen())
+2956         # ★ 2026-12-20（用户要求）：老板点「终止/暂停」→ 子智能体**停下并待机**（不撤下）。
+2957         #   开工时记下 stop 世代号；中途变了就停手，但名单里还在（不调 cancel、不删名）。
+2958         #   （用 getattr 取：静态检查器的旧快照里还没有这个新函数，会误报 missing-attr）
+2959         run_stop = int(getattr(_cr_gen, "stop_epoch", lambda: 0)())
+2960     except Exception:                                       # noqa: BLE001

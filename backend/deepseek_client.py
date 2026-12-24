@@ -705,7 +705,8 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                            thinking: bool | None = None,
                            reasoning_effort: str | None = None,
                             system_prompt: str | None = None,
-                            guard=None, should_stop=None, steer=None):
+                            guard=None, should_stop=None, steer=None,
+                            eco: bool = False):
     """**带工具调用**的流式对话（2026-11-08 新增）。
 
     为什么需要它
@@ -773,7 +774,12 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     for rnd in range(max_rounds):
         if rnd:
             try:
-                slim_tool_msgs(msgs)
+                # ★ 2026-12-24（省 token · eco）：省钱版压缩预算 7 万→3 万字、尾部保留 4→2 条
+                #   （满血版 eco=False 时调用与原来完全一致）
+                if eco:
+                    slim_tool_msgs(msgs, _budget=30000, _keep_tail=2)
+                else:
+                    slim_tool_msgs(msgs)
             except Exception:                               # noqa: BLE001
                 logger.debug("上下文压缩失败", exc_info=True)
         # ★ 2026-11-23：**用户点了「■ 终止」就立刻停** —— 云端通道原来完全没接终止，
@@ -834,7 +840,8 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                 # 用 data= 显式 UTF-8：json= 默认 ensure_ascii=True，
                 # 中文工具描述会被转义，请求体膨胀 1.6 倍（65KB→105KB）
                 _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
-                if len(_data) > 200_000:
+                # ★ 2026-12-24（省 token · eco）：省钱版请求体超 120KB 就先压（满血版仍是 200KB）
+                if len(_data) > (120_000 if eco else 200_000):
                     _cut0 = slim_tool_msgs(msgs, _budget=30000, _hard=True)
                     if _cut0:
                         _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")

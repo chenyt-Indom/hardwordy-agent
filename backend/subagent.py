@@ -1609,8 +1609,11 @@ def history_from_messages(msgs, limit: int = 14, per: int = 1200) -> list:
     return out[-limit:]
 
 
-def board_text(board: dict, lock) -> str:
-    """并行进度板：每个子智能体现在在干什么 / 已经得出什么结论。"""
+def board_text(board: dict, lock, eco: bool = False) -> str:
+    """并行进度板：每个子智能体现在在干什么 / 已经得出什么结论。
+
+    ★ 2026-12-24（省 token · eco）：eco=True 时只列最近 8 条、每条截短（满血版默认不变）。
+    """
     try:
         with lock:
             items = list(board.values())
@@ -1627,8 +1630,14 @@ def board_text(board: dict, lock) -> str:
         logger.debug("board sort 失败", exc_info=True)
     st_cn = {"queued": "排队中", "run": "进行中", "start": "刚起步", "retry": "重试中",
              "tool": "在调工具", "done": "已完成", "error": "失败"}
+    # ★ 2026-12-24（省 token · eco）：省钱版只列最近 8 条、每条截短（满血版仍是 16 条/原长度）
+    _n_items = 8 if eco else 16
+    _n_task = 40 if eco else 70
+    _n_last = 30 if eco else 60
+    _n_ans = 90 if eco else 160
+    _n_err = 60 if eco else 120
     lines = []
-    for it in items[:16]:
+    for it in items[:_n_items]:
         if not isinstance(it, dict):
             continue
         line = "· %s%s：%s" % (
@@ -1636,13 +1645,13 @@ def board_text(board: dict, lock) -> str:
             ("[%s]" % it["role"]) if it.get("role") else "",
             st_cn.get(it.get("state"), it.get("state") or ""))
         if it.get("task") and not it.get("answer"):
-            line += " ｜ 负责：%s" % str(it["task"])[:70]
+            line += " ｜ 负责：%s" % str(it["task"])[:_n_task]
         if it.get("last"):
-            line += "（%s）" % str(it["last"])[:60]
+            line += "（%s）" % str(it["last"])[:_n_last]
         if it.get("answer"):
-            line += " → 结论：%s" % str(it["answer"])[:160]
+            line += " → 结论：%s" % str(it["answer"])[:_n_ans]
         if it.get("error"):
-            line += " → 错误：%s" % str(it["error"])[:120]
+            line += " → 错误：%s" % str(it["error"])[:_n_err]
         lines.append(line)
     return "\n".join(lines) or "（暂无）"
 
@@ -1811,6 +1820,26 @@ def _collab_off() -> bool:
     except Exception:                                       # noqa: BLE001
         logger.debug("协同开关检查失败，按开启处理", exc_info=True)
         return False
+
+
+def collab_eco_mode() -> bool:
+    """★ 2026-12-24：当前是不是「省钱版」协同模式（config.collab_mode == "eco"）。
+
+    · 每次现读配置 → 前端切完立即生效，不用重启；
+    · 读配置出错一律按满血版处理（宁可不省，也不能把满血版改坏）。
+    """
+    try:
+        from . import config as _cfg_e
+        return str((_cfg_e.load_config() or {}).get("collab_mode") or "full").strip().lower() == "eco"
+    except Exception:                                       # noqa: BLE001
+        logger.debug("collab_mode 检查失败，按满血版处理", exc_info=True)
+        return False
+
+
+ECO_SELF_CHECK = ("\n\n【提交前自检（省钱版）】交差前自己逐条过一遍："
+                  "事实 / 数字必须有来源（查不到就写「未查到」，不许编）；"
+                  "交付物齐全（约定的格式、字数、文件都到位）；"
+                  "发现编造或缺口就自己改好再提交。")
 
 
 def _collab_blocked(tag: str) -> str:
@@ -2261,6 +2290,11 @@ def adjust_staff(arguments, context=None, ui_events=None) -> str:
     """
     if _collab_off():
         return _collab_blocked("adjust_staff")
+    # ★ 2026-12-24：省钱版 → 不设监督员 / 质检员 / 中层领导，主智能体也不能自行增派
+    if collab_eco_mode():
+        return ("[adjust_staff] 当前是省钱版协同（collab_mode=eco）：质检由主智能体自审，"
+                "不设监督员 / 质检员 / 中层领导，无需也不能调整这类编制。"
+                "要启用把关团队，请在前端切回「满血」模式。")
     args = arguments if isinstance(arguments, dict) else {}
     ctx = context if isinstance(context, dict) else {}
 
@@ -2702,6 +2736,9 @@ def quick_qc(tool_name, result_text, emit=None, api_key="", hint=""):
             return None
     except Exception:                                       # noqa: BLE001
         logger.debug("quick_qc 协同开关检查失败", exc_info=True)
+    # ★ 2026-12-24：省钱版 → 质检由主智能体自审，后台不再派「质检员」（满血版行为不变）
+    if collab_eco_mode():
+        return None
     key = str(api_key or "").strip()
     txt = str(result_text or "").strip()
     if not key or len(txt) < 30:
@@ -2896,7 +2933,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #     2~3 条的小批量直接并行跑 —— 少一层调度（领导再 spawn 组员）、少一轮组内开会/验收，
     #     实测把 2 个复核任务套成 2 个组后两位领导都卡死 550 秒。
     #   · 主智能体可传 auto_leads=false 显式关掉自动建组。
-    if not _lead and args.get("auto_leads", True) is not False:
+    # ★ 2026-12-24（省钱版 eco）：不自动收编中层领导 —— 平铺直接并行跑
+    if not _lead and args.get("auto_leads", True) is not False and not collab_eco_mode():
         try:
             _sz0 = assess_task_size(" ".join(str(s.get("task") or "") for s in specs))
         except Exception:                                       # noqa: BLE001
@@ -3070,6 +3108,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-24（用户要求）：监督必不可少 —— 只要有子智能体就必须有监督，
     #   传 review.enabled=false / review=false 也无效（强制开）。
     review_on = True
+    # ★ 2026-12-24（省钱版 eco）：不派监督员 / 质检员 —— 强制关闭审核（调用方传
+    #   review.enabled=true / review=true 也无效），监督质检交主智能体自审。
+    _eco_on = collab_eco_mode()
+    if _eco_on:
+        review_on = False
 
     emit_cb = ctx.get("emit_ui")
     board = ctx.get("subagent_board")
@@ -3081,7 +3124,11 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     _lead_schemas = (sub_tool_schemas(specs, with_lead=True)
                      if any(str(sp.get("tier") or "") == "lead" for sp in specs)
                      else tool_schemas)
-    history = history_msgs(ctx.get("history"))
+    # ★ 2026-12-24（省 token · eco）：满血版 12 条×900 字不变；省钱版降为 3 条×400 字
+    #   （主对话历史只是共享上下文，3 条足够接上当前话题；每轮少约 9,000 字 ≈ 5,400 token）。
+    history = history_msgs(ctx.get("history"),
+                           limit=3 if _eco_on else 12,
+                           per=400 if _eco_on else 900)
     stop_cb0 = ctx.get("should_stop")
 
     def stop_cb():
@@ -3798,7 +3845,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     _hb_stop0 = _hb_watchdog(board, lock, str((_subc or {}).get("id") or ""))
     try:
         try:
-            _plan_check()
+            if not collab_eco_mode():                        # ★ 2026-12-24 省钱版：不派监督员做计划审
+                _plan_check()
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 计划环节监督失败", exc_info=True)
         try:
@@ -3868,7 +3916,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     if isinstance(rv, dict):
         _staff_want["rv"] = rv.get("supervisors") or _staff_want.get("rv")
         _staff_want["qc"] = rv.get("qc") or _staff_want.get("qc")
-    _RVG = _staff_groups("rv", _staff_want.get("rv"))
+    # ★ 2026-12-24（省钱版 eco）：不派监督员（监督交主智能体自审）
+    _RVG = [] if _eco_on else _staff_groups("rv", _staff_want.get("rv"))
     _RV_NAME = {}
     for _g0 in _RVG:
         for _sp0 in _g0["specs"]:
@@ -3881,7 +3930,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-26（用户要求）：**质检员**（另一种员工）—— 只查「产物的效果」：
     #   功能完整性 / 美观 / 排版 / 颜色 / 布局 / 流畅度 / 图片有没有水印广告。
     #   监督员看模型状态（有没有跑偏），质检员看生成质量；**可以有多个**（按工作量 1~3 名）。
-    _QCG = _staff_groups("qc", _staff_want.get("qc"))
+    # ★ 2026-12-24（省钱版 eco）：不派质检员（质检交主智能体自审）
+    _QCG = [] if _eco_on else _staff_groups("qc", _staff_want.get("qc"))
     _QC_NAME = {}
     for _g1 in _QCG:
         for _sp1 in _g1["specs"]:
@@ -3931,17 +3981,21 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         # ★ 2026-12-24（用户要求）：监督必不可少 —— 只要有子智能体就一定有监督。
         # ★ 2026-12-25（用户要求）：监督员**按工作量派发**（不再 1 个子智能体 1 个），
         #   方案里直接写清楚「谁盯哪几个」。
-        _rvtxt = ("监督员：开（主智能体定编 %d 名：%s）"
-                  % (max(1, len(_RVG)),
-                     "；".join("%s 盯 %s" % (g0["name"], "、".join(x["name"] for x in g0["specs"]))
-                               for g0 in _RVG) or "-")
-                   + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
-        # ★ 2026-12-26（用户要求）：方案里也写明派了几名质检员、各查谁的产物
-        _rvtxt += ("｜质检员：开（主智能体定编 %d 名：%s）"
-                   % (max(1, len(_QCG)),
-                      "；".join("%s 查 %s" % (g1["name"], "、".join(x["name"] for x in g1["specs"]))
-                               for g1 in _QCG) or "-"))
-        _rvtxt += "｜编制由主智能体定：忙不过来可用 adjust_staff 增派"
+        if _eco_on:
+            # ★ 2026-12-24（省钱版 eco）：不派监督员 / 质检员
+            _rvtxt = "【省钱版】本次不派监督员/质检员，请主智能体自行核对交付物"
+        else:
+            _rvtxt = ("监督员：开（主智能体定编 %d 名：%s）"
+                      % (max(1, len(_RVG)),
+                         "；".join("%s 盯 %s" % (g0["name"], "、".join(x["name"] for x in g0["specs"]))
+                                   for g0 in _RVG) or "-")
+                       + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
+            # ★ 2026-12-26（用户要求）：方案里也写明派了几名质检员、各查谁的产物
+            _rvtxt += ("｜质检员：开（主智能体定编 %d 名：%s）"
+                       % (max(1, len(_QCG)),
+                          "；".join("%s 查 %s" % (g1["name"], "、".join(x["name"] for x in g1["specs"]))
+                                   for g1 in _QCG) or "-"))
+            _rvtxt += "｜编制由主智能体定：忙不过来可用 adjust_staff 增派"
         _par = [sp["name"] for sp in specs if not sp["deps"]]
         _coord("方案：共 %d 个子任务，先并行 %d 个（%s）；%s"
                % (len(specs), len(_par), "、".join(_par[:6]) or "-", _rvtxt),
@@ -4620,25 +4674,25 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 # ★ 2026-12-24（用户反馈：协同效率太低）：原来每个子智能体最多巡检 4 次、
                 #   且结果满 60 字就触发 —— 6 个组员 = 24 次额外 LLM 调用，比干活本身还贵。
                 #   收到 2 次、且只在「有实质产出（≥200 字）」时才巡；终检仍在收尾统一做。
-                if mid_n["n"] < 2 and len(_st) >= 200:
+                if mid_n["n"] < 2 and len(_st) >= 200 and not collab_eco_mode():   # ★ 省钱版：不派中途质检
                     mid_n["n"] += 1
                     _spawn_child(_mid_check, (spec, _step),
                                  label="中途质检:%s" % (spec.get("name") or ""))
                 # ★ 2026-12-26（用户要求）：刚有产出就及时质检 —— 一调产出类工具（文档/表格/
                 #   PPT/图片…），质检员马上看一眼效果（完整性 / 美观 / 排版 / 水印广告），
                 #   每个子智能体最多自动质检 2 次（原 3 次，2026-12-24 降频），不阻塞员工。
-                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 2:
+                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 2 and not collab_eco_mode():   # ★ 省钱版：不派质检员
                     _QC_SEEN[spec["key"]] = _QC_SEEN.get(spec["key"], 0) + 1
                     _qc_spawn(spec, tname, str(res or ""))
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 分步交差失败", exc_info=True)
             # ★ 2026-12-20（调度规则②）：每次调完工具，把**最新的进度板**附在结果后面
             try:
-                snap = board_text(board, lock)
+                snap = board_text(board, lock, eco=_eco_on)
                 if snap and snap != "（暂无）" and snap != _last_board["snap"]:
                     _last_board["snap"] = snap
                     res = ("%s\n\n【并行进度板（实时 · 同伴的进展与结论，可参考）】\n%s"
-                           % (str(res), snap[:2000]))
+                           % (str(res), snap[:1200 if _eco_on else 2000]))
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 进度板附加失败", exc_info=True)
             # ★ 2026-12-20 协同升级：同伴定向发来的结论（send_to）
@@ -4767,7 +4821,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                   "以用户最新要求为准调整做法，并在结论里说明你改了什么。")
         sys_prompt = "\n".join(pl) + (
             "\n\n【并行进度板（其他子智能体的状态与已有结论，可参考）】\n%s\n"
-            % board_text(board, lock))
+            % board_text(board, lock, eco=_eco_on))
         if inbox_items:
             sys_prompt += ("\n【同伴定向发给你的结论】\n%s\n"
                            % "\n".join("· %s：%s" % (x["from"], x["text"][:700])
@@ -4775,7 +4829,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         # ★ 2026-12-21（用户要求）：协作室记忆 + 账本教训（栽过的坑要能借鉴）
         try:
             from . import collab_room as _cr_mem
-            _mem = _cr_mem.memory_text()
+            # ★ 2026-12-24（省 token · eco）：满血 8 条×900 字不变；省钱版 4 条×450 字（约省一半）
+            _mem = (_cr_mem.memory_text(max_msgs=4, max_chars=450)
+                    if _eco_on else _cr_mem.memory_text())
             if _mem:
                 sys_prompt += "\n\n" + _mem
         except Exception:                                   # noqa: BLE001
@@ -4783,6 +4839,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
         utxt = ("【子任务】%s\n\n（只做这一件事；完成后直接给结论。当前时间：%s）"
                 % (task_text, time.strftime("%Y-%m-%d %H:%M")))
+        # ★ 2026-12-24（省钱版 eco）：交差前自检（没有质检员把关）
+        if _eco_on:
+            utxt += ECO_SELF_CHECK
         if extra:
             utxt += "\n\n" + extra
         # ★ 2026-12-22（用户要求）：开跑前若用户已经中途发过话 → 先让它「偷听」到
@@ -4866,6 +4925,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                             max_rounds=_SUB_MAX_ROUNDS, temperature=0.4,
                             max_tokens=8192, thinking=True,
                             system_prompt=sys_prompt,
+                            eco=_eco_on,
                             should_stop=_stop_for(name)):
                         if kind == "content":
                             if val:
@@ -4923,7 +4983,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 raise RuntimeError("子智能体没有给出文字结论（正文为空）")
             _ev("done", answer[:200], answer=answer)
             # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）
-            _qc_spawn(spec, "交付物", answer)
+            # ★ 2026-12-24 省钱版：不派质检员 —— 交付物质检交主智能体自审
+            if not collab_eco_mode():
+                _qc_spawn(spec, "交付物", answer)
         except Exception as e:                              # noqa: BLE001
             err = "%s: %s" % (type(e).__name__, str(e)[:300])
             logger.warning("[subagent] %s 失败：%s", name, err)
@@ -5102,12 +5164,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     _live_done.add(_sp["key"])
                     # ★ 2026-12-23（效率）：小批量（≤4 人）不做即时抽查 —— 正式监督员审核马上就审同一份；
                     #   大批量也只抽查前 2 份（边生产边抽查的意义在「早发现」，不是每份都审一遍）。
-                    if len(specs) <= 4 or _spot_n[0] >= 2:
+                    # ★ 2026-12-24（省钱版 eco）：即时抽查要调 LLM 审核，整段跳过
+                    if _eco_on or len(specs) <= 4 or _spot_n[0] >= 2:
                         continue
                     _spot_n[0] += 1
                     _spawn_child(_live_spot, (_sp, _r),
                                  label="即时抽查:%s" % _sp["name"])
-                if time.time() - _last_beat >= 120:
+                if time.time() - _last_beat >= 120 and not _eco_on:   # ★ 2026-12-24 省钱版：不发监督员巡检心跳
                     _last_beat = time.time()
                     _btx = "👀 巡检中：%s" % ("；".join(
                         "%s（%s）" % (x["name"], clip_text(str(

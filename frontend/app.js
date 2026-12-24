@@ -3873,6 +3873,9 @@
           ? c[key] !== false : !!c[key];
         p.classList.toggle("on", on);
       });
+      // 协同三态（2026-12-24）：按 collab_enabled + collab_mode 还原初始态。
+      //   collab_enabled=false → 关；collab_enabled=true + collab_mode="eco" → 省钱；其余（含缺键）→ 满血
+      setCollabState(c.collab_enabled === false ? "off" : (c.collab_mode === "eco" ? "eco" : "full"));
       // 询问模式：二选一，不是开关（见 index.html 里为什么不加 data-cfg）
       setAskMode(c.ask_mode === "deep" ? "deep" : "quick");
       // 若联网模式已开启，顺带校验当前网络（断网时给出提示）
@@ -3973,8 +3976,9 @@
   async function saveToggles() {
     const body = {
       memory_enabled: $('.pill[data-cfg="memory_enabled"]').classList.contains("on"),
-      // 2026-12-21：【协同】开关（开着 = 可派子智能体；关着 = 只能主智能体自己干）
-      collab_enabled: $('.pill[data-cfg="collab_enabled"]').classList.contains("on"),
+      // 2026-12-24：协同三态 —— 事实来源是 collabState（pill 已去掉 data-cfg，不能再从 DOM 反推）
+      collab_enabled: collabState !== "off",
+      collab_mode: collabState === "eco" ? "eco" : "full",
       rag_enabled: $('.pill[data-cfg="rag_enabled"]').classList.contains("on"),
       web_enabled: $('.pill[data-cfg="web_enabled"]').classList.contains("on"),
       // 2026-11-21：局域网访问（绑 0.0.0.0）。后端只认 DEFAULT_CONFIG 里的键，
@@ -4039,12 +4043,8 @@
       if (key === "code_exec_enabled" && p.classList.contains("on")) {
         showToast("已开启：模型写的 Python 会在你电脑上真实执行（临时目录 + 时限，会拦截删除/联网类操作）", "warn");
       }
-      // 【协同】开关：明确告诉用户这一下点了意味着什么
-      if (key === "collab_enabled") {
-        const on = p.classList.contains("on");
-        showToast(on ? "已开启协同：可以自动派子智能体干活"
-                     : "已关闭协同：只能主智能体自己干，不再调用子智能体", on ? "ok" : "");
-      }
+      // 【协同】三态开关不在这里：pill 已去掉 data-cfg，改由 #collabPill 自己的 onclick
+      //   （setCollabState 那一段）处理，避免和这套布尔逻辑重复触发。
       // 局域网访问：绑定只发生在启动那一刻，必须明确告诉用户「重启才生效」，
       //   否则他会以为点了没反应（这正是上一版被误判成"功能坏了"的那类体验）
       if (key === "allow_lan") {
@@ -4067,6 +4067,54 @@
       }
     };
   });
+
+  // ---------- 【协同】三态循环开关（2026-12-24 用户要求：两套机制前端随意切换） ----------
+  // 点一下循环： 关 → 满血 → 省钱 → 关
+  //   · 关   = collab_enabled:false（只能主智能体自己干）
+  //   · 满血 = collab_enabled:true + collab_mode:"full"（监督员 / 质检员 / 中层领导全套照旧）
+  //   · 省钱 = collab_enabled:true + collab_mode:"eco"（质检由主智能体自己审，不派监督员 / 质检员 / 中层领导）
+  // ⚠️ 这个 pill 在 index.html 里**故意没加 data-cfg**，所以 .pill[data-cfg] 那套布尔逻辑碰不到它；
+  //   点击只走这里一套（避免重复触发）。事实来源是下面的 collabState，不再从 DOM 反推。
+  const COLLAB_STATES = {
+    off:  { name: "关",   label: "协同·关",   cfg: { collab_enabled: false, collab_mode: "full" },
+            toast: "已关闭协同：只能主智能体自己干，不再调用子智能体", tone: "" },
+    full: { name: "满血", label: "协同·满血", cfg: { collab_enabled: true, collab_mode: "full" },
+            toast: "已切到满血版协同：监督员 / 质检员 / 中层领导全套照旧", tone: "ok" },
+    eco:  { name: "省钱", label: "协同·省钱", cfg: { collab_enabled: true, collab_mode: "eco" },
+            toast: "已切到省钱版协同：质检由主智能体自己审，不派监督员 / 质检员", tone: "ok" },
+  };
+  const COLLAB_CYCLE = ["off", "full", "eco"];   // 点一下往前跳一格
+  let collabState = "full";
+  function setCollabState(s) {
+    collabState = COLLAB_STATES[s] ? s : "full";
+    const p = document.getElementById("collabPill");
+    if (!p) return;
+    const m = COLLAB_STATES[collabState];
+    let t = p.querySelector(".collab-txt");     // 只改文字，别把 <i class="sw"> 小圆点覆盖掉
+    if (!t) {
+      t = document.createElement("span");
+      t.className = "collab-txt";
+      p.appendChild(t);
+    }
+    t.textContent = m.label;
+    p.classList.toggle("on", collabState !== "off");
+    p.title = "协同模式：" + m.name + "（点一下切换：关 → 满血 → 省钱 → 关）";
+  }
+  (function bindCollabPill() {
+    const p = document.getElementById("collabPill");
+    if (!p) return;
+    p.onclick = async () => {
+      const next = COLLAB_CYCLE[(COLLAB_CYCLE.indexOf(collabState) + 1) % COLLAB_CYCLE.length];
+      setCollabState(next);                     // 先变样子，点下去立刻有反馈
+      try {
+        await api("/api/config", { method: "POST", body: JSON.stringify(COLLAB_STATES[next].cfg) });
+        showToast(COLLAB_STATES[next].toast, COLLAB_STATES[next].tone);
+      } catch (e) {
+        showToast("协同切换失败：" + String((e && e.message) || e), "warn");
+      }
+    };
+  })();
+  setCollabState("full");
 
   // 模型**全自动选择** —— 一律走后端的按轮路由，前端不做手动指定。
   // （曾经加过手动下拉，用户反馈"手动太麻烦了"，已移除。
