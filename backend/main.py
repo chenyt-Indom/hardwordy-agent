@@ -9004,6 +9004,75 @@ def _ollama_loaded_models() -> set:
 _BOSS_WHISPER_SEEN: dict = {}
 
 
+# ══════════════════════════════════════════════════════════════════
+# ★ 2026-12-25（用户要求）：主智能体**单独完成**（本轮没派子智能体）时，
+#   交付前也要过「双通道终检」—— 逐页人眼（look_at_image / look_at_screen）
+#   + 逐页代码校验（run_python），缺一页 / 缺一个通道 → pass=False → 打回重做一轮。
+#   口径与 subagent._qc_final 的终检完全一致（同一份 _QC_SYS + qc_tool_schemas）。
+# ══════════════════════════════════════════════════════════════════
+_MAIN_GATE_PRODUCT_TOOLS = {
+    "make_docx", "make_pptx", "make_xlsx", "edit_office",
+    "generate_image", "edit_image", "compose_images",
+    "composite_image", "cutout_image", "video_edit",
+}
+_MAIN_GATE_SPAWN_TOOLS = {"spawn_subagents", "add_work"}
+
+
+def main_final_gate(user_text: str, products: list, api_key: str = "",
+                    model: str = "") -> dict | None:
+    """主智能体单独完成路径的交付前终检（逐页人眼 + 逐页代码）。
+    返回 {"pass": bool, "issues": [...], ...}；
+    没跑成（没 key / 解析不出）→ None（不拦，但不冒充通过）。"""
+    try:
+        from . import subagent as _sa
+        from . import deepseek_client as _ds
+        key = (api_key or "").strip()
+        if not key:
+            try:
+                key = _sa._auto_key() or ""
+            except Exception:                               # noqa: BLE001
+                key = ""
+        if not key:
+            return None
+        lines = ["【任务】" + (user_text or "")[:1500],
+                 "\n【本轮产出（主智能体单独完成，未派子智能体）】"]
+        for nm, rs in (products or [])[-12:]:
+            lines.append("\n■ %s：%s" % (nm, str(rs)[:1500]))
+        lines.append("\n【交付前终检 · 硬性要求】")
+        lines.append("① 逐页人眼：**每一页**都调 look_at_image（或 look_at_screen）亲眼看，不许抽样；")
+        lines.append("② 逐页代码：调 run_python 逐页校验（非白像素占比 / 标准差 / "
+                     "渲染尺寸 vs 源图尺寸 / 页数 / 图片对象数）；")
+        lines.append("③ 报告必须带 pages_total / pages_seen / pages_code_checked 三个数，"
+                     "pages_seen 与 pages_code_checked 都要 == pages_total（缺一页 pass=false）；")
+        lines.append("④ 最后输出 JSON：{\"pass\":true/false,\"score\":0-10,\"pages_total\":N,"
+                     "\"pages_seen\":X,\"pages_code_checked\":Y,"
+                     "\"issues\":[{\"where\":\"\",\"dimension\":\"\",\"problem\":\"\",\"fix\":\"\"}]}")
+        _mdl = (model or "").strip()
+        if not _mdl or "deepseek" not in _mdl.lower():
+            _mdl = _sa._DEFAULT_MODEL      # 终检走云端，本地模型名传过去会 400
+        acc = []
+        for kind, val in _ds.chat_stream_with_tools(
+                [{"role": "user", "content": "\n".join(lines)}],
+                _mdl, key,
+                _sa.qc_tool_schemas(),
+                lambda _n, _a: _sa.qc_tool_exec(_n, _a, {}),
+                max_rounds=20, temperature=0.1, max_tokens=1400,
+                thinking=False, system_prompt=_sa._QC_SYS):
+            if kind == "content" and val:
+                acc.append(str(val))
+        data = _sa._parse_json_obj("".join(acc).strip())
+        if not isinstance(data, dict):
+            return None
+        out = {"pass": bool(data.get("pass", True)), "score": data.get("score"),
+               "issues": data.get("issues") or [], "_qc": True,
+               "stage": "主智能体终检"}
+        _sa.qc_dual_channel(out, data)
+        return out
+    except Exception:                                       # noqa: BLE001
+        logger.debug("主智能体终检失败", exc_info=True)
+        return None
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest,
                x_image_key: str = Header(default=""),
@@ -10009,6 +10078,9 @@ async def chat(req: ChatRequest,
         #   每轮工具轮开头看一眼有没有新指令，有就注入。
         #   ⚠️ 2026-12-31 补：读到的时刻记在模块级 _BOSS_WHISPER_SEEN —— **不能每轮重置**，
         #     否则「最终答复流式输出」期间来的指令这一轮读不到、下一轮又被重置 → 永久丢失。
+        # ★ 2026-12-25（用户要求）：主智能体单独完成路径的终检状态
+        _gate_products: list = []    # 本轮产出（工具名, 结果摘要）
+        _final_gate_done = False     # 终检只跑一次，避免死循环
         for _round in range(_max_rounds):
             # ★★ 每轮开头先看有没有被终止。用户点终止时后台可能正卡在工具里，
             #   工具一跑完就会走到这里；不检查的话它还会再调一次模型、再跑一轮工具。
@@ -10658,6 +10730,33 @@ async def chat(req: ChatRequest,
                         continue
                 except Exception:                               # noqa: BLE001
                     logger.debug("老板中途指令补查失败", exc_info=True)
+                # ★ 2026-12-25（用户要求）：主智能体**单独完成**（本轮没派子智能体）时，
+                #   交付前也要过「双通道终检」——逐页人眼 + 逐页代码，缺一即打回重做一轮。
+                if (not _final_gate_done and _gate_products
+                        and not (used_tools & _MAIN_GATE_SPAWN_TOOLS)
+                        and _round + 1 < _max_rounds):
+                    _final_gate_done = True
+                    yield json.dumps({"note": "交付前终检：逐页人眼 + 代码逐页校验 …"},
+                                     ensure_ascii=False) + "\n"
+                    _gate = main_final_gate(
+                        last_user or "", _gate_products,
+                        (x_deepseek_key or ctx.get("ds_key") or ""), model)
+                    if _gate is not None and not _gate.get("pass"):
+                        if len(final_text) > _round_text0:
+                            final_text = final_text[:_round_text0]
+                            yield json.dumps({"message": {"content_reset": True}},
+                                             ensure_ascii=False) + "\n"
+                        _gi = "；".join(
+                            "[%s] %s → %s" % (x.get("where") or "?",
+                                              x.get("problem") or "-",
+                                              x.get("fix") or "-")
+                            for x in (_gate.get("issues") or [])[:4]
+                            if isinstance(x, dict))
+                        working.append({"role": "user", "content": (
+                            "（系统提示）交付前终检**没通过**：%s。"
+                            "请立刻用工具把问题改掉（改文件 / 重新生成），改完再回答用户。"
+                            % (_gi or "终检未通过"))})
+                        continue
                 break  # 本轮无工具调用，得到最终答复
 
             # ---------- 执行工具（Agent loop）----------
@@ -10843,6 +10942,12 @@ async def chat(req: ChatRequest,
             _round_cards = []
             for _idx, name, result, ev in sorted(gathered, key=lambda x: x[0]):
                 used_tools.add(name)
+                # ★ 2026-12-25：记下本轮产出（给「主智能体单独完成」的终检闸门用）
+                if name in _MAIN_GATE_PRODUCT_TOOLS:
+                    try:
+                        _gate_products.append((name, str(result)[:1500]))
+                    except Exception:                       # noqa: BLE001
+                        pass
                 # 记进「工具动作账本」：这是"刚才改了什么"唯一的可靠来源
                 try:
                     _args = calls[_idx][1] if 0 <= _idx < len(calls) else {}
@@ -13322,6 +13427,10 @@ async def chat_deepseek(req: ChatRequest,
 
         def worker() -> None:
             ui_events: list = []                 # tools.dispatch 往里追加 UI 事件
+            # ★ 2026-12-25（用户要求）：主智能体单独完成路径的终检（云端通道）
+            _cloud_gate_products: list = []      # 本轮产出（工具名, 结果摘要）
+            _cloud_gate_done = False             # 终检只跑一次
+            _cloud_used: set = set()             # 本轮调过的工具（判断有没有派子智能体）
             try:
                 ctx = {
                     # DeepSeek 是纯文本协议：不给图片类字段
@@ -13363,6 +13472,13 @@ async def chat_deepseek(req: ChatRequest,
                         actlog.record(session, name, args, ok=False, result=str(_e))
                         raise
                     actlog.record(session, name, args, ok=True, result=_r)
+                    # ★ 2026-12-25：记下本轮产出（给终检闸门用）
+                    try:
+                        _cloud_used.add(name)
+                        if name in _MAIN_GATE_PRODUCT_TOOLS:
+                            _cloud_gate_products.append((name, str(_r)[:1500]))
+                    except Exception:                       # noqa: BLE001
+                        pass
                     return _r
 
                 # ★ 2026-11-17：对话也记账，标签 chat。不设的话会落到「未标注」，
@@ -13372,8 +13488,9 @@ async def chat_deepseek(req: ChatRequest,
                     _ul.set_tag("chat")
                 except Exception:                       # noqa: BLE001
                     logger.debug("usage tag failed", exc_info=True)
-                for kind, val in deepseek_client.chat_stream_with_tools(
-                        clean, model, x_deepseek_key, tool_schemas, executor,
+                def _gate_stream(msgs):
+                    for kind, val in deepseek_client.chat_stream_with_tools(
+                            msgs, model, x_deepseek_key, tool_schemas, executor,
                         temperature=min(1.3, max(0.0, temp)),
                         # 采样参数跟本地通道保持一致（之前 top_p 完全没传）
                         top_p=min(1.0, max(0.01, float(cfg.get("top_p") or 0.95))),
@@ -13393,12 +13510,35 @@ async def chat_deepseek(req: ChatRequest,
                         should_stop=_stop_token.is_set,
                         # ★ 2026-12-31 补：每轮开头 / 收尾前读「老板中途指令」（同本地通道）
                         steer=_ds_steer):
-                    # 先把上一轮工具产生的 UI 事件排出去
+                        # 先把上一轮工具产生的 UI 事件排出去
+                        while ui_events:
+                            q.put(("ui", ui_events.pop(0)))
+                        q.put((kind, val))
                     while ui_events:
                         q.put(("ui", ui_events.pop(0)))
-                    q.put((kind, val))
-                while ui_events:
-                    q.put(("ui", ui_events.pop(0)))
+
+                _gate_stream(clean)
+                # ★ 2026-12-25（用户要求）：主智能体**单独完成**（本轮没派子智能体）时，
+                #   交付前也要过「双通道终检」——逐页人眼 + 逐页代码，缺一即打回重做一轮。
+                if (not _cloud_gate_done and _cloud_gate_products
+                        and not (_cloud_used & _MAIN_GATE_SPAWN_TOOLS)
+                        and not _stop_token.is_set()):
+                    _cloud_gate_done = True
+                    q.put(("note", "交付前终检：逐页人眼 + 代码逐页校验 …"))
+                    _g = main_final_gate(last_user or "", _cloud_gate_products,
+                                         x_deepseek_key, "")
+                    if _g is not None and not _g.get("pass"):
+                        _gi = "；".join(
+                            "[%s] %s → %s" % (x.get("where") or "?",
+                                              x.get("problem") or "-",
+                                              x.get("fix") or "-")
+                            for x in (_g.get("issues") or [])[:4]
+                            if isinstance(x, dict))
+                        clean.append({"role": "user", "content": (
+                            "（系统提示）交付前终检**没通过**：%s。"
+                            "请立刻用工具把问题改掉（改文件 / 重新生成），改完再回答用户。"
+                            % (_gi or "终检未通过"))})
+                        _gate_stream(clean)
             except Exception as e:               # noqa: BLE001
                 # ★ 2026-11-15 新增：云端不可用（402 余额不足 / 401 / 超时 / 5xx…）
                 #   时自动降级到本地 Ollama，**不让整轮对话直接报废**。
