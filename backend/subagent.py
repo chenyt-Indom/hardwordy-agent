@@ -1599,6 +1599,92 @@ def clip_text(v, n: int) -> str:
     return " ".join(str(v if v is not None else "").split())[:n]
 
 
+# ===== ★ 2026-12-25（用户要求 · 一盘散沙 → 一个体系）可见性自动分级（纯函数 · 零 LLM 调用）=====
+#   公共事实词（时间/点位/预算/票价/口径/结论/路线/行程/地址/电话/开放时间/预约）→ public（公共板，全员可见）
+#   跨组依赖（depends_on / send_to 指向别的组或主智能体）→ public
+#   草稿 / 试错 / 原始数据 → group（组内板，只有同组能看）
+#   其余默认 group
+_VIS_PUBLIC_WORDS = ("开放时间", "时间", "点位", "预算", "票价", "口径", "结论", "路线",
+                     "行程", "地址", "电话", "预约")
+_VIS_GROUP_WORDS = ("草稿", "试错", "原始", "中间结果", "临时", "scratch", "draft", "wip")
+_VIS_MAIN_NAMES = ("主智能体", "主控", "上级", "领导", "main", "leader", "boss")
+
+
+def _vis_dedupe(ws):
+    """去掉被更长命中词包含的短词（例如同时命中「开放时间」和「时间」→ 只留「开放时间」）。"""
+    return [w for w in ws if not any(w != o and w in o for o in ws)]
+
+
+def classify_visibility_detail(task):
+    """可见性自动分级 → 返回 (verdict, hits)；verdict 取 "public" 或 "group"。
+    hits 是命中的词 / 理由（写审计日志用）。
+    纯文本 + 元数据判定：不调 LLM、不读写全局状态、不联网。
+    规则（开会已对齐，按此顺序判）：
+      1) 跨组依赖（depends_on / send_to 指向别的组或主智能体）→ public
+      2) 命中公共事实词 → public
+      3) 命中草稿 / 试错 / 原始数据词 → group
+      4) 其余 → group
+    """
+    if isinstance(task, str):
+        task = {"task": task}
+    if not isinstance(task, dict):
+        task = {}
+    tx = []
+    for _k in ("task", "prompt", "desc", "title", "role", "deliverable", "name"):
+        _v = task.get(_k)
+        if isinstance(_v, (list, tuple)):
+            _v = " ".join(str(x) for x in _v)
+        if _v:
+            tx.append(str(_v))
+    text = " ".join(tx)
+    low = text.lower()
+
+    # ① 跨组依赖：depends_on / send_to 指向别的组 或 主智能体
+    _tgts = []
+    for _k in ("depends_on", "deps", "send_to", "needs"):
+        _v = task.get(_k)
+        if isinstance(_v, str):
+            _tgts += [x for x in re.split(r"[,，、;；\s]+", _v) if x]
+        elif isinstance(_v, (list, tuple, set)):
+            _tgts += [str(x).strip() for x in _v if str(x).strip()]
+    _grp = str(task.get("group") or "").strip()
+    _peers = task.get("peers") if isinstance(task.get("peers"), dict) else {}
+    _cross = []
+    for _t in _tgts:
+        _t = str(_t).strip()
+        if not _t:
+            continue
+        if _t in _VIS_MAIN_NAMES:
+            _cross.append(_t)                      # 要交给 / 依赖主智能体
+            continue
+        _pg = str(_peers.get(_t) or "").strip()
+        if _pg and _grp and _pg != _grp:
+            _cross.append(_t)                      # 依赖 / 传话对象在别的组
+            continue
+        if (not _pg) and re.search(r"(其他组|别的组|外组|^G\d+|组$|组[:：])", _t):
+            _cross.append(_t)                      # 明写了组号 / 组名
+    if _cross:
+        return "public", ["跨组依赖:%s" % x for x in _cross[:3]]
+
+    # ② 公共事实词 / ③ 草稿·试错·原始数据
+    _ph = _vis_dedupe([w for w in _VIS_PUBLIC_WORDS if w in low])
+    _gh = [w for w in _VIS_GROUP_WORDS if w in low]
+    if _ph:
+        _hits = ["公共事实词:%s" % "、".join(_ph[:3])]
+        if _gh:
+            _hits.append("兼有组内词:%s" % "、".join(_gh[:2]))
+        return "public", _hits
+    if _gh:
+        return "group", ["组内词:%s" % "、".join(_gh[:3])]
+    return "group", ["默认:group"]
+
+
+def classify_visibility(task) -> str:
+    """可见性自动分级（纯函数 · 零 LLM 调用）→ "public"（公共板，全员可见）或 "group"（组内板）。
+    规则见 classify_visibility_detail。（★ 用户 2026-12-25：「有些需要全员可见，有些按任务分组隔离」）"""
+    return classify_visibility_detail(task)[0]
+
+
 def msg_text(content) -> str:
     """把一条消息的 content（字符串 / 多模态 list）压成纯文本。"""
     if isinstance(content, str):
@@ -1645,51 +1731,156 @@ def history_from_messages(msgs, limit: int = 14, per: int = 1200) -> list:
     return out[-limit:]
 
 
-def board_text(board: dict, lock, eco: bool = False) -> str:
-    """并行进度板：每个子智能体现在在干什么 / 已经得出什么结论。
+# ★ 2026-12-25（用户要求 · 横向协同硬机制）：同批 ≥2 个子智能体 → 派活即把这份
+#   【横向协同契约（硬性）】追加进每个人的任务正文（不是口头建议）。零额外 LLM 调用。
+COLLAB_DECL_KEYS = ("我打算怎么做", "我需要谁给什么", "我能给谁什么")
 
-    ★ 2026-12-24（省 token · eco）：eco=True 时只列最近 8 条、每条截短（满血版默认不变）。
-    """
+
+def collab_contract_text(me_name: str, peers: list) -> str:
+    """给单个子智能体的【横向协同契约（硬性）】正文。peers = [(name, role), ...]。
+    用户原话：「顺路这个东西你不交流具体计划交通路线以及景点酒店分布这两个岗位都各干各的了」。"""
+    plist = ("、".join("%s（%s）" % (n, (r or "成员")) for n, r in list(peers or [])[:5])
+             or "（同批同伴）")
+    return (
+        "【横向协同契约（硬性 · 同批 ≥2 人必须遵守）】\n"
+        "同批还有同伴：%s。你们各管一块，但计划必须互相对齐 —— 不许各干各的。\n"
+        "① 开工后、动手写产物之前：先 tell_peer 把你这块的关键假设告诉交叉岗位 —— "
+        "时间 / 点位顺序 / 预算 / 交通方式 / 分工边界；并写清「我需要谁给什么」「我能给谁什么」。\n"
+        "② 只有 1 个同伴也要至少 tell_peer 一次；开工对齐 + 收尾交叉核对各一次；"
+        "要改计划 / 有分歧 → meet（rounds≥2，发言精简）或 tell_main，别自己拍板。\n"
+        "③ 交换范例（交通岗 ↔ 景点岗 必须交换）：每天起点 / 终点、景点先后顺序、两点间通勤耗时、"
+        "闭馆时间与预约时段；景点岗定了顺序立刻告诉交通岗，交通岗算出耗时立刻回给景点岗，"
+        "任一方改路线必须通知另一方。\n"
+        "④ 第一次回复开头先写三行（系统会自动写进共享进度板给同伴看）：\n"
+        "   我打算怎么做：…\n   我需要谁给什么：…\n   我能给谁什么：…"
+    )
+
+
+def parse_collab_decl(text: str) -> str:
+    """从子智能体回复里抽出「协同声明」三行（我打算怎么做 / 我需要谁给什么 / 我能给谁什么）
+    → 压成一行写进共享进度板。一行都抽不到 → ""（纯文本解析，零额外 LLM 调用）。"""
+    s = str(text or "")
+    if not s:
+        return ""
+    out = []
+    for k in COLLAB_DECL_KEYS:
+        m = re.search(k + r"[*\s`]{0,4}[:：]\s*([^\n]{1,160})", s)
+        if not m:
+            continue
+        v = re.sub(r"\s+", " ", m.group(1)).strip().strip("*`·>-— ")
+        if v:
+            out.append("%s：%s" % (k, v[:40]))
+    return " ｜ ".join(out)
+
+
+# ===== ★ 2026-12-25（用户要求 · 两级看板）=====
+#   公共板 public：全员可见（每个子智能体 prompt 都注入）—— 只放可复用事实（时间/点位/预算/口径/结论），≤600 字、最近 6 条
+#   组内板 group ：只有同组能看 —— 草稿 / 试错 / 原始数据，≤300 字
+#   两级都是「超长就截断」，prompt 不许膨胀（省钱是硬指标）。
+_BOARD_PUB_MAX = 600
+_BOARD_GRP_MAX = 300
+_BOARD_PUB_N = 6
+_BOARD_GRP_N = 4
+
+
+def _board_items(board: dict, lock):
+    """进度板条目 → 按 t 倒序（最新的排前面；上一波已完成的结论仍留在后面）。"""
     try:
         with lock:
             items = list(board.values())
     except Exception:                                       # noqa: BLE001
         items = []
-    if not items:
-        return "（暂无）"
-    # ★ 2026-12-20：最新的排前面（当前这一波的子智能体优先看到；
-    #   上一波已完成的结论仍保留在后面，后续波次能读到 —— 用户要的「共享进度板」）
     try:
         items = [x for x in items if isinstance(x, dict)]
         items.sort(key=lambda x: float(x.get("t") or 0), reverse=True)
     except Exception:                                       # noqa: BLE001
         logger.debug("board sort 失败", exc_info=True)
+    return items
+
+
+def _board_line(it: dict) -> str:
+    """一条进度板条目 → 一行文字（公共板 / 组内板共用）。"""
     st_cn = {"queued": "排队中", "run": "进行中", "start": "刚起步", "retry": "重试中",
              "tool": "在调工具", "done": "已完成", "error": "失败"}
-    # ★ 2026-12-25（用户要求 · 上下文瘦身）：两种模式统一收紧 —— 最多 6 条、每条 ≤300 字
-    _n_items = 6
     _n_task = 50
+    _n_collab = 70
     _n_last = 24
-    _n_ans = 120
+    _n_ans = 110
     _n_err = 60
+    line = "· %s%s：%s" % (
+        it.get("name") or "?",
+        ("[%s]" % it["role"]) if it.get("role") else "",
+        st_cn.get(it.get("state"), it.get("state") or ""))
+    # ★ 2026-12-25（用户要求 · 横向协同）：有「协同声明」→ 先亮协同（我打算怎么做 /
+    #   我需要谁给什么 / 我能给谁什么，同伴照着对齐）；没有才退回显示「负责：任务」。
+    if it.get("collab") and not it.get("answer"):
+        line += " ｜ 协同：%s" % str(it["collab"])[:_n_collab]
+    elif it.get("task") and not it.get("answer"):
+        line += " ｜ 负责：%s" % str(it["task"])[:_n_task]
+    if it.get("last"):
+        line += "（%s）" % str(it["last"])[:_n_last]
+    if it.get("answer"):
+        line += " → 结论：%s" % str(it["answer"])[:_n_ans]
+    if it.get("pub"):
+        line += " → 上公共板：%s" % str(it["pub"])[:120]
+    if it.get("error"):
+        line += " → 错误：%s" % str(it["error"])[:_n_err]
+    return line
+
+
+def _board_pack(lines, max_chars: int, max_items: int) -> str:
+    """按「最多 max_items 条 + 总长 ≤ max_chars 字」打包：超了就截断（从最旧的开始丢）。"""
+    out, n = [], 0
+    for ln in lines[:max_items]:
+        if n + len(ln) + (1 if out else 0) > max_chars:
+            if not out:
+                out.append(ln[:max_chars])               # 单条就超限：硬截断
+            break
+        out.append(ln)
+        n += len(ln) + 1
+    return "\n".join(out) or "（暂无）"
+
+
+def board_public_text(board: dict, lock, eco: bool = False) -> str:
+    """【公共板 · public】全员可见（每个子智能体 prompt 都注入）。
+    只放可复用事实（时间 / 点位 / 预算 / 口径 / 结论）→ ★ 限长 ≤600 字、只取最近 6 条。
+    vis 没标的旧条目按 public 处理（向后兼容）。"""
     lines = []
-    for it in items[:_n_items]:
-        if not isinstance(it, dict):
+    for it in _board_items(board, lock):
+        if str(it.get("vis") or "public") != "public" and not it.get("pub"):
             continue
-        line = "· %s%s：%s" % (
-            it.get("name") or "?",
-            ("[%s]" % it["role"]) if it.get("role") else "",
-            st_cn.get(it.get("state"), it.get("state") or ""))
-        if it.get("task") and not it.get("answer"):
-            line += " ｜ 负责：%s" % str(it["task"])[:_n_task]
-        if it.get("last"):
-            line += "（%s）" % str(it["last"])[:_n_last]
-        if it.get("answer"):
-            line += " → 结论：%s" % str(it["answer"])[:_n_ans]
-        if it.get("error"):
-            line += " → 错误：%s" % str(it["error"])[:_n_err]
-        lines.append(line)
-    return "\n".join(lines) or "（暂无）"
+        lines.append(_board_line(it))
+    return _board_pack(lines, _BOARD_PUB_MAX, _BOARD_PUB_N)
+
+
+def board_group_text(board: dict, lock, group: str = "") -> str:
+    """【组内板 · group】只有同组能看（草稿 / 试错 / 原始数据）→ ★ 限长 ≤300 字。
+    group 给了就只取同组的条目（别的组看不到）。"""
+    g = str(group or "").strip()
+    lines = []
+    for it in _board_items(board, lock):
+        if str(it.get("vis") or "public") != "group":
+            continue
+        if g and str(it.get("group") or "").strip() != g:
+            continue
+        lines.append(_board_line(it))
+    return _board_pack(lines, _BOARD_GRP_MAX, _BOARD_GRP_N)
+
+
+def board_text(board: dict, lock, eco: bool = False) -> str:
+    """兼容旧调用 = 公共板（≤600 字）。
+    ★ 2026-12-25 拆成两级：board_public_text（公共板，全员可见）/ board_group_text（组内板，仅同组）。"""
+    return board_public_text(board, lock, eco=eco)
+
+
+def board_bundle_text(board: dict, lock, group: str = "", eco: bool = False) -> str:
+    """两级看板拼在一起（两处注入点用）：公共板 ≤600 字 + 组内板 ≤300 字。"""
+    pub = board_public_text(board, lock, eco=eco)
+    grp = board_group_text(board, lock, group=group)
+    txt = "【公共板 · 全员可见 · 可复用事实】\n%s" % pub
+    if grp and grp != "（暂无）":
+        txt += "\n【组内板 · 只有同组能看】\n%s" % grp
+    return txt
 
 
 @_utag("pick")
@@ -2949,6 +3140,32 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             "group": _grp,
             "lead": _ld,
         })
+
+    # ★ 2026-12-25（用户要求 · 一盘散沙 → 一个体系）：可见性自动分级（纯函数 · 零 LLM 调用）
+    #   → 命中公共事实词 / 跨组依赖 = public（公共板，全员可见）；草稿/试错/原始数据 = group（组内板）
+    #   判定结果落在 spec["vis"]；审计两处：logger.info 一行 + 协作室 kind="visibility"（≤120 字）
+    def _classify_specs_vis(_sp_list, _only_new=True):
+        _peers = {str(sp.get("name") or ""): str(sp.get("group") or "") for sp in _sp_list}
+        for _sp in _sp_list:
+            if _only_new and _sp.get("vis"):
+                continue
+            try:
+                _vd, _vh = classify_visibility_detail({
+                    "name": _sp.get("name"), "role": _sp.get("role"),
+                    "task": _sp.get("task"), "deliverable": _sp.get("deliverable"),
+                    "group": _sp.get("group"), "depends_on": _sp.get("deps") or [],
+                    "send_to": _sp.get("send_to") or [], "peers": _peers})
+            except Exception:                               # noqa: BLE001
+                logger.debug("classify_visibility 失败", exc_info=True)
+                _vd, _vh = "group", ["判定异常→默认group"]
+            _sp["vis"] = _vd
+            _sp["vis_hits"] = _vh
+            logger.info("classify_visibility name=%s → %s hits=%s",
+                        _sp.get("name"), _vd, _vh)
+        return _sp_list
+
+    _classify_specs_vis(specs)
+
     if not specs:
         return "[spawn_subagents] tasks 里没有一条有效的子任务（每条要有 task 字段）。"
 
@@ -3042,6 +3259,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 str(sp.get("tier") or "") == "lead" for sp in specs):
             _n0 = len(specs)
             specs = auto_wrap_leads(specs, _sz0)
+            _classify_specs_vis(specs)          # 自动收编出来的中层领导也补一遍可见性
             _auto_lead_note = ("\n【自动建组】任务规模=%s，主智能体给的是 %d 条平铺任务 → "
                                "已自动收编为 %d 位中层领导（%s），由他们各自 spawn 组员。"
                                % (_sz0, _n0, len(specs),
@@ -3184,6 +3402,17 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
     spec_by_key = {sp["key"]: sp for sp in specs}
 
+    # ★ 2026-12-25（用户要求 · 横向协同硬机制）：同批 ≥2 人 → 给每个子智能体的任务正文末尾
+    #   自动追加【横向协同契约（硬性）】：开工先跟交叉岗位交换关键假设（时间/点位顺序/预算/
+    #   交通方式）、写清「我要谁给什么 / 我能给谁什么」、第一次回复给三行协同声明。
+    #   零额外 LLM 调用（只是任务正文多几行）。
+    if len(specs) >= 2:
+        for _sp in specs:
+            _prs = [(_x["name"], _x.get("role") or "") for _x in specs
+                    if _x.get("key") != _sp.get("key")]
+            _sp["task"] = (str(_sp.get("task") or "").rstrip() + "\n\n"
+                           + collab_contract_text(_sp["name"], _prs))
+
     # ---- 审核参数 ----
     review_on = True
     review_rounds = 1
@@ -3255,12 +3484,18 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             return not _alive(name)
         return _f
 
+    # ★ 2026-12-25（用户要求 · 公共板）：谁已经往公共板写过（tell_peer 分享过 / 在公共板留过结论）
+    #   —— 收工时没写过 → 由代码把最终结论自动补一条上公共板（硬钩子，见收工处）
+    _pubw = {}
+
     # ★ 2026-12-20（用户要求，调度规则②）：**先把这一波的全部子任务写进进度板（排队中）**。
     with lock:
         for sp in specs:
             board[sp["id"]] = {"id": sp["id"], "name": sp["name"], "state": "queued",
                                "t": time.time(), "task": clip_text(sp["task"], 90),
-                               "role": sp.get("role") or ""}
+                               "role": sp.get("role") or "",
+                               "vis": sp.get("vis") or "public",      # ★ 可见性自动分级的结果
+                               "group": sp.get("group") or ""}
 
     def _emit(ev):
         try:
@@ -3305,6 +3540,19 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             _cr.stream_chunk(sender, role, text, kind=kind, color=color, scope=scope)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 流式写入失败", exc_info=True)
+
+    # ★ 2026-12-25（用户要求 · 可见性自动分级落审计）：派工时自动判出的 public / group 往协作室记一条
+    #   （kind="visibility"，极短 ≤120 字）—— 老板和同伴一眼看得到谁进了公共板、谁只在本组。
+    try:
+        for sp in specs:
+            if str(sp.get("vis") or "") not in ("public", "group"):
+                continue
+            _vhit = "、".join(sp.get("vis_hits") or [])[:40]
+            _vmsg = clip_text("👁 %s → %s（%s）" % (sp.get("name") or "?",
+                                                    sp["vis"], _vhit), 120)
+            _room("系统", "协调", _vmsg, kind="visibility")
+    except Exception:                                       # noqa: BLE001
+        logger.debug("可见性审计写协作室失败", exc_info=True)
 
     # ★ 2026-12-22（用户要求）：子智能体**主动找主智能体对话**（多轮）——
     #   员工有想法 / 拿不准 / 想改做法时调 tell_main 说一句，主智能体当场思考并回复
@@ -3387,6 +3635,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         t = clip_text(msg, 400)
         if not t:
             return "（tell_peer：没有给 message）"
+        _pubw[str(spec.get("name") or "")] = True      # ★ 已往公共板写过（分享给同伴了）
         names = to_names if isinstance(to_names, (list, tuple)) else [to_names]
         peers = []
         for nm in names:
@@ -4564,6 +4813,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         answer = ""
         err = ""
         used = []
+        # ★ 2026-12-25（用户要求 · 横向协同闸门）：这一趟有没有跟同伴交流过（tell_peer / meet）；
+        #   _gate_nag = 已提醒过几次（最多 2 次，免得刷屏烧 token）。
+        _collab_seen = {"n": 0}
+        _gate_nag = {"n": 0}
 
         def _ev(state, text="", **kw):
             if state == "think":
@@ -4670,6 +4923,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         mid_n = {"n": 0}
 
         def _exec(tname, targs):
+            # ★ 2026-12-25（用户要求 · 横向协同闸门）：跟同伴交流过就记一笔
+            if tname in ("tell_peer", "meet"):
+                _collab_seen["n"] += 1
             # ★ 2026-12-22：子智能体 → 主智能体的主动对话（虚拟工具，不走 tools.dispatch）
             if tname == "tell_main":
                 _ta = targs if isinstance(targs, dict) else {}
@@ -4789,7 +5045,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 logger.debug("subagent 分步交差失败", exc_info=True)
             # ★ 2026-12-20（调度规则②）：每次调完工具，把**最新的进度板**附在结果后面
             try:
-                snap = board_text(board, lock, eco=_eco_on)
+                snap = board_bundle_text(board, lock, group=spec.get("group") or "", eco=_eco_on)
                 if snap and snap != "（暂无）" and snap != _last_board["snap"]:
                     _last_board["snap"] = snap
                     res = ("%s\n\n【并行进度板（实时 · 同伴的进展与结论，可参考）】\n%s"
@@ -4826,6 +5082,18 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                            % (str(res), "\n".join("· " + x["text"] for x in _ds[-3:])))
             except Exception:                               # noqa: BLE001
                 logger.debug("subagent 任务调整附加失败", exc_info=True)
+            # ★ 2026-12-25（用户要求 · 协同闸门）：同批 ≥2 人、至今一次 tell_peer / meet 都没调过、
+            #   但已经调过 ≥2 次工具（说明已在推进）→ 在下一轮 prompt 顶部插一条醒目提醒。
+            #   零额外 LLM 调用（复用本轮工具结果），最多提醒 2 次，免得刷屏烧 token。
+            try:
+                if (len(specs) >= 2 and _collab_seen["n"] == 0
+                        and len(used) >= 2 and _gate_nag["n"] < 2):
+                    _gate_nag["n"] += 1
+                    res = ("⚠️【协同闸门】你还没和同伴交流过（tell_peer / meet 一次都没用过）——"
+                           "先 tell_peer 问一句交叉项（顺序 / 点位 / 耗时 / 预算 / 时间）再继续，"
+                           "不要另开新任务。\n\n" + str(res))
+            except Exception:                               # noqa: BLE001
+                logger.debug("subagent 协同闸门附加失败", exc_info=True)
             return res
 
         inbox_items = _inbox_all()
@@ -4939,8 +5207,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                   "没亲眼看过不许说「做好了」；看到问题就改，改完**再看一遍**，直到自己看着满意。"
                   "在结论里写明「我看过截图 / 看了哪几张，看到什么，改了什么」。")
         sys_prompt = "\n".join(pl) + (
-            "\n\n【并行进度板（其他子智能体的状态与已有结论，可参考）】\n%s\n"
-            % board_text(board, lock, eco=_eco_on))
+            "\n\n【两级进度看板（公共板=全员可见 · 组内板=只有同组能看；有可复用事实先看它，别重复查）】\n%s\n"
+            % board_bundle_text(board, lock, group=spec.get("group") or "", eco=_eco_on))
         if inbox_items:
             sys_prompt += ("\n【同伴定向发给你的结论】\n%s\n"
                            % "\n".join("· %s：%s" % (x["from"], x["text"][:700])
@@ -5100,6 +5368,49 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 #   现在一律算失败，交给 _worker 自动重试。
                 raise RuntimeError("子智能体没有给出文字结论（正文为空）")
             _ev("done", answer[:200], answer=answer)
+            # ★ 2026-12-25（用户要求 · 收工必写公共板 · 硬钩子 · 零额外 LLM 调用）：
+            #   交差前若从未往公共板写过任何一条（没 tell_peer 分享过、也不是 public 结论）
+            #   → 代码直接拿它的最终结论自动补一条上公共板（截断 120 字），保证公共板不为空。
+            try:
+                with lock:
+                    _pbc0 = board.get(sid) if isinstance(board.get(sid), dict) else None
+                    _pvis = str((_pbc0 or {}).get("vis") or spec.get("vis") or "public")
+                    _p_wrote = bool(_pubw.get(name)) or (
+                        _pvis == "public" and bool((_pbc0 or {}).get("answer")))
+                if not _p_wrote:
+                    _pnote = clip_text(answer, 120)
+                    with lock:
+                        _pbc = board.get(sid)
+                        if not isinstance(_pbc, dict):
+                            _pbc = {"id": sid, "name": name, "role": role, "t": time.time(),
+                                    "vis": "group", "group": spec.get("group") or ""}
+                            board[sid] = _pbc
+                        _pbc["pub"] = _pnote
+                        _pbc["t"] = _pbc.get("t") or time.time()
+                    _pubw[name] = True
+                    _room(name, role or "成员",
+                          "📌 收工结论已自动上公共板：%s" % _pnote, kind="board")
+                    logger.info("收工必写公共板：%s 未写过 → 自动补一条（%d 字）",
+                                name, len(_pnote))
+            except Exception:                               # noqa: BLE001
+                logger.debug("收工必写公共板钩子失败", exc_info=True)
+            # ★ 2026-12-25（用户要求 · 横向协同）：拿到回复 → 自动抽取「协同声明」三行
+            #   （我打算怎么做 / 我需要谁给什么 / 我能给谁什么）→ 写进共享进度板 + 协作室。
+            #   零额外 LLM 调用（纯文本解析）。
+            try:
+                _cdecl = parse_collab_decl(answer)
+                if _cdecl:
+                    with lock:
+                        _bc = board.get(sid)
+                        if not isinstance(_bc, dict):
+                            _bc = {"id": sid, "name": name, "role": role, "t": time.time()}
+                            board[sid] = _bc
+                        _bc["collab"] = _cdecl[:240]
+                    if len(specs) >= 2:                          # 只有一人时不刷协作室
+                        _room(name, role or "成员", "🤝 协同声明：%s" % _cdecl[:260],
+                              kind="work")
+            except Exception:                               # noqa: BLE001
+                logger.debug("协同声明落板失败", exc_info=True)
             # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）
             # ★ 2026-12-24 省钱版：不派质检员 —— 交付物质检交主智能体自审
             if not collab_eco_mode():

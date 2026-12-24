@@ -1,0 +1,7 @@
+== config.json len=2015
+"collab_enabled": true,
+"collab_mode": "full",
+"collab_max_cost_cny": 0,
+"collab_max_idle_minutes": 0,
+"max_tool_seconds": 1200,
+collab_eco_mode() -> False

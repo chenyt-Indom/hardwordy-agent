@@ -1,0 +1,61 @@
+
+#################### 当前工作区 (cwd=D:\local-multimodal-src)
+========== test_supervise_meet_20261224.py rc=1
+  LAST: File "D:\local-multimodal-src\backend\_feature_tests\test_supervise_meet_20261224.py", line 199, in test_supervisors_dispatched_by_workload | assert ("监督员·1组" in rvs) and ("监督员·2组" in rvs), rvs | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError: set()
+  FAIL>> FAIL test_supervisors_dispatched_by_workload set()
+  FAIL>> 通过 3 / 失败 1
+========== test_subagent_coop_20261220.py rc=1
+  LAST: File "D:\local-multimodal-src\backend\_feature_tests\test_subagent_coop_20261220.py", line 127, in test_review_rework | assert len(rvs) == 2, rvs | ^^^^^^^^^^^^^ | AssertionError: [{'kind': 'review', 't0': 1798135956.1843815, 't1': 1798135956.1843817}]
+  FAIL>> FAIL test_review_rework -> [{'kind': 'review', 't0': 1798135956.1843815, 't1': 1798135956.1843817}]
+  FAIL>> [subagent] 甲 失败：RuntimeError: 模拟云端抖动
+========== test_team_ssot_20261220.py rc=1
+  LAST: PASS ④ renderSubsDock 也走 team 对齐 | PASS ④ 有 _teamPull 拉同一份 /api/sandbox/room | FAIL ⑤ spawn 时把 监督员 / 质检员 一并 add_active | === 结果：通过 14 / 失败 1 ===
+  FAIL>> FAIL ⑤ spawn 时把 监督员 / 质检员 一并 add_active
+  FAIL>> === 结果：通过 14 / 失败 1 ===
+========== test_collab_whisper_tellmain_20261222.py rc=1
+  LAST: File "D:\local-multimodal-src\backend\_feature_tests\test_collab_whisper_tellmain_20261222.py", line 39, in test_whisper_store_and_broadcast | assert len(collab_room.recent(limit=500)) == n0 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError
+  FAIL>> FAIL test_whisper_store_and_broadcast
+  FAIL>> 通过 1 / 失败 1
+========== test_subagent_abort_20261230.py rc=1
+  LAST: （spa | FAIL ⑥ 正常跑完：监督员确实跑了 | review 调用 0 次 | PASS ⑥ 正常跑完：没被误标成中止 | === 结果：通过 5 / 失败 7 ===
+  FAIL>> FAIL ② 中止后：已完成的结论仍交回主智能体 | [spawn_subagents] 只给了 1 个子任务 —— 单个任务没有并行收益，不要派子智能体。 请主智能体**自己直接调用工具**完成这件事。 （spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用
+  FAIL>> FAIL ② 中止后：汇总里说明了是中止
+  FAIL>> FAIL ③ 被中止的子任务记成失败（不是「完成」）
+  FAIL>> FAIL ② 两个子任务都真的起跑过 | sub 调用 0 次
+  FAIL>> FAIL ⑥ 正常跑完：两个结论都在
+  FAIL>> FAIL ⑥ 正常跑完：汇总写「成功 2 / 失败 0」 | [spawn_subagents] 只给了 1 个子任务 —— 单个任务没有并行收益，不要派子智能体。
+  FAIL>> FAIL ⑥ 正常跑完：监督员确实跑了 | review 调用 0 次
+  FAIL>> === 结果：通过 5 / 失败 7 ===
+
+worktree add rc=0 HEAD is now at 331b568c 自迭代快照 · 点了「新版本已就绪」的「立即重启」
+Preparing worktree (detached HEAD 331b568c)
+Updating files:  13% (252/1929)Updating files:  14% (271/1929)Updating files:  15% (290/1929)Updating f
+
+#################### HEAD worktree (cwd=C:\Users\19853\AppData\Local\Temp\mm_review_wt_20261225)
+========== test_supervise_meet_20261224.py rc=1
+  LAST: File "C:\Users\19853\AppData\Local\Temp\mm_review_wt_20261225\backend\_feature_tests\test_supervise_meet_20261224.py", line 199, in test_supervisors_dispatched_by_workload | assert ("监督员·1组" in rvs) and ("监督员·2组" in rvs), rvs | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError: set()
+  FAIL>> FAIL test_supervisors_dispatched_by_workload set()
+  FAIL>> 通过 3 / 失败 1
+========== test_subagent_coop_20261220.py rc=1
+  LAST: File "C:\Users\19853\AppData\Local\Temp\mm_review_wt_20261225\backend\_feature_tests\test_subagent_coop_20261220.py", line 127, in test_review_rework | assert len(rvs) == 2, rvs | ^^^^^^^^^^^^^ | AssertionError: [{'kind': 'review', 't0': 1798135973.1673026, 't1': 1798135973.1673028}]
+  FAIL>> FAIL test_review_rework -> [{'kind': 'review', 't0': 1798135973.1673026, 't1': 1798135973.1673028}]
+  FAIL>> [subagent] 甲 失败：RuntimeError: 模拟云端抖动
+========== test_team_ssot_20261220.py rc=1
+  LAST: PASS ④ renderSubsDock 也走 team 对齐 | PASS ④ 有 _teamPull 拉同一份 /api/sandbox/room | FAIL ⑤ spawn 时把 监督员 / 质检员 一并 add_active | === 结果：通过 14 / 失败 1 ===
+  FAIL>> FAIL ⑤ spawn 时把 监督员 / 质检员 一并 add_active
+  FAIL>> === 结果：通过 14 / 失败 1 ===
+========== test_collab_whisper_tellmain_20261222.py rc=1
+  LAST: File "C:\Users\19853\AppData\Local\Temp\mm_review_wt_20261225\backend\_feature_tests\test_collab_whisper_tellmain_20261222.py", line 39, in test_whisper_store_and_broadcast | assert len(collab_room.recent(limit=500)) == n0 | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError
+  FAIL>> FAIL test_whisper_store_and_broadcast
+  FAIL>> 通过 1 / 失败 1
+========== test_subagent_abort_20261230.py rc=1
+  LAST: （spa | FAIL ⑥ 正常跑完：监督员确实跑了 | review 调用 0 次 | PASS ⑥ 正常跑完：没被误标成中止 | === 结果：通过 5 / 失败 7 ===
+  FAIL>> FAIL ② 中止后：已完成的结论仍交回主智能体 | [spawn_subagents] 只给了 1 个子任务 —— 单个任务没有并行收益，不要派子智能体。 请主智能体**自己直接调用工具**完成这件事。 （spawn_subagents 只用于 ≥2 个子任务：互不依赖的并行跑；有先后的用
+  FAIL>> FAIL ② 中止后：汇总里说明了是中止
+  FAIL>> FAIL ③ 被中止的子任务记成失败（不是「完成」）
+  FAIL>> FAIL ② 两个子任务都真的起跑过 | sub 调用 0 次
+  FAIL>> FAIL ⑥ 正常跑完：两个结论都在
+  FAIL>> FAIL ⑥ 正常跑完：汇总写「成功 2 / 失败 0」 | [spawn_subagents] 只给了 1 个子任务 —— 单个任务没有并行收益，不要派子智能体。
+  FAIL>> FAIL ⑥ 正常跑完：监督员确实跑了 | review 调用 0 次
+  FAIL>> === 结果：通过 5 / 失败 7 ===
+worktree removed: True
