@@ -1615,6 +1615,101 @@ def clip_text(v, n: int) -> str:
     return " ".join(str(v if v is not None else "").split())[:n]
 
 
+# ===== ★ 2026-12-25（用户要求 · 事实抽查）：公共板上的硬事实 → 真联网复核 → 对不上就标红打回 =====
+#   省开口径：只抽 3~4 条（2 次小 LLM 调用 + 3~4 次 web_search），约占整轮消耗 1~3%。
+_FACT_PICK_SYS = (
+    "你是「事实抽查员」。下面是从【公共板】摘出来的若干条结论（每条开头是写它的员工名字）。\n"
+    "请从中挑出 **最多 4 条** 最值得核实的硬事实（车次/班次/票价/开放时间/地址/电话/门牌/日期/法规条款/参数）。\n"
+    "只输出 JSON：{\"facts\":[{\"who\":\"写这条的员工名字\",\"fact\":\"事实原话（≤40字）\",\"query\":\"用于联网搜索的关键词（≤20字）\"}]}\n"
+    "· 没有可核实的硬事实 → {\"facts\":[]}\n"
+    "· 只能从给你的文字里挑，不许编造。"
+)
+_FACT_JUDGE_SYS = (
+    "你是「事实抽查员」。给你每条【待核实事实】和对应的【联网检索结果】，判断事实与检索结果是否一致。\n"
+    "只输出 JSON：{\"results\":[{\"fact\":\"...\",\"verdict\":\"ok|mismatch|unknown\",\"note\":\"一句话依据（≤40字）\"}]}\n"
+    "· 检索结果里有明确矛盾 → mismatch\n· 能印证 → ok\n· 搜不到 / 判断不了 → unknown（不算错，不拦）\n"
+    "只认检索结果，不许凭记忆下结论。"
+)
+
+
+def fact_spot_check(cands, api_key, model="", stop_cb=None, n_max=4):
+    """★ 2026-12-25（用户要求）：事实抽查 —— 公共板抽 3~4 条硬事实 → 真联网检索复核。
+
+    cands: [{"who": 名字, "text": 该员工上公共板的结论}]（调用方从公共板取）。
+    返回 (issues, summary)：issues 只在 verdict=mismatch 时产出（who 指向写这条的员工，便于打回）。
+    任何一步失败 → 静默返回 ([], "")，绝不阻断主流程。"""
+    try:
+        cands = [c for c in (cands or []) if str((c or {}).get("text") or "").strip()]
+        if not cands:
+            return [], ""
+        from . import deepseek_client as _ds
+        model = model or _DEFAULT_MODEL
+        _stop = stop_cb if callable(stop_cb) else None
+        # 1) 挑 3~4 条可核实的硬事实
+        body = "\n".join("· %s：%s" % (c.get("who") or "?", clip_text(c.get("text"), 160))
+                         for c in cands[:12])
+        acc = []
+        for kind, val in _ds.chat_stream_with_tools(
+                [{"role": "user", "content": "【公共板结论】\n" + body}], model, api_key,
+                [], lambda _n, _a: "（不需要调用工具）",
+                max_rounds=1, temperature=0, max_tokens=500, thinking=False,
+                system_prompt=_FACT_PICK_SYS, should_stop=_stop):
+            if kind == "content" and val:
+                acc.append(str(val))
+        picked = _parse_json_obj("".join(acc)) or {}
+        facts = picked.get("facts") if isinstance(picked, dict) else None
+        if not isinstance(facts, list) or not facts:
+            return [], ""
+        facts = [f for f in facts if isinstance(f, dict) and str(f.get("fact") or "").strip()][:n_max]
+        if not facts:
+            return [], ""
+        # 2) 每条用真实 web_search 复核（不走记忆）
+        from . import tools as _tools
+        blocks = []
+        for f in facts:
+            q = clip_text(f.get("query") or f.get("fact") or "", 40)
+            try:
+                res = _tools.dispatch("web_search", {"query": q}, [], {})
+            except Exception as e:                              # noqa: BLE001
+                res = "[检索失败] %s" % e
+            blocks.append("■ 待核实事实：%s（来源：%s）\n  检索词：%s\n  检索结果：%s"
+                          % (clip_text(f.get("fact"), 80), f.get("who") or "?", q,
+                             clip_text(res, 700)))
+        # 3) 判定一致 / 矛盾 / 无法判断
+        acc2 = []
+        for kind, val in _ds.chat_stream_with_tools(
+                [{"role": "user", "content": "\n".join(blocks)}], model, api_key,
+                [], lambda _n, _a: "（不需要调用工具）",
+                max_rounds=1, temperature=0, max_tokens=600, thinking=False,
+                system_prompt=_FACT_JUDGE_SYS, should_stop=_stop):
+            if kind == "content" and val:
+                acc2.append(str(val))
+        judged = _parse_json_obj("".join(acc2)) or {}
+        rows = judged.get("results") if isinstance(judged, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        issues, n_ok, n_bad = [], 0, 0
+        for i, f in enumerate(facts):
+            r = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
+            v = str(r.get("verdict") or "").strip().lower()
+            if v == "ok":
+                n_ok += 1
+            elif v == "mismatch":
+                n_bad += 1
+                issues.append({
+                    "who": str(f.get("who") or ""),
+                    "where": "公共板",
+                    "dimension": "事实准确",
+                    "problem": "事实抽查对不上：%s（%s）"
+                               % (clip_text(f.get("fact"), 60),
+                                  clip_text(r.get("note"), 60) or "检索结果矛盾"),
+                    "fix": "用工具重新查证这一条，按真实结果改正后重交"})
+        summary = "事实抽查：抽 %d 条，印证 %d 条，对不上 %d 条" % (len(facts), n_ok, n_bad)
+        return issues, summary
+    except Exception:                                           # noqa: BLE001
+        logger.debug("fact_spot_check 失败", exc_info=True)
+        return [], ""
+
+
 # ===== ★ 2026-12-25（用户要求 · 一盘散沙 → 一个体系）可见性自动分级（纯函数 · 零 LLM 调用）=====
 #   公共事实词（时间/点位/预算/票价/口径/结论/路线/行程/地址/电话/开放时间/预约）→ public（公共板，全员可见）
 #   跨组依赖（depends_on / send_to 指向别的组或主智能体）→ public
@@ -6201,6 +6296,33 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                             "fix": "按主智能体方案核对后重做"})
         except Exception:                                   # noqa: BLE001
             logger.debug("分组监督员审核合并失败", exc_info=True)
+        # ★ 2026-12-25（用户要求 · 事实抽查）：监督员放行之后，再从公共板抽 3~4 条硬事实
+        #   真联网复核一遍 —— 对不上就是硬伤（判不通过 → 走打回）。失败静默跳过，不阻断。
+        if out.get("pass"):
+            try:
+                _fc = []
+                for _it in _board_items(board, lock):
+                    if str(_it.get("vis") or "public") != "public" and not _it.get("pub"):
+                        continue
+                    _ft = str(_it.get("pub") or _it.get("answer") or "").strip()
+                    if _ft:
+                        _fc.append({"who": _it.get("name") or "", "text": _ft})
+                if _fc:
+                    _fiss, _fsum = fact_spot_check(
+                        _fc, api_key, _DEFAULT_MODEL,
+                        stop_cb=stop_cb if callable(stop_cb) else None)
+                    if _fsum:
+                        out["note"] = (out.get("note") or "") + \
+                            ("｜" if out.get("note") else "") + _fsum
+                        try:
+                            _room("监督员", "监督员", "🔍 " + _fsum, kind="review")
+                        except Exception:                       # noqa: BLE001
+                            logger.debug("事实抽查房间消息失败", exc_info=True)
+                    if _fiss:
+                        out["issues"] = list(out.get("issues") or []) + _fiss
+                        out["pass"] = False
+            except Exception:                                   # noqa: BLE001
+                logger.debug("事实抽查钩子失败", exc_info=True)
         ans = ("通过（%s 分）" % out["score"]) if out["pass"] else (
             "不通过：%d 处问题" % len(out["issues"]))
         if out["note"]:
