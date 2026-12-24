@@ -75,7 +75,7 @@ PATH = os.path.join(_ROOT, "data", "evolve_budget.json")
 #   restarts 一天最多自动重启几次（重启会打断用户，必须最紧）
 DEFAULT_LIMITS = {"plans": 12, "files": 9, "restarts": 6}
 # ★ 2026-12-25：协同预算熔断（存在同一份账本的 limits 里，不占 KINDS 三类计数）
-COLLAB_DEFAULTS = {"collab_max_cost_cny": 15, "collab_max_idle_minutes": 60}
+COLLAB_DEFAULTS = {"collab_max_cost_cny": 0, "collab_max_idle_minutes": 0}  # 两个 0 = 都不设硬熔断（2026-12-25 用户要求：撤掉限制，改用机制优化省钱）
 
 KINDS = ("plans", "files", "restarts")
 

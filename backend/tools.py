@@ -4047,6 +4047,62 @@ def json_dumps(o) -> str:
         return str(o)
 
 
+# ★ 2026-12-25 用户要求（机制优化 · 省钱不降质）：同参只读工具结果短时缓存
+#   多子智能体并行时经常重复查同一事实（同一关键词 web_search / 同一篇 web_read / 同一次知识库检索），
+#   每次都会把结果全文再灌一遍各自的上下文。这里按 (工具名, 规范化参数) 缓存 300 秒，
+#   第二次起直接复用第一次的结果并标注「缓存复用」，省掉重复联网 + 重复的输入 token。
+_TOOL_CACHE = {}
+_TOOL_CACHE_TTL = 300.0
+_TOOL_CACHE_MAX = 200
+
+
+_CACHE_BAD_MARKS = ("搜索失败", "请求失败", "调用失败", "执行失败", "Traceback", "超时", "连接失败", "HTTP 4", "HTTP 5")
+
+
+def _cacheable_result(res):
+    """只缓存「像样的成功结果」：太短（空/报错）或含失败标记的一律不缓存（复核员 ⑤）。"""
+    if not isinstance(res, str):
+        return False
+    s = res.strip()
+    if len(s) < 120:
+        return False
+    return not any(m in s for m in _CACHE_BAD_MARKS)
+
+
+def _cached_call(name, arguments, fn, ui_events=None):
+    """对只读查询类工具做同参缓存：命中就直接返回上次结果（带一行提示），未命中才真跑。
+    命中时把上次记录下来的前端副作用（ui_events）重放一遍，避免「来源卡片」缺失（复核员 ⑥）。"""
+    try:
+        import copy as _copy
+        import json as _json
+        import time as _t
+        key = name + "|" + _json.dumps(arguments or {}, ensure_ascii=False, sort_keys=True, default=str)
+    except Exception:                                       # noqa: BLE001
+        return fn()
+    now = _t.time()
+    hit = _TOOL_CACHE.get(key)
+    if hit and (now - hit[0]) < _TOOL_CACHE_TTL:
+        if isinstance(ui_events, list) and len(hit) > 2 and hit[2]:
+            try:
+                ui_events.extend(_copy.deepcopy(hit[2]))
+            except Exception:                               # noqa: BLE001
+                pass
+        return hit[1] + "\n（同参缓存复用：%d 秒内已查过，未重复调用）" % int(now - hit[0])
+    n0 = len(ui_events) if isinstance(ui_events, list) else 0
+    res = fn()
+    if _cacheable_result(res):
+        extra = None
+        if isinstance(ui_events, list) and len(ui_events) > n0:
+            try:
+                extra = _copy.deepcopy(ui_events[n0:])
+            except Exception:                               # noqa: BLE001
+                extra = None
+        if len(_TOOL_CACHE) >= _TOOL_CACHE_MAX:
+            _TOOL_CACHE.clear()
+        _TOOL_CACHE[key] = (now, res, extra)
+    return res
+
+
 def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
     """执行一个工具调用，返回给模型的文本。ui_events 收集前端副作用。"""
     # ⚠️ 2026-09-28：统一还原「被模型 URL 编码的文件名」。
@@ -4190,7 +4246,7 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
     if name == "edit_office":
         return _do_edit_office(arguments, ui_events)
     if name == "web_read":
-        return _do_web_read(arguments)
+        return _cached_call(name, arguments, lambda: _do_web_read(arguments))
     if name == "github_push":
         return _do_github_push(arguments, context)
     if name == "github_browse":
@@ -4243,7 +4299,7 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
     if name == "search_memory":
         return _do_search_memory(arguments, context)
     if name == "search_knowledge":
-        return _do_search_knowledge(arguments)
+        return _cached_call(name, arguments, lambda: _do_search_knowledge(arguments))
     if name == "hive_files":
         return _do_hive_files(arguments, context)
     if name == "paper_radar":
@@ -4259,7 +4315,7 @@ def dispatch(name: str, arguments: dict, ui_events: list, context: dict) -> str:
     if name == "get_time":
         return time.strftime("%Y-%m-%d %H:%M:%S (%A)")
     if name == "web_search":
-        return _do_web_search(arguments, ui_events)
+        return _cached_call(name, arguments, lambda: _do_web_search(arguments, ui_events), ui_events)
     if name == "mcp_list_tools":
         # ⚠️ 必须排在下面的 startswith("mcp_") **之前** —— 否则会被当成
         #    某个服务器的工具去反解，然后报"找不到这个 MCP 工具"。

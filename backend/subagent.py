@@ -1228,23 +1228,14 @@ def _patrol_once() -> str:
         _b = _ccb()
         if isinstance(_b, dict) and ("ok" in _b) and not _b.get("ok"):
             _msg = str(_b.get("reason") or _b.get("message") or "预算已达上限")
-            _stopped = []
+            # ★ 2026-12-25 用户要求：撤掉硬熔断 —— 超预算只发协作室软提醒（120 秒节流一次），绝不中止在岗员工
             try:
-                for _v in list((_STAFF.get("board") or {}).values()):
-                    if not isinstance(_v, dict):
-                        continue
-                    _nm = str(_v.get("name") or "")
-                    if _nm and str(_v.get("state") or "") not in ("done", "error", "standby"):
-                        abort_subagent(_nm, "预算熔断：" + _msg)
-                        _stopped.append(_nm)
+                _ts = float(_STAFF.get("_budget_warn_ts") or 0)
+                if (time.time() - _ts) > 120:
+                    _STAFF["_budget_warn_ts"] = time.time()
+                    _cr.post("系统", "预算", "【预算提醒】%s（不中止，继续执行）" % _msg, kind="budget")
             except Exception:                               # noqa: BLE001
-                logger.debug("预算熔断：中止在岗子智能体失败", exc_info=True)
-            try:
-                _cr.post("系统", "预算", "【预算熔断】本轮协作已停止：%s（中止在岗：%s）"
-                         % (_msg, "、".join(_stopped) or "无"), kind="budget")
-            except Exception:                               # noqa: BLE001
-                logger.debug("预算熔断：写协作室失败", exc_info=True)
-            return "【预算熔断】" + _msg
+                logger.debug("预算提醒：写协作室失败", exc_info=True)
     except Exception:                                       # noqa: BLE001
         logger.debug("check_collab_budget 不可用，跳过预算熔断", exc_info=True)
 
