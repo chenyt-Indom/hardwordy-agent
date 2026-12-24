@@ -2695,7 +2695,7 @@ def main_meet(arguments, context, ui_events=None) -> str:
         try:
             from . import deepseek_client as _ds
             _sys = ("你是子智能体「%s」（%s），主智能体召集你开会，议题「%s」。"
-                    "结合你的分工，用 1~3 句话（不超过 150 字）说你的看法 / 风险 / 建议，"
+                    "结合你的分工，用 1~3 句话（不超过 180 字）说你的看法 / 风险 / 建议，"
                     "直接说要点，不要 Markdown，不要自我介绍。"
                     % (m["name"], m.get("role") or "成员", topic))
             _ut = ("【议题】%s\n【主智能体要讨论的】%s\n【你的分工】%s（交付：%s）\n%s请发言。"
@@ -3788,7 +3788,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 try:
                     from . import deepseek_client as _ds
                     _sys = ("你是子智能体「%s」（%s），正在和同伴「%s」开会（第 %d 轮），议题「%s」。"
-                            "用 1~2 句话（不超过 60 字）说说你的看法 / 补充 / 提醒，"
+                            "用 1~2 句话（不超过 100 字）说说你的看法 / 补充 / 提醒，"
                             "要接着上一轮大家说的往下说，不要 Markdown。"
                             % (peer["name"], peer.get("role") or "成员", host, _rd, topic))
                     _ut = ("【议题】%s\n【前几轮 / 上一轮大家说的】\n%s\n【你的分工】%s（交付：%s）\n"
