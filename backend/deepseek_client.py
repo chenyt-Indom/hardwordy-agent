@@ -770,8 +770,15 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     # ★ 2026-12-21（用户报「子智能体又没产出」）：thinking 把 max_tokens 全吃光时
     #   （finish=length 且正文 0 字、工具 0 个），这一路要自动关掉思考重来一轮。
     _think_on = bool(thinking)
+    # ★ 2026-12-25（用户要求）：老板中途指令（steer）注入后只回话没动手 → 退回一轮
+    _steer_armed = False
+    _steer_nudged = 0
+    _used_before_round = 0
 
     for rnd in range(max_rounds):
+        # ★ 2026-12-25：每轮开头重置「中途指令已注入」标记 + 记录本轮起始工具数
+        _steer_armed = False
+        _used_before_round = len(used)
         if rnd:
             try:
                 # ★ 2026-12-24（省 token · eco）：省钱版压缩预算 7 万→3 万字、尾部保留 4→2 条
@@ -800,6 +807,7 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                 _st = ""
             if _st:
                 msgs.append({"role": "user", "content": str(_st)})
+                _steer_armed = True          # 本轮刚注入过老板中途指令 → 必须真的动手
                 yield ("note", "收到老板在协作室的新指令（不打断），这一轮按新要求调整并开会对齐。")
         body: dict = {
             "model": wire_model,
@@ -1051,6 +1059,20 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                     msgs.append({"role": "user", "content": tip})
                     yield ("note", "还没看到成品产出，我让它真正做出来。")
                     continue
+            # ★ 2026-12-25（用户要求）：老板中途指令注入后，模型只回话没动手 →
+            #   退回一轮，逼它当场调工具（最多 1 次）
+            if (_steer_armed and _steer_nudged < 1 and content_buf
+                    and len(used) == _used_before_round and rnd + 1 < max_rounds):
+                _steer_nudged += 1
+                _steer_armed = False
+                msgs.append({"role": "assistant",
+                             "content": "".join(content_buf) or "（无正文）"})
+                msgs.append({"role": "user", "content": (
+                    "（系统提示）你刚收到老板的中途指令，但这一轮**只回了一句话、没调用任何工具**，"
+                    "这不算照办。现在**立刻调用工具动手**：被点名的员工就 add_work 派给它，"
+                    "要查证就调 web_search / map_plan 等工具。不要再问老板截止时间之类的问题，直接做。")})
+                yield ("note", "老板的中途指令我这就动手办，不是只回一句。")
+                continue
             # ★ 2026-12-31 补（独立复核发现）：最终答复流式输出期间老板刚发来的指令，
             #   别等下一轮对话才补 —— 这里再问一次 steer()：有就再来一轮（下轮开头会注入它）。
             if steer is not None and rnd + 1 < max_rounds:

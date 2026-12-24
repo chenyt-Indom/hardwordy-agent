@@ -9961,6 +9961,10 @@ async def chat(req: ChatRequest,
         _ask_nudge_done = False      # 深度询问兜底只放一次
         _triage_nudge_done = False   # ★ 2026-12-25：自动分诊兜底只放一次
         _mention_nudge_done = False  # ★ 2026-12-30：老板 @ 了员工却没派 → 兜底只放一次
+        # ★ 2026-12-25（用户要求）：老板中途指令注入后只回话没动手 → 兜底只放一次
+        _whisper_nudge_done = False
+        _whisper_armed = False        # 本轮是否刚注入过老板中途指令
+        _tools_before_round = 0       # 本轮开始前已用工具数（判断"这一轮有没有动手"）
         # 「回答被截断在半句」的自动续写次数（最多 2 次，见下面的 [continue] 段）
         _cont_used = 0
         # 轮次/时间预算（用户要求把调度次数放宽到最多）
@@ -10014,12 +10018,15 @@ async def chat(req: ChatRequest,
                 break
             # ★ 2026-12-31（用户要求）：老板在协作室发来中途指令 → **不打断当前轮**，
             #   在下一轮工具轮开头注入「老板刚说的」，按新要求调整（并先开会对齐）。
+            _whisper_armed = False
+            _tools_before_round = len(used_tools)
             try:
                 from . import subagent as _sa_bw
                 _bsk = session or ""
                 _bw = _sa_bw.whispers_since(_BOSS_WHISPER_SEEN.get(_bsk, 0.0), name="主智能体")
                 if _bw:
                     _BOSS_WHISPER_SEEN[_bsk] = max(float(x.get("t") or 0) for x in _bw)
+                    _whisper_armed = True
                     working.append({"role": "user", "content": (
                         "（系统提示）老板刚在协作室发来中途指令（**没有打断你**，接着干就行）：\n"
                         + "\n".join("· " + str(x.get("text") or "") for x in _bw[-3:])
@@ -10613,6 +10620,27 @@ async def chat(req: ChatRequest,
                     continue
                 # ★ 2026-12-31 补（独立复核发现）：最终答复流式输出期间老板刚发来的指令，
                 #   别等下一次对话才补 —— 这里看一眼：有新指令就再来一轮（下一轮开头会注入它）。
+                # ★ 2026-12-25（用户要求）：老板中途指令注入后，模型只回话没动手 →
+                #   退回一轮，逼它当场调工具（实测：只回「收到！这条我接下。」然后反问一句就收工）
+                if (_whisper_armed and not _whisper_nudge_done
+                        and round_msg["content"].strip()
+                        and len(used_tools) == _tools_before_round
+                        and _round + 1 < _max_rounds):
+                    _whisper_nudge_done = True
+                    _whisper_armed = False
+                    logger.warning("[whisper] 收到老板中途指令却只回话没动手，退回一轮要求调工具")
+                    if len(final_text) > _round_text0:
+                        final_text = final_text[:_round_text0]
+                        yield json.dumps({"message": {"content_reset": True}},
+                                         ensure_ascii=False) + "\n"
+                    yield json.dumps({"note": (
+                        "老板的中途指令我这就动手办，不是只回一句。")},
+                        ensure_ascii=False) + "\n"
+                    working.append({"role": "user", "content": (
+                        "（系统提示）你刚收到老板的中途指令，但这一轮**只回了一句话、没调用任何工具**，"
+                        "这不算照办。现在**立刻调用工具动手**：被点名的员工就 add_work 派给它，"
+                        "要查证就调 web_search / map_plan 等工具。不要再问老板截止时间之类的问题，直接做。")})
+                    continue
                 try:
                     from . import subagent as _sa_bw2
                     if (bool(_sa_bw2.whispers_since(
