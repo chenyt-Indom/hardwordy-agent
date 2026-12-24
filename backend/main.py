@@ -3851,19 +3851,30 @@ def api_sandbox_room_send(payload: dict = Body(...)):
         from . import subagent as _sa_act
         _names_act = [n for n in (mentions or [])
                       if n and n not in ("主智能体", "全员", "所有人")]
-        if _names_act and _sa_act.active_runs() == 0:
-            _k_act = _ds_key()
+        if _names_act:
+            # ★ 2026-12-25 修（用户报「@ 了员工只口头答应、不真动手，左侧还挂着旧的绿色已完成」）：
+            #   旧条件 active_runs()==0 → 只要有别人在跑，被 @ 的人就只收到 whisper、永远不动。
+            #   现在按人判断：被 @ 且此刻不在跑 → 立刻 add_work 激活（不等别人跑完）；
+            #   正在跑的那些照旧靠 whisper 转达。老板亲自 @ 的派活带 _boss_direct 跳过打回配额。
+            try:
+                _live_now = set(_sa_act.live_subs() or [])
+            except Exception:                               # noqa: BLE001
+                _live_now = set()
+            _idle_act = [n for n in _names_act if n not in _live_now]
+            if _idle_act:
+                _k_act = _ds_key()
 
-            def _fire_act(_ns=_names_act, _tx=text, _kk=_k_act):
-                try:
-                    _sa_act.add_work(
-                        {"tasks": [{"name": _n, "task": _tx} for _n in _ns]},
-                        {"ds_key": _kk}, None)
-                except Exception:                           # noqa: BLE001
-                    logger.debug("老板@激活员工失败", exc_info=True)
+                def _fire_act(_ns=_idle_act, _tx=text, _kk=_k_act):
+                    try:
+                        _sa_act.add_work(
+                            {"tasks": [{"name": _n, "task": _tx} for _n in _ns],
+                             "_boss_direct": True},
+                            {"ds_key": _kk}, None)
+                    except Exception:                       # noqa: BLE001
+                        logger.debug("老板@激活员工失败", exc_info=True)
 
-            threading.Thread(target=_fire_act, daemon=True).start()
-            _steered = _names_act
+                threading.Thread(target=_fire_act, daemon=True).start()
+                _steered = _idle_act
     except Exception:                                       # noqa: BLE001
         logger.debug("room/send @激活分支失败", exc_info=True)
     return {"ok": True, "item": rec, "mentions": mentions, "triage": tr,

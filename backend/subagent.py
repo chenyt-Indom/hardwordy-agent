@@ -3025,28 +3025,23 @@ def add_work(arguments, context, ui_events=None) -> str:
     if not norm:
         return "[add_work] tasks 里没有一条有效的活（每项要有 task 字段）。"
     # ★ 2026-12-25（用户报「这都打回多少次了、干了多久了」）：
-    #   同一员工在 1 小时窗口内被派活/打回超过 4 次 → 拦住不再打回；
-    #   整个任务跑超 50 分钟 → 也不许再打回，让主智能体自己补齐或直接交付。
+    #   整个任务跑超 50 分钟 → 不许再打回，让主智能体自己补齐或直接交付。
+    # ★ 2026-12-25（用户要求）：「同一员工 1 小时内被派活 >4 次就拦住」**已取消** ——
+    #   计数只留着做统计，不再拦 add_work。
     try:
         _rw_now = time.time()
         if not _REWORK.get("t0") or (_rw_now - float(_REWORK["t0"])) > 3600:
             _REWORK["t0"] = _rw_now
             _REWORK["cnt"] = {}
-        _rw_over, _rw_hard = [], False
-        if (_rw_now - float(_REWORK["t0"])) > 3000:
-            _rw_hard = True
+        _rw_hard = (_rw_now - float(_REWORK["t0"])) > 3000
         for _t in norm:
             _rw_n = str((_t or {}).get("name") or "").strip()
-            if not _rw_n:
-                continue
-            _rw_c = int(_REWORK["cnt"].get(_rw_n) or 0) + 1
-            _REWORK["cnt"][_rw_n] = _rw_c
-            if _rw_c > 4:
-                _rw_over.append(_rw_n)
-        if _rw_hard or _rw_over:
-            return ("[add_work] 已拦截：任务已跑超 50 分钟 / %s 已被打回超过 4 次 —— "
-                    "**不许再打回**。主智能体自己把剩下的问题补齐，或直接用现有版本交付，"
-                    "并向老板说明哪几处没做到。" % ("、".join(_rw_over) or "该员工"))
+            if _rw_n:
+                _REWORK["cnt"][_rw_n] = int(_REWORK["cnt"].get(_rw_n) or 0) + 1   # 只记数，不拦
+        if _rw_hard:
+            return ("[add_work] 已拦截：任务已跑超 50 分钟 —— **不许再打回**。"
+                    "主智能体自己把剩下的问题补齐，或直接用现有版本交付，"
+                    "并向老板说明哪几处没做到。")
     except Exception:                                       # noqa: BLE001
         logger.debug("add_work 打回上限检查失败", exc_info=True)
     _a = {"tasks": norm}
@@ -5474,10 +5469,13 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     _emit({"type": "subagent", "id": sid, "name": name, "state": "retry",
                            "role": role,
                            "text": "连接超时，%.1fs 后原地重试（第 %d 次）" % (_wait, _ntry + 1)})
-                    try:
-                        time.sleep(_wait)
-                    except Exception:                       # noqa: BLE001
-                        pass
+                    # ★ 2026-12-25（用户要求「终止必须立刻停」）：退避等待改成 0.25s 分片，
+                    #   每片先查停止条件 —— 点了终止 / 本轮被取代就立刻退出，不用等满 6 秒。
+                    _t_end = time.time() + _wait
+                    while time.time() < _t_end:
+                        if _stop_for(name)():
+                            raise RuntimeError("已中止（用户点了停止，或本轮被新任务取代，或该员工已被撤下）")
+                        time.sleep(0.25)
                     if _ntry == 0:                          # 先丢历史上下文
                         _msgs_try = [{"role": "user", "content": utxt}]
                     else:                                   # 再截短任务原文
