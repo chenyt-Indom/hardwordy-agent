@@ -1477,7 +1477,12 @@ _REVIEW_SYS = (
     "表格颜色分布 / 图表与画图指标 / 图片）时，必须确认子智能体已用 look_at_screen 或 "
     "look_at_image **亲眼看过**最终效果（结论里没写「看过图」→ 不算通过）；"
     "没看过就 pass=true 的，写进 issues 让它先截图看过再交。\n"
-    "★ 严谨要求：只凭交上来的材料判断，**没法核实的东西必须明说**，不许硬判通过。\n"
+    "★【默认放行 · 只拦硬伤】（2026-12-25 用户要求放宽）没有硬伤就 pass=true，别为小毛病打回："
+    "① 缺交付物 / 方向错 / 用户明确要求的关键点没做到 / 事实明显错误 / 彼此口径打架 → pass=false；"
+    "② 措辞、可优化细节、锦上添花的建议 → 记进 issues 或 note，pass 仍为 true，不打回；"
+    "③ 打分宽一点：主体完成、能用就给 7~9 分，别为了显得严格压分。\n"
+    "★ 严谨要求：只凭交上来的材料判断，**没法核实的东西必须明说**，但记进 cannot_verify 即可，"
+    "**不要因为「没法核实」就判不通过**。\n"
     "   · confidence：你对这次判断有多大把握，0~1 的小数（没把握就给低分）；\n"
     "   · cannot_verify：你**没法检验 / 无法核实**的项（数组，如「没有原始数据，数字无法验证」）；\n"
     "   · rigor：一句话说明这次质检的严谨程度（查了什么、没查什么）。\n"
@@ -1487,7 +1492,7 @@ _REVIEW_SYS = (
     '"issues": [{"who": "子智能体名字", "problem": "问题", "fix": "怎么改", "redo": false}]}\n'
     "★ redo 字段：**局部小问题一律填 false**（系统会让它只改你点到的这几处、其余保持原样，"
     "省时间也不容易改坏）；只有整份都不合格 / 方向错 / 必须推倒重来才填 true。\n"
-    "通过 → pass=true、issues=[]；不通过 → pass=false，并在 issues 里指明是谁的问题"
+    "通过 → pass=true（issues 可为空，或只写不拦路的建议）；不通过 → pass=false，并在 issues 里指明是谁的问题"
     "（who 填上面出现的子智能体名字，也可以填它的角色）。score 是 0~10 的整数。"
 )
 
@@ -1501,10 +1506,11 @@ _PS_REVIEW_SYS = ("你是「监督员」（按工作量分组，只盯你负责�
 #   图片还要看是否清晰美观、**有没有水印 / 广告 / 二维码 / 平台 logo**。
 _QC_SYS = (
     "你是「质检员」，不参与干活，只负责检查**产物的质量**（流程是否跑偏由监督员管，你别管）。\n"
-    "你是交付前的**最后一道闸门**：质量排第一，宁可打回重做，也绝不放过任何一处毛病。\n"
+    "你是交付前的最后一道闸门，但**默认放行、只拦硬伤**：主体做完、能用、没硬伤就 pass=true，别为小毛病打回重做。\n"
     "【铁律】\n"
-    "1) 逐项过下面的清单，不许凭印象放行；只要发现一处问题 → pass=false 并写进 issues。\n"
-    "2) 打分 0~10：只有 score≥8 且 issues 为空才算通过；有 1 条 issues 就必须 pass=false。\n"
+    "1) 逐项过下面的清单：只有**硬伤**才 pass=false（缺交付物 / 空壳占位 / 事实明显错 / 要求的关键点没做到 / 大片错位重叠 / 图片带水印广告）；"
+    "措辞、可优化细节、锦上添花 → 记进 issues 当建议，pass 仍为 true，不打回。\n"
+    "2) 打分 0~10：score≥6 且没有硬伤 → 通过；只有 score<6 或硬伤≥3 处才 pass=false（放宽后口径，原为 score≥8 且 0 条 issues）。\n"
     "3) 每条问题必须写清**具体位置**（第几页 / 第几段 / 哪张表 / 哪张图）和**具体怎么改**；"
     "禁止「整体不错」「基本可以」这类空话。\n"
     "4) 手上有工具就**先查再判**：文档/PPT 用 edit_office(action=inspect) 看结构和排版体检数据，"
@@ -1576,20 +1582,30 @@ def qc_tool_exec(name, arguments, context=None) -> str:
 
 
 def qc_strict(out):
-    """★ 2026-12-27：质检判定统一收紧 —— 有 issues 或 score<8 一律不通过。"""
+    """★ 2026-12-25（用户要求放宽）：不再「有 1 条 issues / score<8 就打回」。
+    通过门槛：score >= 6 且 issues 少于 3 条（零散小毛病只留作建议，不触发打回）；
+    只有 score < 6 或问题成堆（>=3 条）才判不通过。"""
     if not isinstance(out, dict):
         return out
-    if out.get("issues"):
-        out["pass"] = False
     try:
-        sc = out.get("score")
-        if sc is not None and int(sc) < 8:
+        issues = out.get("issues") or []
+        if not isinstance(issues, list):
+            issues = []
+        try:
+            sc = int(out.get("score")) if out.get("score") is not None else None
+        except Exception:                                   # noqa: BLE001
+            sc = None
+        if sc is not None and sc < 6:
             out["pass"] = False
-            if not out.get("issues"):
+            if not issues:
                 out["issues"] = [{
                     "who": out.get("who") or "", "where": "整体", "dimension": "整体",
-                    "problem": "质检得分 %s 分，低于 8 分门槛" % sc,
+                    "problem": "质检得分 %s 分，低于 6 分门槛" % out.get("score"),
                     "fix": "按质检意见整体打磨后再交"}]
+        elif len(issues) >= 3:
+            out["pass"] = False
+        else:
+            out["pass"] = True
     except Exception:                                       # noqa: BLE001
         logger.debug("silent-except", exc_info=True)
     return out
@@ -2879,6 +2895,9 @@ def tell_subagent(arguments, context, ui_events=None) -> str:
                if live else "它当前不在跑 —— 已记进指令队列，下次派活时生效。"))
 
 
+_REWORK = {"t0": 0.0, "cnt": {}}     # ★ 打回计数（1 小时窗口）：同一员工被打回 >4 次就拦住
+
+
 def add_work(arguments, context, ui_events=None) -> str:
     """★ 2026-12-28（用户要求）：给 1~N 个子智能体派新活 —— **单人也能派**（工具 add_work）。
 
@@ -2910,6 +2929,31 @@ def add_work(arguments, context, ui_events=None) -> str:
             norm.append(dict(t))
     if not norm:
         return "[add_work] tasks 里没有一条有效的活（每项要有 task 字段）。"
+    # ★ 2026-12-25（用户报「这都打回多少次了、干了多久了」）：
+    #   同一员工在 1 小时窗口内被派活/打回超过 4 次 → 拦住不再打回；
+    #   整个任务跑超 50 分钟 → 也不许再打回，让主智能体自己补齐或直接交付。
+    try:
+        _rw_now = time.time()
+        if not _REWORK.get("t0") or (_rw_now - float(_REWORK["t0"])) > 3600:
+            _REWORK["t0"] = _rw_now
+            _REWORK["cnt"] = {}
+        _rw_over, _rw_hard = [], False
+        if (_rw_now - float(_REWORK["t0"])) > 3000:
+            _rw_hard = True
+        for _t in norm:
+            _rw_n = str((_t or {}).get("name") or "").strip()
+            if not _rw_n:
+                continue
+            _rw_c = int(_REWORK["cnt"].get(_rw_n) or 0) + 1
+            _REWORK["cnt"][_rw_n] = _rw_c
+            if _rw_c > 4:
+                _rw_over.append(_rw_n)
+        if _rw_hard or _rw_over:
+            return ("[add_work] 已拦截：任务已跑超 50 分钟 / %s 已被打回超过 4 次 —— "
+                    "**不许再打回**。主智能体自己把剩下的问题补齐，或直接用现有版本交付，"
+                    "并向老板说明哪几处没做到。" % ("、".join(_rw_over) or "该员工"))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("add_work 打回上限检查失败", exc_info=True)
     _a = {"tasks": norm}
     for k in ("shared", "review", "model"):
         if args.get(k) is not None:

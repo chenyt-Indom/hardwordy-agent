@@ -7081,28 +7081,67 @@ def _do_search_files(arguments):
     return "找到的匹配内容（最多返回30条）：\n\n" + "\n\n".join(hits[:30])
 
 
+# ---------- 写入结果诚实闸门 ----------
+# 2026-12-31：文件写入工具的返回文案统一由 file_write_result_message 生成。
+# 为什么单拎一个函数：以前失败时返回的是 `f"写入失败：{e}"`，但如果 e（异常文本）
+# 或 path 里本来就带「已写入 / 已保存」之类的字样，模型会只看到那句漂亮话，
+# 于是回用户「已经存好了」——用户去找却根本没有文件（实测过）。
+# 所以：失败分支只允许出现「写入失败 / 未写入 / 无法写入」，
+# 且把落进文案的成功字样统一抹掉，保证失败时**不可能**出现成功字样。
+_SUCCESS_ONLY_WORDS = ("写入成功", "保存成功", "已保存", "已写入", "写好了", "成功")
+
+
+def _defuse_success_words(text) -> str:
+    """把文本里的「成功类」字样换成占位符（顺序：先长词，再兜底单「成功」）。"""
+    out = str(text or "")
+    for w in _SUCCESS_ONLY_WORDS:
+        if w in out:
+            out = out.replace(w, "…")
+    return out
+
+
+def file_write_result_message(ok, path, err=None) -> str:
+    """文件写入工具的统一返回文案（诚实闸门）。
+
+    ok=True  → 成功文案，含「成功」字样，正常带上路径（err 可选，用来放
+               字节数/备注之类的附加说明）。
+    ok=False → 失败文案，只出现「写入失败 / 未写入」，并且把路径与原因里
+               任何成功字样抹掉 —— 失败时绝不出现「写入成功 / 已保存 /
+               写好了 / 已写入 / 保存成功」。
+    """
+    p = str(path or "").strip() or "（未提供路径）"
+    detail = str(err or "").strip()
+    if ok:
+        tail = f"（{detail}）" if detail else ""
+        return f"写入成功：{p}{tail}"
+    tail = f"（{_defuse_success_words(detail)}）" if detail else ""
+    return f"写入失败：未写入 {_defuse_success_words(p)}{tail}"
+
+
 def _do_write_file(arguments):
     path = str(arguments.get("path") or "").strip()
     content = arguments.get("content") or ""
     if not path:
-        return "错误：未提供文件路径。"
+        return file_write_result_message(False, "", "未提供文件路径")
     # ⚠️ **必须绝对路径**。实测模型会传相对路径（"番茄钟/自定义时长深色模式.html"），
     # 而相对路径是按**进程当前目录**解析的 —— 结果文件被扔进应用的安装目录里
     # （实测：直接在源码仓库根目录下建了个「番茄钟/」文件夹）。
     # 更坑的是工具还回了「已写入文件：…（3580 字节）」，看起来像保存成功了，
     # 用户却根本找不着这个文件。宁可直接拒绝并告诉他该用哪个工具。
     if not os.path.isabs(path):
-        return ("错误：write_file 只接受**绝对路径**（例如 D:\\项目\\out.py）。"
-                "如果用户是想让你把内容存进「生成文库」，"
-                "请改用 library 工具（action=write, name=文件名）。")
+        return file_write_result_message(
+            False, path,
+            "write_file 只接受**绝对路径**（例如 D:\\项目\\out.py）；"
+            "如果用户是想让你把内容存进「生成文库」，"
+            "请改用 library 工具（action=write, name=文件名）")
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(content)
         size = os.path.getsize(path)
-        return f"已写入文件：{path}（{size} 字节）"
+        return file_write_result_message(True, path, f"{size} 字节")
     except Exception as e:
-        return f"写入失败：{e}"
+        return file_write_result_message(False, path, e)
 
 
 def _do_append_file(arguments):
@@ -7118,9 +7157,9 @@ def _do_append_file(arguments):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(content)
-        return f"已追加内容到：{path}"
+        return file_write_result_message(True, path, "追加")
     except Exception as e:
-        return f"追加失败：{e}"
+        return file_write_result_message(False, path, e)
 
 
 # ---------- 记忆工具 ----------
@@ -7560,18 +7599,20 @@ def _do_workspace_write(arguments, ui_events=None) -> str:
         # by="ai" → 前端只把"AI 的改动"列进待审阅，可一键撤销
         r = _ws.write_text(rel, str(text), by="ai")
     except ValueError as e:
-        return "写入失败：%s" % e
+        return file_write_result_message(False, rel, e)
     if not r.get("ok"):
-        return "写入失败：%s" % r.get("error")
+        return file_write_result_message(False, rel or r.get("rel"), r.get("error"))
     if isinstance(ui_events, list):
         # 让前端开发台刷新文件树/打开的内容，并把这条改动标成"待审阅"
         ui_events.append({"type": "workspace", "act": "write", "rel": r["rel"],
                           "chars": r.get("chars", 0),
                           "change_id": r.get("change_id") or "",
                           "project": _ws.active_project()})
-    return "已写入工作区文件：%s（%d 字）%s" % (
-        r["rel"], r.get("chars", 0),
-        "；旧版已备份进回收站" if r.get("backup") else "")
+    return file_write_result_message(
+        True, r["rel"],
+        "工作区文件，%d 字%s" % (
+            r.get("chars", 0),
+            "；旧版已备份进回收站" if r.get("backup") else ""))
 
 
 def _do_workspace_run(arguments, ui_events=None, context=None) -> str:

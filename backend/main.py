@@ -3844,6 +3844,28 @@ def api_sandbox_room_send(payload: dict = Body(...)):
             _steered = _tgt or ["在岗全员"]
     except Exception:                                       # noqa: BLE001
         logger.debug("room/send 定向转达失败", exc_info=True)
+    # ★ 2026-12-25（用户报「@ 了某员工，它只回一句『明白，我马上做』却不真动手」）：
+    #   老板点名 @ 了具体子智能体、且此刻没有在跑 → 直接把它激活派活（后台线程），
+    #   让「收到」变成真动作；@主智能体 走主对话入口，不在这里派。
+    try:
+        from . import subagent as _sa_act
+        _names_act = [n for n in (mentions or [])
+                      if n and n not in ("主智能体", "全员", "所有人")]
+        if _names_act and _sa_act.active_runs() == 0:
+            _k_act = _ds_key()
+
+            def _fire_act(_ns=_names_act, _tx=text, _kk=_k_act):
+                try:
+                    _sa_act.add_work(
+                        {"tasks": [{"name": _n, "task": _tx} for _n in _ns]},
+                        {"ds_key": _kk}, None)
+                except Exception:                           # noqa: BLE001
+                    logger.debug("老板@激活员工失败", exc_info=True)
+
+            threading.Thread(target=_fire_act, daemon=True).start()
+            _steered = _names_act
+    except Exception:                                       # noqa: BLE001
+        logger.debug("room/send @激活分支失败", exc_info=True)
     return {"ok": True, "item": rec, "mentions": mentions, "triage": tr,
             "steered": _steered,
             "active": collab_room.active_members()}
@@ -9990,9 +10012,13 @@ async def chat(req: ChatRequest,
                     working.append({"role": "user", "content": (
                         "（系统提示）老板刚在协作室发来中途指令（**没有打断你**，接着干就行）：\n"
                         + "\n".join("· " + str(x.get("text") or "") for x in _bw[-3:])
-                        + "\n请按老板的最新要求调整做法（已完成的部分不要推翻重做）；"
-                          "先召集在岗员工开会（meet_subagents，rounds≥2）对齐新要求，"
-                          "再按新分工继续干；收尾时确认全部子智能体线程都已结束。")})
+                        + "\n【硬要求】老板这句话就是命令，**必须立刻调工具动手**："
+                          "被点名的人就 add_work 派给它（或直接调相关工具），"
+                          "**禁止只回一句「明白 / 我马上…」就收工**；"
+                          "老板已经确认过的前提（日期 / 天数 / 人数 / 预算）不许再追问；"
+                          "老板一句短指令（如「都要」）→ 结合上面最近几条原话判断指代，别答非所问；"
+                          "只有分工真有交叉时才开会（meet_subagents），否则直接派活；"
+                          "已完成的部分不要推翻重做，收尾时确认全部子智能体线程都已结束。")})
                     yield json.dumps({"note": (
                         "收到老板在协作室的新指令（不打断），下一轮按新要求调整并开会对齐。")},
                         ensure_ascii=False) + "\n"
@@ -13244,9 +13270,13 @@ async def chat_deepseek(req: ChatRequest,
                 _BOSS_WHISPER_SEEN[_bsk2] = max(float(x.get("t") or 0) for x in _w)
                 return ("（系统提示）老板刚在协作室发来中途指令（**没有打断你**，接着干就行）：\n"
                         + "\n".join("· " + str(x.get("text") or "") for x in _w[-3:])
-                        + "\n请按老板的最新要求调整做法（已完成的部分不要推翻重做）；"
-                          "先召集在岗员工开会（meet_subagents，rounds≥2）对齐新要求，"
-                          "再按新分工继续干；收尾时确认全部子智能体线程都已结束。")
+                        + "\n【硬要求】老板这句话就是命令，**必须立刻调工具动手**："
+                          "被点名的人就 add_work 派给它（或直接调相关工具），"
+                          "**禁止只回一句「明白 / 我马上…」就收工**；"
+                          "老板已经确认过的前提（日期 / 天数 / 人数 / 预算）不许再追问；"
+                          "老板一句短指令（如「都要」）→ 结合上面最近几条原话判断指代，别答非所问；"
+                          "只有分工真有交叉时才开会（meet_subagents），否则直接派活；"
+                          "已完成的部分不要推翻重做，收尾时确认全部子智能体线程都已结束。")
             except Exception:                               # noqa: BLE001
                 logger.debug("云端老板中途指令读取失败", exc_info=True)
                 return ""
