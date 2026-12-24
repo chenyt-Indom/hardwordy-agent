@@ -130,6 +130,14 @@ def post(sender: str, role: str, text: str, kind: str = "msg",
          to: str = "", meta: dict | None = None, color: str = "",
          gen_guard: int | None = None) -> dict:
     """往协作室写一条消息。绝不抛异常（写不进群消息不能打断主流程）。"""
+    # ★ 2026-12-25：跑分会话（hwa_bench_*）一律不进协作室（不刷房间、不被协同流程干扰）
+    try:
+        _meta_txt = json.dumps(meta, ensure_ascii=False) if isinstance(meta, dict) else str(meta or "")
+        _hay = ("%s|%s|%s" % (sender or "", to or "", _meta_txt)).lower()
+        if "hwa_bench" in _hay or _BENCH_ON or "bench" in str(sender or "").lower():
+            return {}
+    except Exception:                                       # noqa: BLE001
+        pass
     rec = {
         "id": 0,
         "t": round(time.time(), 3),
@@ -214,7 +222,36 @@ def edit_message(mid, text: str) -> dict | None:
 _STREAM_LOCK = threading.Lock()
 _STREAMS = {}           # (sender, kind, scope) -> {"id": int, "n": int, "t": float}
 _STREAM_TTL = 6.0       # 同一段流超过 6 秒没新内容 → 下次另起一条
+# ★ 2026-12-25：跑分静音开关（main.py 的跑分入口置 True 时，post() 一律不落盘）
+_BENCH_ON = False
+
+
+def set_bench_mode(on: bool = True) -> bool:
+    """跑分期间静音协作室（True = 跑分中，post() 不写 room）。"""
+    global _BENCH_ON
+    _BENCH_ON = bool(on)
+    return _BENCH_ON
 _STREAM_MAX = 1800      # 单条流式消息最长字数（超了另起一条）
+
+
+_STREAM_FLUSH_CHARS = 300     # ★ 2026-12-25 流式缓冲：累积满 300 字才写一条 patch
+_STREAM_FLUSH_SEC = 1.5       #   或距上次落盘满 1.5 秒才写（防房间被 patch 行刷爆）
+
+
+def _flush_stream_patch(st: dict, sender: str, role: str, now: float):
+    """把 st['pend'] 缓冲的流式内容合并成一条 patch 写进协作室。调用方须持有 _STREAM_LOCK。"""
+    buf = "".join(st.get("pend") or [])
+    st["pend"] = []
+    if not buf:
+        return None
+    rec = {"id": 0, "t": round(now, 3), "ts": time.strftime("%H:%M:%S"),
+           "sender": sender, "role": role, "text": buf,
+           "kind": "patch", "to": str(st["id"])}
+    with _LOCK:
+        rec["id"] = _next_id_locked()
+        _write_line(rec)
+    st["last_flush"] = now
+    return rec
 
 
 def stream_chunk(sender: str, role: str, text: str, kind: str = "think",
@@ -234,16 +271,18 @@ def stream_chunk(sender: str, role: str, text: str, kind: str = "think",
         with _STREAM_LOCK:
             st = _STREAMS.get(key)
             if st and (now - st["t"]) < _STREAM_TTL and st["n"] < cap:
+                # ★ 2026-12-25：chunk 先进缓冲，满 300 字或满 1.5 秒才合并写一条 patch
                 piece = t[:max(1, cap - st["n"])]
-                rec = {"id": 0, "t": round(now, 3), "ts": time.strftime("%H:%M:%S"),
-                       "sender": sender, "role": role, "text": piece,
-                       "kind": "patch", "to": str(st["id"])}
-                with _LOCK:
-                    rec["id"] = _next_id_locked()
-                    _write_line(rec)
                 st["n"] += len(piece)
                 st["t"] = now
-                return rec
+                st.setdefault("pend", []).append(piece)
+                if (sum(len(x) for x in st["pend"]) >= _STREAM_FLUSH_CHARS
+                        or (now - st.get("last_flush", 0.0)) >= _STREAM_FLUSH_SEC):
+                    return _flush_stream_patch(st, sender, role, now)
+                return None
+            if st and st.get("pend"):
+                # TTL 过期 / 已写满：先把没落盘的尾巴 flush 到旧消息上，避免丢字
+                _flush_stream_patch(st, sender, role, now)
             rec = {"id": 0, "t": round(now, 3), "ts": time.strftime("%H:%M:%S"),
                    "sender": sender, "role": role, "text": t[:cap], "kind": kind,
                    "to": "", "meta": {"stream": True,
@@ -253,7 +292,8 @@ def stream_chunk(sender: str, role: str, text: str, kind: str = "think",
             with _LOCK:
                 rec["id"] = _next_id_locked()
                 _write_line(rec)
-            _STREAMS[key] = {"id": rec["id"], "n": min(len(t), cap), "t": now}
+            _STREAMS[key] = {"id": rec["id"], "n": min(len(t), cap), "t": now,
+                             "last_flush": now, "pend": [], "role": role}
             return rec
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room stream_chunk 失败", exc_info=True)
@@ -265,12 +305,17 @@ def stream_close(sender: str = "", kind: str = "", scope: str = "") -> None:
     try:
         with _STREAM_LOCK:
             if not sender and not kind and not scope:
+                for _k, _st in list(_STREAMS.items()):
+                    if _st.get("pend"):
+                        _flush_stream_patch(_st, _k[0], _st.get("role", ""), time.time())
                 _STREAMS.clear()
                 return
             for k in list(_STREAMS.keys()):
                 if ((not sender or k[0] == sender) and (not kind or k[1] == kind)
                         and (not scope or k[2] == scope)):
-                    _STREAMS.pop(k, None)
+                    _st = _STREAMS.pop(k, None)
+                    if _st and _st.get("pend"):
+                        _flush_stream_patch(_st, k[0], _st.get("role", ""), time.time())
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room stream_close 失败", exc_info=True)
 

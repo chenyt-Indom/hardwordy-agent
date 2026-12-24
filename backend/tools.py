@@ -3717,7 +3717,7 @@ _SPAWN_SCHEMA = {
                                                       "提前定好（用户设定优先于这里）。只有用户明确要求某个任务"
                                                       "换模型时才填（deepseek-flash / deepseek-v4-pro）")},
                             "tier": {"type": "string", "enum": ["lead", "member"],
-                                     "description": ("层级：\"lead\"=中层领导（中等及以上任务先派 tier=\"lead\" 的中层领导，"
+                                     "description": ("层级：\"lead\"=中层领导（**按需**：只有任务复杂且需要协调才派 tier=\"lead\" 的中层领导，普通任务主智能体直接领导；"
                                                      "由它自己再派 2~4 名组员、只能调度本组）；"
                                                      "\"member\"=普通组员（默认）。")},
                             "group": {"type": "string",

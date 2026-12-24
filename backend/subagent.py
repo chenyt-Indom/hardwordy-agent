@@ -279,6 +279,11 @@ def member_activity_set(name, doing=None, state=None, wait_for=None,
 
     调 collab_room.set_member_activity；对方还没落地 / 失败 → 吞掉（不影响主流程）。
     """
+    try:                                    # ★ 2026-12-25：有活动就刷新「最后活动时间」（空闲熔断用）
+        from . import evolve_budget as _eb
+        _eb.touch_collab()
+    except Exception:                       # noqa: BLE001
+        pass
     try:
         from . import collab_room as _cr
         fn = getattr(_cr, "set_member_activity", None)
@@ -950,7 +955,8 @@ _TRIAGE_SYS = (
     "· 能改（措辞、补一句、调结构、改几处格式/数据）→ 第一行只写 ACTION: self_fix，"
     "从第二行起给出**改好的完整内容**（只小改，别重写、别换方向、保留原结构）。\n"
     "· 救不回来（方向错了 / 缺关键数据 / 编造）→ 第一行只写 ACTION: rework，"
-    "从第二行起写 2~4 条**具体要求**（要下级改哪几处、怎么改）。\n"
+    "从第二行起写 2~4 条**具体要求**（要下级改哪几处、怎么改），并保留上面【问题清单】的要点。\n"
+    "· 亲自操刀时缺辅助材料 → 直接 tell_subagent 找对应岗位的子智能体要，不必再激活中层领导。\n"
     "不要解释、不要寒暄。"
 )
 
@@ -1216,6 +1222,32 @@ def _patrol_once() -> str:
         from . import collab_room as _cr
     except Exception:                                       # noqa: BLE001
         return ""
+    # ★ 2026-12-25（用户要求 · 预算熔断）：本轮协作已超预算 → 立刻停掉这一轮（中止在岗 + 协作室说明）
+    try:
+        from .evolve_budget import check_collab_budget as _ccb
+        _b = _ccb()
+        if isinstance(_b, dict) and ("ok" in _b) and not _b.get("ok"):
+            _msg = str(_b.get("reason") or _b.get("message") or "预算已达上限")
+            _stopped = []
+            try:
+                for _v in list((_STAFF.get("board") or {}).values()):
+                    if not isinstance(_v, dict):
+                        continue
+                    _nm = str(_v.get("name") or "")
+                    if _nm and str(_v.get("state") or "") not in ("done", "error", "standby"):
+                        abort_subagent(_nm, "预算熔断：" + _msg)
+                        _stopped.append(_nm)
+            except Exception:                               # noqa: BLE001
+                logger.debug("预算熔断：中止在岗子智能体失败", exc_info=True)
+            try:
+                _cr.post("系统", "预算", "【预算熔断】本轮协作已停止：%s（中止在岗：%s）"
+                         % (_msg, "、".join(_stopped) or "无"), kind="budget")
+            except Exception:                               # noqa: BLE001
+                logger.debug("预算熔断：写协作室失败", exc_info=True)
+            return "【预算熔断】" + _msg
+    except Exception:                                       # noqa: BLE001
+        logger.debug("check_collab_budget 不可用，跳过预算熔断", exc_info=True)
+
     actions = []
     try:
         bd = _STAFF.get("board") or {}
@@ -1441,9 +1473,9 @@ _MAX_TASKS = 200         # 纯技术护栏（不写进工具描述，用户要�
 #   （单轮 max_tokens 8192 + thinking），而实测绝大多数 20 轮内就交付了。
 #   40 轮仍远高于 16 轮时的卡死线，需要更多轮可用 MM_SUB_MAX_ROUNDS 环境变量调回。
 try:
-    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 40))
+    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 80))
 except Exception:                                       # noqa: BLE001
-    _SUB_MAX_ROUNDS = 40
+    _SUB_MAX_ROUNDS = 80
 
 _REVIEW_SYS = (
     "你是「监督员」（监督员），不参与干活，只负责挑错。\n"
@@ -1630,12 +1662,12 @@ def board_text(board: dict, lock, eco: bool = False) -> str:
         logger.debug("board sort 失败", exc_info=True)
     st_cn = {"queued": "排队中", "run": "进行中", "start": "刚起步", "retry": "重试中",
              "tool": "在调工具", "done": "已完成", "error": "失败"}
-    # ★ 2026-12-24（省 token · eco）：省钱版只列最近 8 条、每条截短（满血版仍是 16 条/原长度）
-    _n_items = 8 if eco else 16
-    _n_task = 40 if eco else 70
-    _n_last = 30 if eco else 60
-    _n_ans = 90 if eco else 160
-    _n_err = 60 if eco else 120
+    # ★ 2026-12-25（用户要求 · 上下文瘦身）：两种模式统一收紧 —— 最多 6 条、每条 ≤300 字
+    _n_items = 6
+    _n_task = 50
+    _n_last = 24
+    _n_ans = 120
+    _n_err = 60
     lines = []
     for it in items[:_n_items]:
         if not isinstance(it, dict):
@@ -2828,6 +2860,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     from . import tools as _tools
 
     args = arguments if isinstance(arguments, dict) else {}
+    # ★ 2026-12-25（预算熔断 · 单次任务口径）：新任务开始（没人还在跑 且 距上次活动 >10 分钟）
+    #   → 记一次「本轮花费基线」；之后 patrol 里 check_collab_budget 按「本轮花费」判超限。
+    try:
+        from . import evolve_budget as _eb0
+        _bl = _eb0.load()
+        _last_act = float(_bl.get("collab_last_active") or 0)
+        if (not live_subs()) and (time.time() - _last_act) > 600:
+            _eb0.mark_collab_start()
+    except Exception:                                       # noqa: BLE001
+        logger.debug("mark_collab_start 跳过", exc_info=True)
     raw = args.get("tasks")
     if isinstance(raw, str):
         raw = [{"task": raw}]
@@ -2906,6 +2948,52 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     if not specs:
         return "[spawn_subagents] tasks 里没有一条有效的子任务（每条要有 task 字段）。"
 
+    # ★ 2026-12-25（用户要求 · 派工去重）：同一岗位（role 规范化后完全相同）且彼此无
+    #   depends_on 的 spec → 合并成一条（task 用 \n 拼、deliverable 合并、name 保留第一条）。
+    def _dedupe_specs(_specs):
+        def _norm_role(_r):
+            return (str(_r or "").strip().lower()
+                    .replace(" ", "").replace("　", "")
+                    .replace("（", "(").replace("）", ")"))
+
+        _out, _idx, _merged, _rename = [], {}, 0, {}
+        for _sp in _specs:
+            _k = _norm_role(_sp.get("role"))
+            _deps = [str(x).strip() for x in (_sp.get("deps") or []) if str(x).strip()]
+            if not _k or _deps:
+                _out.append(_sp)
+                continue
+            if _k in _idx:
+                _base = _out[_idx[_k]]
+                _bdeps = [str(x).strip() for x in (_base.get("deps") or []) if str(x).strip()]
+                if _bdeps:                       # 基准自己还有依赖 → 不合并
+                    _out.append(_sp)
+                    continue
+                _base["task"] = (str(_base.get("task") or "") + "\n"
+                                 + str(_sp.get("task") or ""))
+                _dl = [x for x in (str(_base.get("deliverable") or ""),
+                                   str(_sp.get("deliverable") or "")) if x]
+                _base["deliverable"] = clip_text("；".join(_dl), 200)
+                if _sp.get("name") and _sp.get("name") != _base.get("name"):
+                    _rename[str(_sp.get("name"))] = _base.get("name")
+                _merged += 1
+                continue
+            _idx[_k] = len(_out)
+            _out.append(_sp)
+        if _rename:                              # 被合并者的名字若被别人 depends_on → 改指到基准
+            for _sp in _out:
+                _d = _sp.get("deps") or []
+                if _d and any(str(x) in _rename for x in _d):
+                    _sp["deps"] = [_rename.get(str(x), x) for x in _d]
+        return _out, _merged
+
+    _dd_specs, _dd_n = _dedupe_specs(specs)
+    _dedupe_note = ""
+    if _dd_n:
+        specs = _dd_specs
+        _dedupe_note = ("\n【派工去重】已合并 %d 条同岗位任务（role 相同且互不依赖 → 交给同一个子智能体做）。"
+                        % _dd_n)
+
     # ★ 2026-12-23（用户要求）：重新派活 = 重新激活 → 把「停下待确认」标记消掉
     try:
         _react_pending_clear([sp["name"] for sp in specs])
@@ -2934,7 +3022,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #     实测把 2 个复核任务套成 2 个组后两位领导都卡死 550 秒。
     #   · 主智能体可传 auto_leads=false 显式关掉自动建组。
     # ★ 2026-12-24（省钱版 eco）：不自动收编中层领导 —— 平铺直接并行跑
-    if not _lead and args.get("auto_leads", True) is not False and not collab_eco_mode():
+    # ★ 2026-12-25（用户要求 · 中层按需）：**默认不再自动收编中层领导** ——
+    #   只有主智能体显式传 auto_leads=true（认为任务复杂、需要中层协调）时才建组；
+    #   eco 模式永远不加。
+    if not _lead and args.get("auto_leads") is True and not collab_eco_mode():
         try:
             _sz0 = assess_task_size(" ".join(str(s.get("task") or "") for s in specs))
         except Exception:                                       # noqa: BLE001
@@ -3126,9 +3217,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                      else tool_schemas)
     # ★ 2026-12-24（省 token · eco）：满血版 12 条×900 字不变；省钱版降为 3 条×400 字
     #   （主对话历史只是共享上下文，3 条足够接上当前话题；每轮少约 9,000 字 ≈ 5,400 token）。
-    history = history_msgs(ctx.get("history"),
-                           limit=3 if _eco_on else 12,
-                           per=400 if _eco_on else 900)
+    # ★ 2026-12-25（用户要求 · 上下文瘦身）：两种模式都收紧为 3 条 × 300 字 ——
+    #   子智能体单次请求必须 < 8k tokens，主对话历史只用来接上当前话题。
+    history = history_msgs(ctx.get("history"), limit=3, per=300)
     stop_cb0 = ctx.get("should_stop")
 
     def stop_cb():
@@ -4737,6 +4828,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 head += "（角色：%s）" % role
             head += ("，负责一个组（%s）。你不是自己把活干完的人 —— 先读懂任务，"
                      "再派组员、开会、验收、汇总。\n" % (spec.get("group") or "-"))
+            # ★ 2026-12-25（用户要求 · 质检不过关的处理）：把中层领导的职能边界写死
+            head += ("· 【中层领导职能】只有两件事：① 协调下级子智能体的工作（派活 / 开会 / 验收）；"
+                     "② 在成功上传或汇报前做质检。质检不过关时：问题小 → **自己操刀改**（需要辅助材料"
+                     "就直接 tell_subagent 找对应岗位的子智能体要，**不必再激活新的中层领导**）；"
+                     "问题大 → 把**完整的问题清单（issues）**连同你的具体要求一起打回给原岗位子智能体返工。"
+                     "不许无脑反复打回。\n")
         else:
             head = "你是主智能体派出的子智能体「%s」" % name
             if role:
@@ -4829,9 +4926,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         # ★ 2026-12-21（用户要求）：协作室记忆 + 账本教训（栽过的坑要能借鉴）
         try:
             from . import collab_room as _cr_mem
-            # ★ 2026-12-24（省 token · eco）：满血 8 条×900 字不变；省钱版 4 条×450 字（约省一半）
-            _mem = (_cr_mem.memory_text(max_msgs=4, max_chars=450)
-                    if _eco_on else _cr_mem.memory_text())
+            # ★ 2026-12-25（用户要求 · 上下文瘦身）：两种模式都压到 ≤3 条 × ≤300 字
+            _mem = _cr_mem.memory_text(max_msgs=3, max_chars=300)
             if _mem:
                 sys_prompt += "\n\n" + _mem
         except Exception:                                   # noqa: BLE001
@@ -6075,6 +6171,8 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         logger.debug("实时抽查汇总追加失败", exc_info=True)
     if _auto_lead_note:
         parts.append(_auto_lead_note)
+    if _dedupe_note:
+        parts.append(_dedupe_note)
     # ★ 2026-12-21：主智能体收尾协调（把这一轮的结果汇成一句话推给前端时间线）
     # ★ 2026-12-30：中止了就别再往时间线 / 协作室写「收尾」（这一轮已经不归它了）
     if not _aborted:

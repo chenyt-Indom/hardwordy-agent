@@ -74,6 +74,8 @@ PATH = os.path.join(_ROOT, "data", "evolve_budget.json")
 #   files    一天最多改几个文件（按「每轮 3 个 × 3 轮」估）
 #   restarts 一天最多自动重启几次（重启会打断用户，必须最紧）
 DEFAULT_LIMITS = {"plans": 12, "files": 9, "restarts": 6}
+# ★ 2026-12-25：协同预算熔断（存在同一份账本的 limits 里，不占 KINDS 三类计数）
+COLLAB_DEFAULTS = {"collab_max_cost_cny": 15, "collab_max_idle_minutes": 60}
 
 KINDS = ("plans", "files", "restarts")
 
@@ -85,7 +87,7 @@ def _today():
 
 
 def _blank():
-    return {"date": _today(), "limits": dict(DEFAULT_LIMITS),
+    return {"date": _today(), "limits": {**DEFAULT_LIMITS, **COLLAB_DEFAULTS},
             "spent": {k: 0 for k in KINDS}, "history": [], "note": ""}
 
 
@@ -97,7 +99,8 @@ def load():
             raw = json.load(fh)
         if isinstance(raw, dict):
             d.update({k: v for k, v in raw.items()
-                      if k in ("date", "limits", "spent", "history", "note")})
+                      if k in ("date", "limits", "spent", "history", "note",
+                               "collab_base_cost", "collab_last_active")})
     # ★ 2026-11-25：账本还没生成过是**正常情况**（首次运行），不是「吞异常掩盖故障」。
     #   显式标 noqa 说明原因，避免静态自检把它算成 silent-except 压分点。
     except FileNotFoundError:  # noqa: BLE001 —— 首次运行没有账本，属正常，由 _blank() 兜住
@@ -109,6 +112,8 @@ def load():
     # 补齐结构（老版本 / 手工改坏时也能用）
     lim = d.get("limits") if isinstance(d.get("limits"), dict) else {}
     d["limits"] = {k: _int(lim.get(k), DEFAULT_LIMITS[k]) for k in KINDS}
+    for _ck, _cd in COLLAB_DEFAULTS.items():
+        d["limits"][_ck] = max(0, _int(lim.get(_ck), _cd))
     sp = d.get("spent") if isinstance(d.get("spent"), dict) else {}
     d["spent"] = {k: max(0, _int(sp.get(k), 0)) for k in KINDS}
     if not isinstance(d.get("history"), list):
@@ -118,6 +123,8 @@ def load():
     if str(d.get("date") or "") != _today():
         d["date"] = _today()
         d["spent"] = {k: 0 for k in KINDS}
+        d.pop("collab_base_cost", None)      # ★ 2026-12-25 跨天：花费基线作废
+        d.pop("collab_last_active", None)
     return d
 
 
@@ -218,6 +225,81 @@ def brief():
         txt += "\n⚠️ 已用完：%s —— 自动迭代会停在这里，等明天重置或你手动点。" % (
             "、".join(_LABEL[k] for k in st["exhausted"]))
     return txt
+
+
+def _today_usage_cost_cny() -> float:
+    """读当天 data/llm_usage/YYYY-MM-DD.jsonl，按 usage_ledger 同口径算累计花费（元）。"""
+    try:
+        from . import config as _cfg
+        base = _cfg.data("data", "llm_usage")
+    except Exception:                                   # noqa: BLE001
+        base = os.path.join(_ROOT, "data", "llm_usage")
+    pth = os.path.join(str(base), "%s.jsonl" % _today())
+    try:
+        from . import usage_ledger as _ul
+        cost_fn = _ul._cost
+    except Exception:                                   # noqa: BLE001
+        cost_fn = lambda p, c, r: (max(0, int(p)) * 2.0 + (max(0, int(c)) + max(0, int(r))) * 8.0) / 1000000.0
+    total = 0.0
+    try:
+        with open(pth, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:                       # noqa: BLE001 坏行跳过，不影响其余累计
+                    continue
+                total += cost_fn(rec.get("p", 0), rec.get("c", 0), rec.get("reason", 0))
+    except FileNotFoundError:
+        return 0.0
+    except Exception as e:                              # noqa: BLE001
+        logger.warning("evolve_budget 读用量账本失败：%s", e)
+        return 0.0
+    return round(total, 6)
+
+
+def touch_collab():
+    """记一次协同活动时间（空闲熔断用）。20 秒内重复调用不写盘（省 IO）。"""
+    d = load()
+    now = time.time()
+    if (now - float(d.get("collab_last_active") or 0)) < 20:
+        return float(d.get("collab_last_active") or now)
+    d["collab_last_active"] = now
+    save(d)
+    return d["collab_last_active"]
+
+
+def mark_collab_start() -> float:
+    """★ 2026-12-25：记「本轮协作」的花费基线 —— 熔断按**单次任务**算（不是按全天），
+    否则当天早先花过 15 元后，一整天都开不了协作。"""
+    d = load()
+    d["collab_base_cost"] = _today_usage_cost_cny()
+    d["collab_last_active"] = time.time()
+    save(d)
+    return d["collab_base_cost"]
+
+
+def check_collab_budget() -> dict:
+    """协同预算熔断：**本轮**花费 >= collab_max_cost_cny 或空闲 >= collab_max_idle_minutes → ok=False。"""
+    d = load()
+    lim = d.get("limits") or {}
+    max_cost = float(lim.get("collab_max_cost_cny", COLLAB_DEFAULTS["collab_max_cost_cny"]) or 0)
+    max_idle = float(lim.get("collab_max_idle_minutes", COLLAB_DEFAULTS["collab_max_idle_minutes"]) or 0)
+    _now_cost = _today_usage_cost_cny()
+    _base = d.get("collab_base_cost")
+    cost = round(max(0.0, _now_cost - float(_base)), 4) if _base is not None else _now_cost
+    last = d.get("collab_last_active")
+    idle_min = round((time.time() - float(last)) / 60.0, 1) if last else 0.0
+    if max_cost > 0 and cost >= max_cost:
+        return {"ok": False, "reason": "本轮 LLM 花费 %.2f 元已达协同上限 %.2f 元" % (cost, max_cost),
+                "cost_cny": cost, "limit_cny": max_cost, "idle_minutes": idle_min}
+    if max_idle > 0 and last and idle_min >= max_idle:
+        return {"ok": False, "reason": "协同已空闲 %.0f 分钟（上限 %.0f 分钟）" % (idle_min, max_idle),
+                "cost_cny": cost, "limit_cny": max_cost, "idle_minutes": idle_min}
+    return {"ok": True, "reason": "", "cost_cny": cost,
+            "limit_cny": max_cost, "idle_minutes": idle_min}
 
 
 def main():

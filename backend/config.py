@@ -262,6 +262,11 @@ DEFAULT_CONFIG = {
     #            给子智能体的任务里追加「提交前自检」要求。
     #   ⚠️ 每次调用现读配置 → 切换立即生效，无需重启。
     "collab_mode": "full",
+    # ★ 2026-12-25：协同预算熔断（与 evolve_budget 的 limits 同名字段，二选一生效取更严的一侧）
+    #   collab_max_cost_cny     = 当天 LLM 累计花费上限（元），超了 check_collab_budget() 返回 ok=False
+    #   collab_max_idle_minutes = 协同空闲多久算「挂死」（分钟）
+    "collab_max_cost_cny": 15,
+    "collab_max_idle_minutes": 60,
     "auto_memorize": True,       # 对话后自动提取重要内容存入短期记忆
     # 询问模式（前端「快速询问 / 深度询问」两选一）：
     #   quick = 只问最关键的 1~3 个问题，拿到基本信息就开工（默认，尽量不打扰）
