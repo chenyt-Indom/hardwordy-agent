@@ -67,7 +67,9 @@ def screenshot(url: str = "http://127.0.0.1:8000", width: int = 1280,
             or r"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
     if not os.path.isfile(edge):
         return {"ok": False, "error": "找不到 msedge（Edge 没装？）"}
-    out = os.path.join(_out_dir(), "shot_%s.png" % time.strftime("%H%M%S"))
+    # 2026-12-25：加毫秒，避免同秒内两次截图互相覆盖（子智能体并发截图时会踩到）
+    out = os.path.join(_out_dir(), "shot_%s_%03d.png"
+                       % (time.strftime("%H%M%S"), int((time.time() % 1) * 1000)))
     # Edge 每次启动会往 --user-data-dir 写几百个 profile 文件。
     # 2026-11-15 修：原来放在 data/shots/prof_HHMMSS 且从不删除，
     # 实测堆了 132403 个文件 / 43.8GB。改成系统临时目录 + 用完即删。

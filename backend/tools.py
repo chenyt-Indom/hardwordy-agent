@@ -2054,9 +2054,13 @@ def _vision_schemas() -> list:
             "description": ("**截图看当前界面**：无头浏览器截一张图 → 交给模型自己看。\n"
                             "改完前端 / 样式 / 排版后**必须**调它自查：有没有重叠、错位、"
                             "被裁切、横向挤压、文字看不清。返回的是它对画面的描述，"
-                            "你据此再决定要不要微调。"),
+                            "你据此再决定要不要微调。\n"
+                            "★ 凡产出「用户看得到的内容」（前端页面 / 文档排版 / 配色 / 图表 / 图片）"
+                            "—— 制作过程中和交付前都必须调它**亲眼看一遍**，站在用户视角看："
+                            "整不整齐、颜色搭不搭配、符不符合用户要求与审美。"),
             "parameters": {"type": "object", "properties": {
                 "question": {"type": "string", "description": "重点看什么（可空）"},
+                "url": {"type": "string", "description": "要截的页面地址（如 file:///D:/.../index.html 或 http://127.0.0.1:8000）；不填=截当前界面"},
                 "width": {"type": "integer", "description": "视口宽，默认 1280"},
                 "height": {"type": "integer", "description": "视口高，默认 900"}},
                 "required": []}}},
@@ -2079,7 +2083,14 @@ def _do_vision(name: str, arguments: dict, context: dict = None) -> str:
     model = str(ctx.get("model") or "") or "deepseek-flash"
     try:
         if name == "look_at_screen":
-            shot = V.screenshot(width=int(a.get("width") or 1280),
+            _u = str(a.get("url") or "http://127.0.0.1:8000").strip()
+            # 2026-12-25：只允许 http/https/file —— 实测 javascript: 会被截成空白页还报 ok，
+            #   等于把一张废图送进质检（假通过）。
+            if not _u.lower().startswith(("http://", "https://", "file://")):
+                return ("url 不合法：只支持 http://、https://、file:// 开头的地址（收到：%s）"
+                        % _u[:80])
+            shot = V.screenshot(url=_u,
+                                width=int(a.get("width") or 1280),
                                 height=int(a.get("height") or 900))
             if not shot.get("ok"):
                 return "截图失败：%s" % shot.get("error")
@@ -3656,7 +3667,9 @@ _SPAWN_SCHEMA = {
             "用 shared 写清共同约束，每个子智能体都会收到；不要指望它们自己对齐。\n"
             "4) 每个子智能体做完后，同伴的进度板上能看到它的结论；想定向交付就用 send_to。\n"
              "5) 有成品产出（Word/PPT/Excel/代码）时，用 review.criteria 写清验收标准，"
-             "让监督员照着审。\n"
+             "让监督员照着审；产物是**用户看得到的内容**（前端页面 / 文档排版 / PPT 版式 / "
+             "表格颜色分布 / 图表与画图指标 / 图片）时，criteria 里必须写明「要截图亲眼看"
+             "（look_at_screen / look_at_image）」。\n"
               "6) **每轮任务重新定班子（用户要求）**：延续上一轮的对话时在岗员工还在（接着用）；"
               "与上一轮无关的新任务一开始在岗名单已清零，只有你主智能体；"
              "名册里的旧员工只是参考，**不会自动上岗**。要不要派人、派几个、叫什么名字、"
@@ -3735,7 +3748,9 @@ _SPAWN_SCHEMA = {
                     "type": "object",
                     "description": ("可选：监督员审核（默认开）。不通过会自动打回给对应子智能体重做。"
                                     "传 {\"enabled\": false} 可关闭；max_rounds 是返工轮数上限（默认 1，最大 3）；"
-                                    "criteria 写验收标准（如「必须含时间/地址/交通方式」）。"
+                                    "criteria 写验收标准（如「必须含时间/地址/交通方式」）；"
+                                    "产物是用户看得到的内容（前端/排版/配色/图表/图片）时，"
+                                    "必须写明「要截图亲眼看（look_at_screen / look_at_image）」。"
                                     "supervisors / qc：监督员 / 质检员人数（主智能体定编，整数或 \"auto\"）—— 不 1:1，忙不过来用 adjust_staff 增派。"),
                     "properties": {
                         "enabled": {"type": "boolean"},
