@@ -1457,6 +1457,9 @@ def _est_tokens(text) -> int:
 
 
 
+MIN_CTX_BUDGET = 16384   # ★ 2026-12-25：历史预算下限（再小连系统提示+工具定义都装不下）
+
+
 def _ctx_budget_cap(cfg: dict, ctx: int) -> int:
     """把「窗口大小」压到「经济预算」以内。0/未配 = 不限制（保持旧行为）。
 
@@ -1486,8 +1489,12 @@ def _ctx_budget_cap(cfg: dict, ctx: int) -> int:
         ctx = int(ctx or 0)
     except Exception:
         ctx = 0
-    if cap > 0 and (ctx <= 0 or cap < ctx):
-        return cap
+    if cap > 0:
+        # ★ 2026-12-25：下限保护 —— 预算调得再小，也不能小到连「系统提示 + 工具定义」
+        #   （固定开销 3 万 token 量级）都装不下，否则历史会被整段裁光、模型失忆。
+        cap = max(MIN_CTX_BUDGET, cap)
+        if ctx <= 0 or cap < ctx:
+            return cap
     return ctx
 
 
@@ -11684,7 +11691,15 @@ def perf_set(body: dict):
         mt = int(b.get("max_tokens") or 0)
     except Exception:
         mt = 0
-    return perf.set(str(b.get("profile") or ""), num_ctx=ctx, max_tokens=mt)
+    # ★ 2026-12-25：历史预算（ctx_budget）也可从前端直接调。0 = 跟随窗口。
+    cb = None
+    if b.get("ctx_budget") is not None:
+        try:
+            cb = int(b.get("ctx_budget"))
+        except Exception:
+            cb = -1
+    return perf.set(str(b.get("profile") or ""), num_ctx=ctx, max_tokens=mt,
+                    ctx_budget=cb)
 
 
 # ---------------- 上下文占用环（2026-11-11）----------------
@@ -11729,20 +11744,33 @@ def _ctx_limit(num_ctx=0) -> int:
         v = int(num_ctx or 0)
     except Exception:
         v = 0
-    if v > 0:
-        return v
-    # 分母必须跟**实际生效**的窗口一致：perf 会把 num_ctx_override 和档位一起
-    # 算进 num_ctx，而 config["num_ctx"] 只是档位默认值、不含手动覆盖。
-    # 直接读后者会让圆环按 40960 算，实际窗口却是 154624 —— 显示成 126% 假爆表。
+    if v <= 0:
+        # 分母必须跟**实际生效**的窗口一致：perf 会把 num_ctx_override 和档位一起
+        # 算进 num_ctx，而 config["num_ctx"] 只是档位默认值、不含手动覆盖。
+        # 直接读后者会让圆环按 40960 算，实际窗口却是 154624 —— 显示成 126% 假爆表。
+        try:
+            # 前端圆环每次消息变化都会打这个接口 —— 绝对不能再带模型探测（见 perf.get 注释）
+            n = int((perf.get(with_detect=False) or {}).get("num_ctx") or 0)
+            if n > 0:
+                v = n
+        except Exception:                                # noqa: BLE001
+            logger.debug("silent-except", exc_info=True)
+        if v <= 0:
+            cfg = config.load_config() or {}
+            v = int(cfg.get("num_ctx") or 8192)
+    # ★ 2026-12-25：分母按「实际生效的提示词上限」算 —— 用户把历史预算调小之后，
+    #   圆环和压缩目标要跟着预算走；否则窗口 36 万、预算 6 万时圆环还显示 20% 绿，
+    #   其实早就顶到预算了。
+    #   ⚠️ 不再额外 load_config 一次：perf.get 里已经读过了，直接复用它算的 ctx_budget。
     try:
-        # 前端圆环每次消息变化都会打这个接口 —— 绝对不能再带模型探测（见 perf.get 注释）
-        n = int((perf.get(with_detect=False) or {}).get("num_ctx") or 0)
-        if n > 0:
-            return n
-    except Exception:                                # noqa: BLE001
-        logger.debug("silent-except", exc_info=True)
-    cfg = config.load_config() or {}
-    return int(cfg.get("num_ctx") or 8192)
+        cap = int((perf.get(with_detect=False) or {}).get("ctx_budget") or 0)
+    except Exception:                                    # noqa: BLE001
+        cap = 0
+    if cap > 0:
+        cap = max(MIN_CTX_BUDGET, cap)
+        if cap < v:
+            return cap
+    return v
 
 
 def _ctx_used(messages, session: str = "") -> dict:

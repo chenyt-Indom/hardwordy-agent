@@ -11229,6 +11229,15 @@
       const r = panel.querySelector("#perfCtxRange"), now = panel.querySelector("#perfCtxNow");
       if (r) { r.min = d.min_ctx; r.max = d.max_ctx; r.value = d.num_ctx; }
       if (now) now.textContent = show(d.num_ctx, d.override);
+      const br = panel.querySelector("#perfBudRange"), bn = panel.querySelector("#perfBudNow");
+      if (br) {
+        br.min = d.min_budget || 16384;
+        br.max = d.max_budget || d.num_ctx;
+        br.value = (d.ctx_budget > 0) ? Math.min(d.ctx_budget, Number(br.max)) : d.num_ctx;
+      }
+      if (bn) bn.textContent = (d.ctx_budget > 0)
+        ? (Math.round(d.ctx_budget / 1024) + "k（自定义）")
+        : ("跟随窗口（" + Math.round(Number(d.ctx_budget_eff || d.num_ctx || 0) / 1024) + "k）");
     };
     const post = async (body, okMsg) => {
       try {
@@ -11253,6 +11262,11 @@
           '<span id="perfCtxNow" style="color:#5aa9ff">' + show(d.num_ctx, d.override) + "</span></div>" +
         '<input id="perfCtxRange" type="range" step="1024" min="' + d.min_ctx + '" max="' + d.max_ctx + '" value="' + d.num_ctx + '" style="width:100%;accent-color:#4f8bf9">' +
         '<div style="font-size:11px;color:#8a8a94;margin:6px 0 10px;line-height:1.6">拖动后松手才生效；「跟随档位」= 不单独指定。</div>' +
+        // ★ 2026-12-25：历史预算（提示词上限）也能直接调，不再被写死
+        '<div class="perf-bud-head"><b>历史预算</b><span id="perfBudNow" class="perf-bud-val"></span></div>' +
+        '<input id="perfBudRange" type="range" step="1024" min="' + (d.min_budget || 16384) + '" max="' + (d.max_budget || d.num_ctx) + '" value="' + (d.ctx_budget > 0 ? d.ctx_budget : d.num_ctx) + '" style="width:100%;accent-color:#4f8bf9">' +
+        '<div class="perf-bud-tip">提示词（历史 + 工具定义）的上限；「跟随窗口」= 不另设上限。</div>' +
+        '<div class="perf-bud-row"><button id="perfBudFollow" type="button" class="perf-bud-btn">跟随窗口</button></div>' +
         '<div style="display:flex;gap:8px;justify-content:flex-end">' +
           '<button id="perfCtxFollow" type="button" style="padding:5px 10px;border-radius:8px;border:1px solid #3a4353;background:transparent;color:#9ad0ff;cursor:pointer">跟随档位</button>' +
           '<button id="perfCtxClose" type="button" style="padding:5px 10px;border-radius:8px;border:1px solid #3a3a42;background:transparent;color:#c8c8d0;cursor:pointer">关闭</button>' +
@@ -11262,6 +11276,13 @@
       r.oninput = () => { now.textContent = r.value + "（自定义）"; };   // 拖动只改文字
       r.onchange = () => post({ num_ctx: parseInt(r.value, 10) }, "上下文 → " + r.value);   // 松手才 POST
       panel.querySelector("#perfCtxFollow").onclick = () => post({ num_ctx: 0 }, "上下文 → 跟随档位");
+      const br2 = panel.querySelector("#perfBudRange"), bn2 = panel.querySelector("#perfBudNow");
+      if (br2) {
+        br2.oninput = () => { bn2.textContent = Math.round(br2.value / 1024) + "k（自定义）"; };
+        br2.onchange = () => post({ ctx_budget: parseInt(br2.value, 10) }, "历史预算 → " + Math.round(br2.value / 1024) + "k");
+      }
+      const bf = panel.querySelector("#perfBudFollow");
+      if (bf) bf.onclick = () => post({ ctx_budget: 0 }, "历史预算 → 跟随窗口");
       panel.querySelector("#perfCtxClose").onclick = () => { panel.remove(); panel = null; };
     };
     (async () => {

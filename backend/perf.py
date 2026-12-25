@@ -30,6 +30,9 @@ PROFILES = {
 
 MIN_CTX, MAX_CTX = 4096, 1048576      # 无极调节范围（云模型 1M 也能开到）
 MIN_OUT = 8192                        # 输出下限（不允许低于这个，用户明确要求）
+# ★ 2026-12-25（用户要求「上下文大小要能直接自己调、不要定死」）：
+#   单次请求的提示词预算 ctx_budget 的可调范围。0 = 跟随窗口（不另设上限）。
+MIN_BUDGET = 16384
 
 # ---------------- 模型能力探测的缓存（2026-11-11 加）----------------
 # ⚠️ 为什么必须缓存：本机连 127.0.0.1:11434 时，**即使 Ollama 没开、被拒绝，
@@ -183,8 +186,17 @@ def get(with_detect: bool = True) -> dict:
         "model": str(cfg.get("default_model") or ""),
         "max_ctx": MAX_CTX, "ok": False, "skipped": True}
     hi = max(MAX_CTX, det["max_ctx"])      # 选项上限跟着模型真实能力走
+    # ★ 2026-12-25：历史预算（ctx_budget）也一起返回，前端面板直接调。
+    #   0 = 跟随窗口；实际生效 = min(预算, 窗口)。
+    try:
+        cb = int(cfg.get("ctx_budget") or 0)
+    except Exception:
+        cb = 0
+    cb_eff = ctx if (cb <= 0 or cb >= ctx) else cb
     return {"profile": prof, "name": p["name"], "max_tokens": out,
             "num_ctx": ctx, "effort": p["effort"],
+            "ctx_budget": cb, "ctx_budget_eff": cb_eff,
+            "min_budget": MIN_BUDGET, "max_budget": max(ctx, MIN_BUDGET),
             "override": ov, "profiles": [{"id": k, "name": v["name"],
                                           "max_tokens": v["max_tokens"],
                                           "num_ctx": v["num_ctx"]}
@@ -194,8 +206,9 @@ def get(with_detect: bool = True) -> dict:
             "detected": det, "model_ctx_max": det["max_ctx"]}
 
 
-def set(profile: str = "", num_ctx: int = -1, max_tokens: int = 0) -> dict:
-    """改档位 / 上下文 / 输出上限。返回改完的完整设置。"""
+def set(profile: str = "", num_ctx: int = -1, max_tokens: int = 0,
+        ctx_budget: int | None = None) -> dict:
+    """改档位 / 上下文 / 输出上限 / 历史预算。返回改完的完整设置。"""
     cfg = config.load_config() or {}
     if profile:
         if profile not in PROFILES:
@@ -212,6 +225,19 @@ def set(profile: str = "", num_ctx: int = -1, max_tokens: int = 0) -> dict:
                         "error": "上下文要在 %d~%d 之间（上限由当前模型能力决定）"
                                  % (MIN_CTX, hi)}
             cfg["num_ctx_override"] = n
+    if ctx_budget is not None:
+        # ★ 2026-12-25：历史预算可由用户直接调。0 = 跟随窗口（不另设上限）。
+        try:
+            cb = int(ctx_budget)
+        except Exception:
+            cb = -1
+        if cb < 0:
+            return {"ok": False, "error": "历史预算不能为负数（0 = 跟随窗口）"}
+        if 0 < cb < MIN_BUDGET:
+            return {"ok": False, "error": "历史预算不能低于 %d token（0 = 跟随窗口）" % MIN_BUDGET}
+        if cb > MAX_CTX:
+            return {"ok": False, "error": "历史预算不能超过 %d token" % MAX_CTX}
+        cfg["ctx_budget"] = cb
     if max_tokens:
         m = int(max_tokens)
         if m < MIN_OUT:

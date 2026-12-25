@@ -8181,3 +8181,9 @@ html[data-theme="light"] .iter-site:hover {
 .sbx-rm-stt.st-standby{color:#64748b;background:#f1f5f9}
 .sbx-rm-doing{font-size:10px;color:#475569;max-width:180px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sbx-rm-atall{border:1px dashed #a5b4fc;background:#eef2ff;color:#4338ca;cursor:pointer;font-family:inherit}
+/* ★ 2026-12-25：上下文面板里的「历史预算」控件（用户要求上下文大小可自己调） */
+.perf-bud-head{display:flex;justify-content:space-between;align-items:center;margin-top:10px}
+.perf-bud-val{color:#5aa9ff}
+.perf-bud-tip{font-size:11px;color:#8a8a94;margin:6px 0 8px;line-height:1.6}
+.perf-bud-row{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
+.perf-bud-btn{padding:5px 10px;border-radius:8px;border:1px solid #3a4353;background:transparent;color:#9ad0ff;cursor:pointer}
