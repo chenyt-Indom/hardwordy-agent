@@ -1603,7 +1603,11 @@ def qc_tool_schemas() -> list:
     try:
         from . import tools as _tools
         out = []
-        for s in (_tools.make_schemas(False, False, False) or []):
+        # ★ 2026-12-25（副作用核查发现）：code_exec 传 False 时 make_schemas 根本不给
+        #   run_python 的 schema —— 哪怕 _QC_TOOL_NAMES 里有 run_python，终检模型也调不到它，
+        #   「逐页代码校验」落空。这里改传 code_exec=True，多出来的 workspace_run 仍被
+        #   _QC_TOOL_NAMES 过滤掉，只读工具集合与原来完全一致 + run_python。
+        for s in (_tools.make_schemas(False, False, True) or []):
             n = (s.get("function") or {}).get("name") or ""
             if n in _QC_TOOL_NAMES:
                 out.append(s)

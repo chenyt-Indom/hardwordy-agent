@@ -8445,7 +8445,11 @@ class _SystemPrompt:
                 "patrol_subagents 输出里「⚠ 停下后待确认」列出的名字都要处理掉，不许晾着。\n",
                 # ★ 2026-12-21（用户要求）：前端顶栏【协同】开关关掉时 ——
                #   把规则写进系统提示：禁止派子智能体，全部由主智能体自己完成。
-               ("" if bool(cfg.get("collab_enabled", True)) else
+               (("\n✅【本轮协同状态：开（%s）】\n"
+                 "协同开着 —— 分诊那一行照实写「需要派 N 位子智能体」或「不需要派」，"
+                 "**不许写「协同已关闭」**（别照抄前几轮的旧说法）；该派就派。\n"
+                 % (cfg.get("collab_mode") or "full"))
+                if bool(cfg.get("collab_enabled", True)) else
                 "\n⛔【本轮「协同」开关已被用户关闭】\n"
                 "前端顶栏的【协同】现在是**关**的：本轮**禁止调用 spawn_subagents / 不许派任何子智能体**"
                 "（自动质检员也不会派），全部工作由你主智能体自己完成。\n"
@@ -8453,6 +8457,23 @@ class _SystemPrompt:
                 "· 不要在回复里写「智能体分工报告」表格；\n"
                 "· 如果仍调用了 spawn_subagents，工具会直接拒绝并返回提示 —— 别重试，自己做完。\n"
                  "· meet_subagents / revise_subagent / add_work / patrol_subagents / adjust_staff 本轮同样禁止调用。\n"),
+             # ★ 2026-12-25（用户要求·补漏）：微改也要走终检，不许拿「单点改动」当免检理由
+             # ★ 2026-12-25（老板追加）：**所有产出物**都要终检 —— 不止 office 文档，
+             #   报告 / 程序软件 / 代码 / 图片音视频 一个都不许漏。
+             "· ★ **交付前终检（主智能体自己做完也要走）**：只要本轮产出或改动了**任何用户看得到的成品**，"
+             "一律要**整份重跑双通道终检** —— 不止 .docx / .pptx / .xlsx，还包括：\n"
+             "  – **报告类**：.md / .txt / .pdf / .csv / .html —— 逐段读一遍（每段都在、无乱码、数字对得上），"
+             "并跑 run_python 校验字数/条数/表格行列数；\n"
+             "  – **程序·软件·代码类**：.py / .js / .ts / .css / .json / .java / .sh / .sql …"
+             "以及 workspace 里的整个项目 —— **必须真跑一遍**（workspace_run / run_python，看真实输出与报错）"
+             "＋ 读代码逐段审一遍（语法、未定义变量、路径写死、异常吞掉、边界值）；\n"
+             "  – **图片 / 音视频**：逐张 look_at_image（有没有水印/跑偏/糊），并 run_python 校验尺寸与像素；\n"
+             "  – **office 文档**：逐页人眼（look_at_image）+ 逐页代码校验（run_python），"
+             "报告写清「已看 X / 共 Y 页」，X=Y 才算过。\n"
+             "  不管是重新生成，还是用 run_python / write_file / workspace_write **微改**"
+             "（换一张图、改一行字、调列宽、修目录、改一行代码）—— 都必须整份重跑。"
+             "**「只改了一处 / 单点改动」不是免检理由**；打回就不许给下载链接、不许说已完成。\n"
+             "· 用 run_python 改成品文件时，**把最终文件名 print 出来**（终检闸门靠它识别这一轮有产出）。\n",
              # 告诉模型时间去哪儿找（这句本身是稳定的，不会破坏缓存）
             "需要知道「现在几点/今天几号」时，看**用户消息末尾附的「当前时间」**，"
             "或调用 get_time 工具；不要凭训练数据猜日期。",
@@ -9047,6 +9068,19 @@ _MAIN_GATE_PRODUCT_TOOLS = {
     "composite_image", "cutout_image", "video_edit",
 }
 _MAIN_GATE_SPAWN_TOOLS = {"spawn_subagents", "add_work"}
+# ★ 2026-12-25（老板要求）：终检不只管 office —— **所有产出物**都要过：
+#   文档/表格/PPT、报告（md/txt/pdf/html）、**程序·软件·代码**（py/js/html/json…）、
+#   图片/音视频，一律算「本轮产出」。
+_MAIN_GATE_FILE_HINTS = (
+    ".docx", ".pptx", ".xlsx", ".pdf", ".md", ".txt", ".csv", ".html",
+    ".py", ".js", ".ts", ".css", ".json", ".java", ".c", ".cpp", ".go",
+    ".sh", ".sql", ".bat",
+    ".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".mp4", ".mp3", ".wav",
+)
+# 这几个工具本身就是「写文件 / 造东西」—— 调了就一定算产出，不用看扩展名
+_MAIN_GATE_WRITE_TOOLS = {"write_file", "append_file", "workspace_write"}
+# run_python 可能只是算个数：只有结果里出现文件扩展名（= 真落盘了）才算产出
+_MAIN_GATE_FILE_TOOLS = {"run_python"}
 
 
 def main_final_gate(user_text: str, products: list, api_key: str = "",
@@ -9070,12 +9104,20 @@ def main_final_gate(user_text: str, products: list, api_key: str = "",
         for nm, rs in (products or [])[-12:]:
             lines.append("\n■ %s：%s" % (nm, str(rs)[:1500]))
         lines.append("\n【交付前终检 · 硬性要求】")
-        lines.append("① 逐页人眼：**每一页**都调 look_at_image（或 look_at_screen）亲眼看，不许抽样；")
-        lines.append("② 逐页代码：调 run_python 逐页校验（非白像素占比 / 标准差 / "
+        lines.append("① 按产物类型选通道（**所有产出物都要过，一个都不许漏**）：")
+        lines.append("   – office 文档（docx/pptx/xlsx）/ 图片：**逐页人眼** look_at_image（或 look_at_screen，"
+                     "每一页、不许抽样）+ 逐页代码 run_python（非白像素占比 / 标准差 / "
                      "渲染尺寸 vs 源图尺寸 / 页数 / 图片对象数）；")
-        lines.append("③ 报告必须带 pages_total / pages_seen / pages_code_checked 三个数，"
-                     "pages_seen 与 pages_code_checked 都要 == pages_total（缺一页 pass=false）；")
-        lines.append("④ 最后输出 JSON：{\"pass\":true/false,\"score\":0-10,\"pages_total\":N,"
+        lines.append("   – 报告（md / txt / pdf / html / csv）：逐段读完（无乱码、数字对得上、无重复段）"
+                     "+ run_python 校验字数 / 条数 / 表格行列数；")
+        lines.append("   – 程序 / 软件 / 代码（py / js / html / 整个项目）：**必须真跑一遍**"
+                     "（workspace_run 或 run_python，看真实 stdout / stderr 有没有报错）+ "
+                     "读代码逐段审（语法、未定义变量、路径写死、吞异常、边界值）；")
+        lines.append("② 报告必须带 pages_total / pages_seen / pages_code_checked 三个数，"
+                     "pages_seen 与 pages_code_checked 都要 == pages_total（缺一页 pass=false）；"
+                     "非分页产物（报告 / 代码）把「检查项总数」填进 pages_total（逐段 N 段 / 逐文件 N 个），"
+                     "seen 与 code_checked 填你实际检查过的数，同样必须相等；")
+        lines.append("③ 最后输出 JSON：{\"pass\":true/false,\"score\":0-10,\"pages_total\":N,"
                      "\"pages_seen\":X,\"pages_code_checked\":Y,"
                      "\"issues\":[{\"where\":\"\",\"dimension\":\"\",\"problem\":\"\",\"fix\":\"\"}]}")
         _mdl = (model or "").strip()
@@ -10976,7 +11018,11 @@ async def chat(req: ChatRequest,
             for _idx, name, result, ev in sorted(gathered, key=lambda x: x[0]):
                 used_tools.add(name)
                 # ★ 2026-12-25：记下本轮产出（给「主智能体单独完成」的终检闸门用）
-                if name in _MAIN_GATE_PRODUCT_TOOLS:
+                if (name in _MAIN_GATE_PRODUCT_TOOLS
+                        or name in _MAIN_GATE_WRITE_TOOLS
+                        or (name in _MAIN_GATE_FILE_TOOLS
+                            and any(h in str(result).lower()
+                                    for h in _MAIN_GATE_FILE_HINTS))):
                     try:
                         _gate_products.append((name, str(result)[:1500]))
                     except Exception:                       # noqa: BLE001
@@ -13559,7 +13605,11 @@ async def chat_deepseek(req: ChatRequest,
                     # ★ 2026-12-25：记下本轮产出（给终检闸门用）
                     try:
                         _cloud_used.add(name)
-                        if name in _MAIN_GATE_PRODUCT_TOOLS:
+                        if (name in _MAIN_GATE_PRODUCT_TOOLS
+                                or name in _MAIN_GATE_WRITE_TOOLS
+                                or (name in _MAIN_GATE_FILE_TOOLS
+                                    and any(h in str(_r).lower()
+                                            for h in _MAIN_GATE_FILE_HINTS))):
                             _cloud_gate_products.append((name, str(_r)[:1500]))
                     except Exception:                       # noqa: BLE001
                         pass
