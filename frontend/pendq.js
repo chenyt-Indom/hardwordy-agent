@@ -148,7 +148,8 @@
     el.value = "";
     setShared("", el);
     try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) { /* 忽略 */ }
-    return submit(t);
+    // ★ 2026-12-31（用户要求）：文字里 @ 了人 → 立刻送达、不排队（@主智能体 马上重新思考动手）
+    return submit(t, /@\s*[^\s@]/.test(t) ? { immediate: true } : undefined);
   }
 
   function saveEdit(it, card) {

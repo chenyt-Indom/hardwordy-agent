@@ -2994,7 +2994,13 @@
       // ★ 2026-12-25（用户要求）：协作室按回车 = 和主输入框完全一致 ——
       //   正在跑任务时先进「待发送」卡片堆叠等待（不打断当前轮）；
       //   想立刻打断就点卡片上的 ✈（立即发送，保留记忆接着做）。
-      if (window.PendingQ) { window.PendingQ.submit(t); return; }
+      if (window.PendingQ) {
+        // ★ 2026-12-31（用户要求）：协作室 @ 了人 → 立刻送达、不排队（和 @子智能体 一样马上动）
+        //   @主智能体：后端记成「老板中途指令」，主智能体下一轮工具轮开头就注入 → 马上重新思考动手；
+        //   @子智能体：后端立刻 add_work 激活。没 @ 人 → 照旧排队等这一轮跑完（不打断当前轮）。
+        window.PendingQ.submit(t, /@\s*[^\s@]/.test(t) ? { immediate: true } : undefined);
+        return;
+      }
       fetch("/api/sandbox/room/send", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: t })
@@ -3025,7 +3031,9 @@
         if (!window.PendingQ) { toast("正在执行中，等这一轮结束再发"); return; }
         e.inp.value = "";
         if (window.SharedInput) window.SharedInput.set("", e.inp);
-        window.PendingQ.submit(t, { hold: true });
+        // ★ 2026-12-31（用户要求）：回车时 @ 了人（主智能体 / 员工）→ 立刻送达、不排队；
+        //   没 @ 人 → 照旧进「待发送」卡片等这一轮跑完（不打断当前轮）。
+        window.PendingQ.submit(t, /@\s*[^\s@]/.test(t) ? { immediate: true } : { hold: true });
         return;
       }
       send();

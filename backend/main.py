@@ -3845,10 +3845,18 @@ def api_sandbox_room_send(payload: dict = Body(...)):
     _steered = []
     try:
         from . import subagent as _sa_w
-        if mid or _sa_w.active_runs() > 0:
+        # ★ 2026-12-31（用户要求）：主智能体正在跑一轮（_chat_busy>0）也算「在跑」——
+        #   以前只看子智能体 active_runs()，主智能体单干时 @ 它的话记不进 whisper → 没人接。
+        if mid or _sa_w.active_runs() > 0 or _chat_busy > 0:
             _tgt = [n for n in (mentions or []) if n]
-            _sa_w.whisper(text, names=(_tgt or None))
-            _steered = _tgt or ["在岗全员"]
+            # 主智能体没在跑 → 前端马上会把这条消息发给主对话（__sendChatText），
+            # 不用再记一条「中途指令」免得它被注入两遍（同一件事干两次）。
+            _main_run = bool(mid) or _chat_busy > 0
+            if _tgt and not _main_run and "主智能体" in _tgt:
+                _tgt = [n for n in _tgt if n != "主智能体"]
+            if _tgt or not mentions:
+                _sa_w.whisper(text, names=(_tgt or None))
+                _steered = _tgt or ["在岗全员"]
     except Exception:                                       # noqa: BLE001
         logger.debug("room/send 定向转达失败", exc_info=True)
     # ★ 2026-12-25（用户报「@ 了某员工，它只回一句『明白，我马上做』却不真动手」）：
