@@ -94,6 +94,18 @@
   /* ---------- 发送 ---------- */
   function sendItem(it) {
     if (!it || it.st === "sent") return;
+    // ★ 2026-12-25（修重复发送）：@主智能体 的卡片已经「立刻转达」过了（it.pre）
+    //   → 只收起卡片，绝不再发第二遍（用户点 ✈ 也不会重复）。
+    if (it.pre) {
+      // 已立刻转达过 → 绝不再发第二遍；给一次「已发送」反馈，600ms 后收起（和正常发送一致）
+      it.st = "sent";
+      render();
+      setTimeout(function () {
+        items = items.filter(function (x) { return x.id !== it.id; });
+        render();
+      }, 600);
+      return;
+    }
     var mid = busy();
     it.st = "sent";
     render();
@@ -141,6 +153,8 @@
   function relayMain(it) {
     if (!it || it.pre) return;
     it.pre = true;
+    // ★ 2026-12-25（用户要求）：卡片外观保持「📝 待发送」原样（✈ 按钮也在），只内部标 pre
+    //   → 点 ✈ 不会再发第二遍，只给「已发送」反馈后收起。
     try {
       fetch("/api/sandbox/room/send", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -185,7 +199,7 @@
     it.text = v;
     it.editing = false;
     render();
-    if (it.st === "sent") {
+    if (it.st === "sent" || it.pre) {
       // 已经发出去的指令改完 → 立刻转达给智能体（在岗员工下一次调工具就能偷听到）
       try {
         fetch("/api/sandbox/room/update", {

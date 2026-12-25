@@ -47,6 +47,11 @@ ck("前端·relayMain 存在（立刻 room/send mid=1）",
    "function relayMain(it)" in pendq and "body: JSON.stringify({ text: it.text, mid: true })" in pendq)
 ck("前端·flush 跳过已预转达的卡片（不重复发）",
    "if (items[i].pre) { items.splice(i, 1); render(); i--; continue; }" in pendq)
+ck("前端·卡片仍显示「待发送」（不改成「已转达」）",
+   "⚡ 已转达" not in pendq and "📝 待发送 · " in pendq)
+ck("前端·发送按钮对已预转达卡片仍显示（卡片原样保留）", "&& !it.pre" not in pendq)
+ck("前端·点发送按钮对 pre 卡片只给「已发送」反馈不重发",
+   'it.st = "sent";\n      render();\n      setTimeout' in pendq)
 
 # ---- 后端：流式里立刻响应 ----
 ck("后端·chat_stream_with_tools 新增 steer_pending 参数", "steer_pending=None," in ds)
