@@ -43,8 +43,10 @@ ck("前端·按钮路：@主智能体 走 pingMain", "window.PendingQ.submit(t, 
 ck("前端·主输入框 fromMain：恢复排队 + pingMain",
    "return submit(t, { pingMain: /@\\s*主智能体/.test(t) });" in pendq)
 ck("前端·pendq 里已经没有 immediate 直发", "immediate" not in pendq)
-ck("前端·relayMain 存在（立刻 room/send mid=1）",
-   "function relayMain(it)" in pendq and "body: JSON.stringify({ text: it.text, mid: true })" in pendq)
+ck("前端·@主智能体 不再自动转达（旧的自动转达函数已删）", "relayMain" not in pendq)
+ck("前端·@主智能体 卡片打 manual 标记（等点发送按钮才发）",
+   pendq.count("it.manual = true") == 2)
+ck("前端·flush 跳过 manual 卡片（不自动发）", "if (items[i].manual) continue;" in pendq)
 ck("前端·flush 跳过已预转达的卡片（不重复发）",
    "if (items[i].pre) { items.splice(i, 1); render(); i--; continue; }" in pendq)
 ck("前端·卡片仍显示「待发送」（不改成「已转达」）",

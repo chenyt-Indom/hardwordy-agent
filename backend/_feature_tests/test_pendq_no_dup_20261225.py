@@ -1,22 +1,25 @@
 # -*- coding: utf-8 -*-
-"""回归测试（2026-12-25 用户报 bug）：「待发送」卡片明明已经发出去了，点 ✈ 又发一次。
+"""回归测试（2026-12-25 用户要求 · 定稿规则）：
 
-根因：@主智能体 的卡片走 relayMain 立刻转达（room/send mid=1），但卡片仍是 st="wait"、
-      标题还写「📝 待发送」，✈ 按钮还在；用户点 ✈ → sendItem 再发一遍 → 重复。
+@主智能体 的卡片**不自动转达** —— 进「待发送」卡片排队，等老板点 ✈「确认发送」才发；
+点 ✈ → sendItem → room/send（mid=busy）→ 主智能体立刻收到并行动。
+（旧版「立刻自动转达 relayMain / it.pre」已按用户要求删除）
 
-修法（全在 frontend/pendq.js）：
-  1. relayMain 设 it.pre=true 后立刻 render()，卡片改标「⚡ 已转达（主智能体已收到）」
-  2. pre 的卡片不再渲染 ✈ 按钮（条件 it.st === "wait" && !it.pre）
-  3. sendItem 开头兜底：it.pre → 只收起卡片，绝不再发第二遍
-  4. saveEdit：pre 的卡片编辑后也 room/update（改完能同步给主智能体）
+断言（全在 frontend/pendq.js）：
+  1. 没有 relayMain（不再自动转达）
+  2. submit 给 @主智能体 卡片打 manual 标记（两处：hold 分支 / busy 分支）
+  3. flush 跳过 manual 卡片（不会自动发出去）
+  4. sendItem 开头有 pre 兜底（万一有已转达的 → 只收卡片不再发）
+  5. 卡片标题仍是「📝 待发送」，✈ 按钮照常渲染
+  6. 点 ✈ 走 sendItem → POST room/send（带 mid）+ 送主对话
 """
 import os
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 P = os.path.join(ROOT, "frontend", "pendq.js")
-
 src = open(P, encoding="utf-8").read()
+
 ok = 0
 fail = 0
 
@@ -31,12 +34,14 @@ def check(name, cond):
         print("  [FAIL]", name)
 
 
-check("卡片 pre 时改标「⚡ 已转达（主智能体已收到）」", "⚡ 已转达（主智能体已收到）· " in src)
-check("✈ 按钮只在 待发送 且 未转达 时渲染", '(it.st === "wait" && !it.pre' in src)
-check("sendItem 开头有 pre 兜底（只收卡片不再发）", "if (it.pre) {" in src and "只收起卡片" in src)
-check("relayMain 设 pre 后立刻 render()", "it.pre = true;\n    render();" in src)
-check("saveEdit 对 pre 卡片也 room/update", 'if (it.st === "sent" || it.pre) {' in src)
+check("没有 relayMain（不再自动转达）", "relayMain" not in src)
+check("submit 打 manual 标记（两处）", src.count("it.manual = true") == 2)
+check("flush 跳过 manual 卡片", "if (items[i].manual) continue;" in src)
 check("flush 仍跳过已预转达卡片", "if (items[i].pre) { items.splice(i, 1); render(); i--; continue; }" in src)
+check("sendItem 开头有 pre 兜底（只收卡片不再发）", "if (it.pre) {" in src)
+check("卡片标题仍是「待发送」", "📝 待发送 · " in src and "⚡ 已转达" not in src)
+check("点发送按钮走 room/send（带 mid）", 'JSON.stringify({ text: it.text, mid: mid })' in src)
+check("点发送后送主对话", "window.__sendChatText(it.text)" in src)
 
 try:
     r = subprocess.run(["node", "--check", P], capture_output=True, text=True, timeout=30)

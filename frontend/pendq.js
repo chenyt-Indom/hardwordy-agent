@@ -137,40 +137,28 @@
     render();
     // ★ 2026-12-25（用户要求）：opts.hold = 强制先排队（协作室回车在任务运行中走这条：
     //   就算 busy() 状态有偏差，也绝不打断当前轮）
+    // ★ 2026-12-25（用户要求 · 再改）：@主智能体 的卡片**不再自动转达** ——
+    //   排队后等老板点 ✈「确认发送」才发（点 ✈ → sendItem → room/send mid → 立刻转达并行动）。
     if (opts && opts.hold) {
-      if (opts.pingMain) relayMain(it);     // @主智能体：卡片照旧排队，但内容立刻转达给它
+      if (opts.pingMain) it.manual = true;   // @主智能体：等老板点 ✈ 才发
       return it;
     }
     if (!busy()) { sendItem(it); return it; }
-    if (opts && opts.pingMain) relayMain(it);
+    if (opts && opts.pingMain) it.manual = true;
     return it;
   }
 
-  // ★ 2026-12-25（用户要求）：@主智能体 → **卡片照旧留在「待发送」列表里排队**，
-  //   但同时把这条内容立刻转达给主智能体（room/send mid=1 → whisper → 主智能体
-  //   马上收到「老板刚说的」并行动，不用等这一轮跑完 / 不用等卡片 flush）。
-  //   已预转达过的卡片在 flush 时只收起、不重复发。
-  function relayMain(it) {
-    if (!it || it.pre) return;
-    it.pre = true;
-    // ★ 2026-12-25（用户要求）：卡片外观保持「📝 待发送」原样（✈ 按钮也在），只内部标 pre
-    //   → 点 ✈ 不会再发第二遍，只给「已发送」反馈后收起。
-    try {
-      fetch("/api/sandbox/room/send", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: it.text, mid: true })
-      }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.item && d.item.id) it.rid = d.item.id;
-      }).catch(function () { /* 忽略 */ });
-    } catch (e) { /* 忽略 */ }
-  }
+  // ★ 2026-12-25（用户要求 · 再改）：@主智能体 不再自动转达（旧的自动转达函数已删）——
+  //   卡片留在「待发送」里，等老板点 ✈ 确认发送（sendItem 走 room/send mid → 立刻转达并行动）。
 
   // 上一轮跑完 → 堆着的「待发送」卡片自动接着发
   function flush() {
     if (busy()) return;
     for (var i = 0; i < items.length; i++) {
       if (items[i].st === "wait") {
-        // ★ 2026-12-25：已经「立刻转达」过的（@主智能体）→ 不重复发一遍，只把卡片收掉
+        // ★ 2026-12-25（用户要求）：@主智能体 的卡片要老板点 ✈ 确认才发 → 自动 flush 跳过它
+        if (items[i].manual) continue;
+        // ★ 2026-12-25：已经「立刻转达」过的 → 不重复发一遍，只把卡片收掉
         if (items[i].pre) { items.splice(i, 1); render(); i--; continue; }
         sendItem(items[i]); return;
       }
