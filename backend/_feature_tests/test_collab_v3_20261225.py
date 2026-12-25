@@ -46,16 +46,16 @@ def ck(name, cond, detail=""):
 
 # ---------------------------------------------------------------- ①
 def t_auto_leads():
-    print("\n① auto_leads 默认不自动加中层领导")
+    print("\n① auto_leads 放宽：默认按规模自动建组，显式 false 才关（eco 模式强制关）")
     src = inspect.getsource(subagent._run_impl)
     cond_lines = [l.strip() for l in src.splitlines()
-                  if "auto_leads" in l and "is True" in l]
-    ck("① 建组条件要求 auto_leads 显式为 True", len(cond_lines) >= 1, str(cond_lines[:2]))
+                  if "auto_leads" in l and "not False" in l]
+    ck("① 建组条件不再要求 auto_leads 显式为 True", len(cond_lines) >= 1, str(cond_lines[:2]))
     ck("① 建组条件同时要求「不是省钱版」",
        bool(cond_lines) and "not collab_eco_mode()" in cond_lines[0], str(cond_lines[:1]))
-    ck("① 没有「默认打开」的反向写法（auto_leads != False / is not False）",
-       ('auto_leads") != False' not in src) and ('auto_leads") is not False' not in src))
-    ck("① 源码注释明确「默认不再自动收编中层领导」", "默认不再自动收编中层领导" in src)
+    ck("① 显式 auto_leads=false 可以关掉",
+       ('auto_leads") is not False' in src) or ('auto_leads") != False' in src))
+    ck("① 源码注释明确「放宽中层分配」", "放宽中层分配" in src)
 
     # collab_eco_mode 读 config.collab_mode（每次现读 → 前端切换立即生效）
     from backend import config as _cfg

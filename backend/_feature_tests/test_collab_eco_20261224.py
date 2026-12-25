@@ -150,11 +150,15 @@ def test_full_mode_still_supervised():
     assert any(x["kind"] == "review" and "监督员" in str(x.get("sender") or "")
                for x in items), "指定 supervisors=1 后监督员审核不见了：%s" % \
         [(x.get("sender"), x.get("kind")) for x in items][:20]
-    # 不指定 → 0 名，不审
+    # ★ 2026-12-25 16:00：不指定 → 默认各 1 名（会审）；显式写 0 才不派
     _reset()
     items0 = _run(_TASKS)
-    assert not any(x["kind"] == "review" for x in items0), "默认 0 名不该有审核：%s" % \
+    assert any(x["kind"] == "review" for x in items0), "默认 1 名应该有审核：%s" % \
         [(x.get("sender"), x.get("kind")) for x in items0][:20]
+    _reset()
+    items_z = _run(_TASKS, {"enabled": True, "supervisors": 0, "qc": 0})
+    assert not any(x["kind"] == "review" for x in items_z), "显式 0 名不该有审核：%s" % \
+        [(x.get("sender"), x.get("kind")) for x in items_z][:20]
 
 
 if __name__ == "__main__":

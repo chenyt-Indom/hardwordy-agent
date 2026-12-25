@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""回归测试（2026-12-25 用户要求）：
+"""回归测试（2026-12-25 用户要求 · 16:00 更新）：
 
-  监督员 / 质检员**默认 0 名（不派）** —— 要不要、要几个由主智能体自己定：
-    · 不指定 → 一个都不派：不审核、不巡检、不终检、不抽查
-    · review.supervisors=N / review.qc=N → 才派 N 名（要几个是几个）
+  监督员 / 质检员**默认各 1 名**（一次先只派一个，不够再慢慢加）：
+    · 不指定 → 默认各派 1 名（不凑一堆）
+    · review.supervisors=N / review.qc=N → 按 N 派；显式 0 = 这次不派
     · 中途 adjust_staff(add_supervisors=1) → 从 0 起一个一个加（不是 +1 变 2）
 """
 import os
@@ -37,15 +37,28 @@ _sm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_sm)
 
 
-def test_default_zero():
+def test_default_one():
+    """★ 2026-12-25 16:00（用户要求）：默认各派 1 名监督员 + 1 名质检员（一次先只派一个，不够再慢慢加）。"""
     _sm._reset()
     items = _sm._run([{"name": "甲", "role": "研究员", "task": "查资料", "deliverable": "3 条"},
                       {"name": "乙", "role": "撰稿人", "task": "写稿", "deliverable": "500 字"}],
                      {"enabled": True})
+    rvs = {x.get("sender") for x in items if str(x.get("sender") or "").startswith("监督员")}
+    assert len(rvs) == 1, "默认应该只派 1 名监督员：%s" % rvs
+    assert any(x["kind"] in ("review", "monitor") for x in items), "默认 1 名监督员应该有审核/巡检"
+    plan_txt = " ".join(str(x.get("text") or "") for x in items if x["kind"] == "plan")
+    assert "监督员：开（" in plan_txt and "监督员：不派" not in plan_txt, plan_txt[:300]
+    assert "质检员：开（" in plan_txt and "质检员：不派" not in plan_txt, plan_txt[:300]
+
+
+def test_zero_explicit():
+    """显式写 0 → 不派（简单任务可省）。"""
+    _sm._reset()
+    items = _sm._run([{"name": "甲", "role": "研究员", "task": "查资料", "deliverable": "3 条"},
+                      {"name": "乙", "role": "撰稿人", "task": "写稿", "deliverable": "500 字"}],
+                     {"enabled": True, "supervisors": 0, "qc": 0})
     assert not any(x["kind"] in ("review", "monitor") for x in items), \
-        "默认 0 名不该有审核/巡检：%s" % [(x.get("sender"), x.get("kind")) for x in items][:10]
-    assert any("监督员：不派" in str(x.get("text") or "") for x in items if x["kind"] == "plan")
-    assert any("质检员：不派" in str(x.get("text") or "") for x in items if x["kind"] == "plan")
+        "显式 0 名不该有审核/巡检：%s" % [(x.get("sender"), x.get("kind")) for x in items][:10]
 
 
 def test_supervisors_three():
@@ -72,16 +85,30 @@ def test_adjust_staff_one_by_one():
     subagent._STAFF_CFG.clear()
 
 
-def test_tool_text_default_zero():
+def test_tool_text_default_one():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     t = open(os.path.join(root, "backend", "tools.py"), encoding="utf-8").read()
-    assert "默认 0 名（不派）" in t or "默认 0（都不派）" in t or "默认 0 名" in t
+    assert "默认 1 名" in t, "tools.py 文案应写「默认 1 名」"
+    assert "默认 0 名（不派）" not in t, "旧的「默认 0 名」文案还在"
     assert "监督必不可少（强制）" not in t, "旧的「强制开监督」文案还在"
+
+
+def test_qc_reject_must_rework_static():
+    """静态：终检打回 → 强制再改一轮（不允许打回还照样交付）+ 中层条件放宽。"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    s = open(os.path.join(root, "backend", "subagent.py"), encoding="utf-8").read()
+    assert "_qc_extra_used" in s, "终检打回强制再改一轮的逻辑缺失"
+    assert "禁止交付" in s, "未通过禁止交付的警示缺失"
+    assert "review_rounds + 3" in s, "循环上限应多留 1 轮给终检打回"
+    assert '_sz0 != "small"' in s, "中层建组规模条件应放宽"
+    assert 'auto_leads") is not False' in s, "auto_leads 应默认开启（显式 false 才关）"
 
 
 if __name__ == "__main__":
     ok = fail = 0
-    for fn in [test_default_zero, test_supervisors_three, test_adjust_staff_one_by_one, test_tool_text_default_zero]:
+    for fn in [test_default_one, test_zero_explicit, test_supervisors_three,
+               test_adjust_staff_one_by_one, test_tool_text_default_one,
+               test_qc_reject_must_rework_static]:
         try:
             fn()
             print("PASS", fn.__name__)
