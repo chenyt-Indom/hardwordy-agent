@@ -699,7 +699,7 @@ def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4, _hard=False):
 
 def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                            tools: list[dict], tool_executor,
-                           max_rounds: int = 120,
+                           max_rounds: int = 500,
                            temperature: float = 0.7, max_tokens: int = 8192,
                            top_p: float | None = None,
                            thinking: bool | None = None,
@@ -774,6 +774,13 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     _steer_armed = False
     _steer_nudged = 0
     _used_before_round = 0
+    # ★ 2026-12-25（用户要求「放宽执行步数，异常才停」）：
+    #   云端通用循环的两道异常闸（本地/云端、主智能体/子智能体都走这里）：
+    #   ① 连续 4 轮「工具名+参数+返回」完全相同 → 原地打转，停
+    #   ② 连续 5 轮「所有工具都执行失败」 → 环境/参数出问题，停
+    _np_sig = None
+    _np_streak = 0
+    _fail_streak = 0
 
     for rnd in range(max_rounds):
         # ★ 2026-12-25：每轮开头重置「中途指令已注入」标记 + 记录本轮起始工具数
@@ -1105,6 +1112,8 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
         })
 
         # 逐个执行，结果以 role=tool 回填
+        _round_sig_parts = []       # ★ 2026-12-25：本轮工具签名（异常才停用）
+        _round_ok = []              # 本轮各工具是否成功
         for tc in assistant_calls:
             name = tc["function"]["name"]
             used.add(name)
@@ -1123,6 +1132,15 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                 ok = False
             text = str(result)
             yield ("tool_result", (name, ok, text[:400]))
+            # ★ 2026-12-25：记下本轮签名（工具名+参数+返回）与成败，供异常检测用
+            try:
+                _round_sig_parts.append(
+                    "%s|%s|%s" % (name, json.dumps(args, sort_keys=True,
+                                                   ensure_ascii=False)[:300],
+                                  text[:300]))
+                _round_ok.append(bool(ok) and not text.startswith("工具执行失败"))
+            except Exception:                   # noqa: BLE001
+                pass
             # ⚠️ 回填给模型的长度要卡住：某些工具（read_file / 网页正文）
             # 一次能吐几万字，直接塞回去会超上下文
             msgs.append({
@@ -1130,6 +1148,30 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                 "tool_call_id": tc["id"],
                 "content": text[:12000],
             })
+
+        # ★ 2026-12-25（用户要求「放宽步数，异常才停」）：两道异常闸
+        #   ① 连续 4 轮「工具+参数+返回」完全相同（原地打转）
+        #   ② 连续 5 轮「所有工具都执行失败」（环境/参数出问题）
+        try:
+            _sig = "||".join(_round_sig_parts)[:4000]
+            if _sig and _sig == _np_sig:
+                _np_streak += 1
+            else:
+                _np_streak = 1 if _sig else 0
+            _np_sig = _sig or None
+            _fail_streak = _fail_streak + 1 if (_round_ok and not any(_round_ok)) else 0
+            if _np_streak >= 4:
+                logger.warning("[ds] 连续 %d 轮工具调用与返回完全相同，提前收手", _np_streak)
+                yield ("note", "我连续 %d 轮在做**完全相同的事**（参数和返回都没变），"
+                               "再跑下去不会有新结果，所以先停在这里。" % _np_streak)
+                return
+            if _fail_streak >= 5:
+                logger.warning("[ds] 连续 %d 轮工具全部执行失败，提前收手", _fail_streak)
+                yield ("note", "我连续 %d 轮调用的工具**全部执行失败**（多半是环境或参数有问题），"
+                               "再试下去也不会有结果，所以先停在这里。" % _fail_streak)
+                return
+        except Exception:                       # noqa: BLE001
+            logger.debug("云端异常检测失败（忽略）", exc_info=True)
 
     # 轮次用尽：**先要一段收尾交代**，别让用户对着半截话。
     # 2026-11-09 用户报「任务跑到一半就停、模型也不知道刚刚改了什么」：

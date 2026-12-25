@@ -6058,7 +6058,7 @@ def model_unload():
 #   「一轮写一个文件 + 一轮跑一次」，10 轮根本不够用，任务做到一半就被掐断。
 #   现在默认放到 60 轮，同时加一道**时间预算**（max_tool_seconds，默认 20 分钟）——
 #   光靠轮次防死循环不可靠：一轮可能很快，也可能很慢。
-MAX_TOOL_ROUNDS = 120
+MAX_TOOL_ROUNDS = 500
 
 # Ollama 解析"模型写出来的工具调用"失败时，会把 Go 的 JSON 错误塞进流里。
 # ⚠️ 用户看到的是一句英文，比如
@@ -7312,6 +7312,14 @@ def _code_text_tools(cfg: dict) -> dict:
 # 为什么是 4：3 轮太容易误伤（读文件→改→再读，节奏快的任务能撞上），
 # 而真正的死循环空转到第 4 轮也就几秒，代价很小。
 NO_PROGRESS_LIMIT = 4
+# ★ 2026-12-25（用户要求「放宽步数，异常才停」）：
+#   轮次上限放宽之后，真正管住异常的是这两道闸 ——
+#   ① 原地打转（上面的 NO_PROGRESS_LIMIT）
+#   ② 连续这么多轮**所有工具都失败**（结果都以 [工具执行失败] 开头）→ 判定环境/参数出了问题
+#      再跑也不会有结果，提前停手并说明原因。
+CONSECUTIVE_FAIL_LIMIT = 5
+# 轮次上限的硬顶（config.max_tool_rounds 最多被夹到这个数）
+MAX_TOOL_ROUNDS_HARD_CAP = 2000
 # 背景（2026-11-24 用户要求）：轮次上限只是安全阀，真在原地打转时要空烧很久。
 # 这里把「这一轮的工具调用 + 返回」压成指纹，连续几轮完全相同就说明没有新信息。
 def _noprog_signature(gathered, calls, head: int = 4000) -> str:
@@ -10050,16 +10058,16 @@ async def chat(req: ChatRequest,
             _max_rounds = int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS)
         except Exception:
             _max_rounds = MAX_TOOL_ROUNDS
-        _max_rounds = max(1, min(_max_rounds, 500))
+        _max_rounds = max(1, min(_max_rounds, MAX_TOOL_ROUNDS_HARD_CAP))
         try:
-            _budget_s = float(cfg.get("max_tool_seconds") or 1200)
+            _budget_s = float(cfg.get("max_tool_seconds") or 3600)
         except Exception:
-            _budget_s = 1200.0
+            _budget_s = 3600.0
         _t_start = time.time()
         gen_params = dict(cfg)
 
         # ★ 2026-11-24：【无进展检测】（用户要求）。
-        #   轮次上限 500 是**安全阀**，但它管不住"原地打转"——真死循环时要空烧很久
+        #   轮次上限（默认 300、硬顶 2000）是**安全阀**，但它管不住"原地打转"——真死循环时要空烧很久
         #   才触发（实测一次卡住十几分钟）。这里做精准判断：
         #   连续若干轮的「工具名 + 参数 + 返回内容」**完全一样**，说明再跑也不会有新信息。
         #   只看整轮指纹完全相同，所以正常的「查A → 改B → 再查A」不会被误判；
@@ -10068,6 +10076,8 @@ async def chat(req: ChatRequest,
         _noprog_streak = 0      # 当前已经连续相同几轮
         _noprog_where = ""      # 卡住时在重复哪些工具（给用户看的）
         # 阈值见模块级常量 NO_PROGRESS_LIMIT（测试与运行共用同一份数值）
+        # ★ 2026-12-25：连续「所有工具都失败」的轮数（异常才停的闸，见 CONSECUTIVE_FAIL_LIMIT）
+        _fail_streak = 0
 
         # 【完整性兜底】整次生成共用一份"预览过哪些文件、当时写进了哪个项目"的记录。
         # 必须放在轮次循环**外面**：模型常常第 1 轮建项目+预览、第 2 轮才正式写入，
@@ -11069,6 +11079,24 @@ async def chat(req: ChatRequest,
             except Exception:                       # noqa: BLE001
                 # 检测本身绝不能影响正常对话：出错就当没检测，照常往下跑。
                 logger.debug("无进展检测失败（不影响正文）", exc_info=True)
+
+            # 2.4b) 【连续失败检测】★ 2026-12-25：步数上限放宽后，异常才停的第二道闸。
+            #   连续 CONSECUTIVE_FAIL_LIMIT 轮「所有工具都执行失败」→ 环境/参数出了问题，
+            #   再跑也不会有结果，提前停手并告诉用户原因。
+            try:
+                _allfail = bool(gathered) and all(
+                    str(_it[2]).startswith("[工具执行失败]") for _it in gathered)
+                _fail_streak = _fail_streak + 1 if _allfail else 0
+                if _fail_streak >= CONSECUTIVE_FAIL_LIMIT:
+                    logger.warning("[tool-fail] 连续 %d 轮工具全部执行失败，提前收手", _fail_streak)
+                    yield json.dumps({"note": (
+                        "我连续 %d 轮调用的工具**全部执行失败**（多半是环境或参数有问题），"
+                        "再试下去也不会有结果，所以先停在这里。"
+                        "把原因修好回「继续」，或换个说法我重新试。"
+                        % _fail_streak)}, ensure_ascii=False) + "\n"
+                    break
+            except Exception:                   # noqa: BLE001
+                logger.debug("连续失败检测失败（不影响正文）", exc_info=True)
 
             # 2.5) 【完整性兜底】把"只被预览过、没被正式写入"的残file撤掉。
             #
@@ -13532,7 +13560,7 @@ async def chat_deepseek(req: ChatRequest,
                                        (perf.get(with_detect=False) or {}).get("max_tokens", 0)),
                         system_prompt=sys_prompt,
                         # 轮次上限跟主通道用同一份配置（用户要求放到最多）
-                        max_rounds=max(1, min(int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS), 500)),
+                        max_rounds=max(1, min(int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS), MAX_TOOL_ROUNDS_HARD_CAP)),
                         # ★ 「光嘴上说说」兜底：要文件/图片却只写正文时退回一轮
                         guard=_ds_guard_factory(last_user),
                         # ★ 2026-11-23：每轮开头 / 每收到一片都查这个令牌，
@@ -20023,11 +20051,11 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
         #      这里重新赋值会把已经收集到的清单清空。
         _t_round = [0]
         # 时间预算（2026-11-15）：只放宽轮次不够 —— 一轮可能几秒也可能几分钟。
-        # 和单人模式用同一个配置项，默认 20 分钟，到点就收尾而不是无限跑。
+        # 和单人模式用同一个配置项，默认 60 分钟（★ 2026-12-25 放宽），到点就收尾而不是无限跑。
         try:
-            _budget_s = float(cfg.get("max_tool_seconds") or 1200)
+            _budget_s = float(cfg.get("max_tool_seconds") or 3600)
         except Exception:
-            _budget_s = 1200.0
+            _budget_s = 3600.0
 
         def _exec_tool(name: str, args: dict) -> str:
             """原生工具调用的统一执行入口（云端 / 本地共用）。
@@ -20163,8 +20191,9 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
                     tool_executor=_exec_tool,
                     # ★ 2026-11-15：原来写死 12 轮，做大型项目必然半路被掐断
                     #   （实测一个 4 文件小项目就用了 10 轮）。和单人模式对齐。
-                    max_rounds=max(1, min(500, int(cfg.get("max_tool_rounds")
-                                                 or MAX_TOOL_ROUNDS))),
+                    max_rounds=max(1, min(MAX_TOOL_ROUNDS_HARD_CAP,
+                                          int(cfg.get("max_tool_rounds")
+                                              or MAX_TOOL_ROUNDS))),
                     # ★ 2026-11-15：采样参数改成**和单人 /api/chat 完全同一套**。
                     #   原来这里写死 temperature=0.3 + thinking=True：
                     #     · 0.3 让模型的思考变得干巴、像在念清单 ——
@@ -20206,8 +20235,9 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
             if images:
                 _work[-1]["images"] = images      # Ollama 的多模态字段
             # 本地模型原来只给 6 轮（写两三个文件就到顶了），和单人对齐
-            _round_cap = max(1, min(500, int(cfg.get("max_tool_rounds")
-                                            or MAX_TOOL_ROUNDS)))
+            _round_cap = max(1, min(MAX_TOOL_ROUNDS_HARD_CAP,
+                                    int(cfg.get("max_tool_rounds")
+                                        or MAX_TOOL_ROUNDS)))
             for _rnd in range(_round_cap):
                 if ev.is_set():
                     cancelled = True

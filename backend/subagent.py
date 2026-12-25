@@ -1463,10 +1463,12 @@ _MAX_TASKS = 200         # 纯技术护栏（不写进工具描述，用户要�
 # ★ 2026-12-22（成本优化）：100 → 40 轮。100 轮时一个跑偏的子智能体会一直烧到上限
 #   （单轮 max_tokens 8192 + thinking），而实测绝大多数 20 轮内就交付了。
 #   40 轮仍远高于 16 轮时的卡死线，需要更多轮可用 MM_SUB_MAX_ROUNDS 环境变量调回。
+# ★ 2026-12-25（用户要求「放宽执行步数，异常才停」）：80 → 200 轮。
+#   正常做完（不再调工具）就自然停；只有异常（原地打转 / 连续工具失败 / 超时 / 被终止）才提前停。
 try:
-    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 80))
+    _SUB_MAX_ROUNDS = max(16, int(os.environ.get("MM_SUB_MAX_ROUNDS") or 200))
 except Exception:                                       # noqa: BLE001
-    _SUB_MAX_ROUNDS = 80
+    _SUB_MAX_ROUNDS = 200
 
 _REVIEW_SYS = (
     "你是「监督员」（监督员），不参与干活，只负责挑错。\n"
