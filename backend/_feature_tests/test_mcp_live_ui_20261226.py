@@ -2,8 +2,9 @@
 """Ardot MCP 配置 + MCP 调用过程前端显示 的回归测试（2026-12-26）。
 
 用户要求：
-  1) 配好 ardot-remote（http，https://ardot.tencent.com/mcp）并让前端 MCP 面板能看到它；
+  1) 配好 ardot-local（本地 http，http://127.0.0.1:50501/api/v1/mcp）并让前端 MCP 面板能看到它；
   2) 调用 MCP（例如用 MCP 生成图片）时，前端要显示生成过程的详情或动画。
+  3) 2026-12-26 改用本地 MCP 后，ardot-remote + OAuth 授权那套代码已撤掉，这里一并锁住。
 
 跑法：python backend/_feature_tests/test_mcp_live_ui_20261226.py
 """
@@ -34,21 +35,28 @@ def ok(cond, msg):
         print("  FAIL", msg)
 
 
-print("1. servers.json 里有 ardot-remote（http）")
+print("1. servers.json 里是 ardot-local（本地 http，无需 OAuth）")
 items = mcp.load_servers()
-hit = [s for s in items if s.get("id") == "ardot-remote"]
-ok(len(hit) == 1, "找到 ardot-remote 这一条")
+hit = [s for s in items if s.get("id") == "ardot-local"]
+ok(len(hit) == 1, "找到 ardot-local 这一条")
 s0 = hit[0] if hit else {}
 ok(s0.get("transport") == "http", "transport = http")
-ok(s0.get("url") == "https://ardot.tencent.com/mcp", "url 正确")
+ok(s0.get("url") == "http://127.0.0.1:50501/api/v1/mcp", "url 正确")
 ok(bool(s0.get("enabled")) is True, "enabled = True")
+ok(not [s for s in items if s.get("id") == "ardot-remote"], "要 OAuth 的 ardot-remote 已移除")
 
 print("2. status()（前端 MCP 面板的数据源）能看到它")
 st = mcp.status()
-row = [x for x in st.get("servers", []) if x.get("id") == "ardot-remote"]
-ok(len(row) == 1, "status 里有 ardot-remote")
-ok(row and row[0].get("transport") == "http" and row[0].get("url", "").endswith("/mcp"),
+row = [x for x in st.get("servers", []) if x.get("id") == "ardot-local"]
+ok(len(row) == 1, "status 里有 ardot-local")
+ok(row and row[0].get("transport") == "http" and row[0].get("url", "").endswith("/api/v1/mcp"),
    "status 里的 url/transport 正确")
+
+print("2b. MCP OAuth 那套代码已撤干净（2026-12-26 改用本地 MCP 后不再需要）")
+ok(not os.path.exists(os.path.join(ROOT, "backend", "mcp_oauth.py")), "backend/mcp_oauth.py 已移除")
+_paths = [getattr(r, "path", "") for r in main.app.routes]
+ok(not [p for p in _paths if p.startswith("/api/mcp/oauth")], "OAuth 路由已移除")
+ok("oauth" not in mcp.status()["servers"][0], "status() 不再输出 oauth 字段")
 
 print("3. mcp_tool_meta：只给 MCP 工具返回展示信息")
 ok(main.mcp_tool_meta("generate_image") == {}, "非 MCP 工具返回空")
