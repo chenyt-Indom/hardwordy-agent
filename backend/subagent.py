@@ -2742,13 +2742,18 @@ def adjust_staff(arguments, context=None, ui_events=None) -> str:
         _STAFF_CFG["qc"] = qc
         out.append("质检员编制 → %d 名" % qc)
     if add_s:
-        _STAFF_CFG["supervisors"] = int(_STAFF_CFG.get("supervisors")
-                                        or len(_STAFF.get("rv") or []) or 1) + add_s
-        out.append("增派监督员 +%d" % add_s)
+        # ★ 2026-12-25：默认是 0 名 —— 从当前实际人数往上加（原来「or 1」会把 0 算成 1，+1 变 2 名）
+        _bs = _STAFF_CFG.get("supervisors")
+        if _bs is None:
+            _bs = len(_STAFF.get("rv") or [])
+        _STAFF_CFG["supervisors"] = int(_bs) + add_s
+        out.append("增派监督员 +%d（共 %d 名）" % (add_s, _STAFF_CFG["supervisors"]))
     if add_q:
-        _STAFF_CFG["qc"] = int(_STAFF_CFG.get("qc")
-                               or len(_STAFF.get("qc") or []) or 1) + add_q
-        out.append("增派质检员 +%d" % add_q)
+        _bq = _STAFF_CFG.get("qc")
+        if _bq is None:
+            _bq = len(_STAFF.get("qc") or [])
+        _STAFF_CFG["qc"] = int(_bq) + add_q
+        out.append("增派质检员 +%d（共 %d 名）" % (add_q, _STAFF_CFG["qc"]))
     if not out:
         return ("[adjust_staff] 至少给一项：supervisors / qc（定编制），"
                 "或 add_supervisors / add_qc（增派）。")
@@ -3651,9 +3656,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             review_rounds = 1
     elif isinstance(rv, str):
         review_on = rv.strip().lower() not in ("0", "false", "no", "off")
-    # ★ 2026-12-24（用户要求）：监督必不可少 —— 只要有子智能体就必须有监督，
-    #   传 review.enabled=false / review=false 也无效（强制开）。
-    review_on = True
+    # ★ 2026-12-25（用户要求）：不再强制开监督 —— 默认连监督员/质检员都不派（0 名），
+    #   主智能体传 review.enabled=false / review=false 就照办（没有把关员工 = 没有审核）。
+    #   （原来这里写死 review_on = True，现在尊重主智能体的安排。）
+    review_on = bool(review_on)
     # ★ 2026-12-24（省钱版 eco）：不派监督员 / 质检员 —— 强制关闭审核（调用方传
     #   review.enabled=true / review=true 也无效），监督质检交主智能体自审。
     _eco_on = collab_eco_mode()
@@ -4411,7 +4417,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     _hb_stop0 = _hb_watchdog(board, lock, str((_subc or {}).get("id") or ""))
     try:
         try:
-            if not collab_eco_mode():                        # ★ 2026-12-24 省钱版：不派监督员做计划审
+            if not collab_eco_mode() and _RVG:              # ★ 2026-12-25：没派监督员就不做计划审
                 _plan_check()
         except Exception:                                   # noqa: BLE001
             logger.debug("subagent 计划环节监督失败", exc_info=True)
@@ -4437,7 +4443,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #     · 工作量越大 → 组数越多（每名监督员大约扛 6 个单位）
     #   分组用「贪心均衡」：工作量大的先挑，放进当前最轻的那一组（各组负载尽量持平）。
     # ★ 2026-12-22（用户要求）：把关员工（监督员 / 质检员）的编制**由主智能体定**，不搞 1:1 ——
-    #   · 默认按工作量算（每名把关员工约扛 6 个工作量单位，1~3 名）；
+    #   · ★ 2026-12-25 起：默认 0 名（不派）—— 主智能体写几就是几，需要时一个一个加；
     #   · 编制红线：n≥2 时最多 ⌈n/2⌉ 名（绝不 1 个子智能体配 1 个监督员/质检员）；
     #   · 主智能体可在 review.supervisors / review.qc 里直接指定人数（整数或 "auto"）；
     #   · 运行中觉得忙不过来 → 用 adjust_staff 增派（见模块级 _STAFF）。
@@ -4453,16 +4459,20 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
         _wls = [_wl(sp) for sp in specs]
         _total = sum(_wls)
-        _auto = 1 if _n <= 2 else int(_total / 6.0 + 0.999)
-        _auto = max(1, min(3, _auto, _n))
-        _cap = max(1, (_n + 1) // 2)                 # 编制红线：不 1:1
+        # ★ 2026-12-25（用户要求）：监督员 / 质检员**默认 0 名（不派）**——
+        #   要不要、要几个全由主智能体按本次任务自己定（review.supervisors / review.qc）；
+        #   没指定就是 0，不再按工作量自动凑 1~3 名。需要时一个一个加（adjust_staff）。
+        _auto = 0
+        _cap = _n                                    # 上限：每个子任务最多配 1 名
         _g = _auto
         try:
             if want not in (None, "", "auto"):
                 _g = int(want)
         except Exception:                                       # noqa: BLE001
             _g = _auto
-        _g = max(1, min(_g, _cap, _n))
+        _g = max(0, min(_g, _cap))
+        if _g <= 0:
+            return []
         _order = sorted(range(_n), key=lambda i2: -_wls[i2])
         _buckets = [[] for _ in range(_g)]
         _loads = [0.0] * _g
@@ -4479,6 +4489,10 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         return out
 
     _staff_want = {"rv": _STAFF_CFG.get("supervisors"), "qc": _STAFF_CFG.get("qc")}
+    try:
+        _STAFF_CFG.clear()          # ★ 2026-12-25：一次性 —— 用完即清，不带到下一次任务（默认始终 0）
+    except Exception:                                       # noqa: BLE001
+        pass
     if isinstance(rv, dict):
         _staff_want["rv"] = rv.get("supervisors") or _staff_want.get("rv")
         _staff_want["qc"] = rv.get("qc") or _staff_want.get("qc")
@@ -4544,24 +4558,25 @@ def _run_impl(arguments, context, ui_events=None) -> str:
             if sp.get("deliverable"):
                 _p += "　｜交付：%s" % clip_text(sp["deliverable"], 60)
             _plan.append(_p)
-        # ★ 2026-12-24（用户要求）：监督必不可少 —— 只要有子智能体就一定有监督。
+        # ★ 2026-12-25（用户要求）：监督员 / 质检员默认 0 名（不派）—— 主智能体按需指定。
         # ★ 2026-12-25（用户要求）：监督员**按工作量派发**（不再 1 个子智能体 1 个），
         #   方案里直接写清楚「谁盯哪几个」。
         if _eco_on:
             # ★ 2026-12-24（省钱版 eco）：不派监督员 / 质检员
             _rvtxt = "【省钱版】本次不派监督员/质检员，请主智能体自行核对交付物"
         else:
-            _rvtxt = ("监督员：开（主智能体定编 %d 名：%s）"
-                      % (max(1, len(_RVG)),
-                         "；".join("%s 盯 %s" % (g0["name"], "、".join(x["name"] for x in g0["specs"]))
-                                   for g0 in _RVG) or "-")
-                       + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else ""))
-            # ★ 2026-12-26（用户要求）：方案里也写明派了几名质检员、各查谁的产物
-            _rvtxt += ("｜质检员：开（主智能体定编 %d 名：%s）"
-                       % (max(1, len(_QCG)),
-                          "；".join("%s 查 %s" % (g1["name"], "、".join(x["name"] for x in g1["specs"]))
-                                   for g1 in _QCG) or "-"))
-            _rvtxt += "｜编制由主智能体定：忙不过来可用 adjust_staff 增派"
+            # ★ 2026-12-25（用户要求）：监督员 / 质检员**默认 0 名（不派）**，
+            #   要几个由主智能体定（review.supervisors / review.qc），没指定就写「不派」。
+            _rvtxt = ("监督员：开（%d 名：%s）" % (len(_RVG),
+                       "；".join("%s 盯 %s" % (g0["name"], "、".join(x["name"] for x in g0["specs"]))
+                                 for g0 in _RVG))
+                      + ("（%s）" % clip_text(review_criteria, 40) if review_criteria else "")) \
+                if _RVG else "监督员：不派"
+            _rvtxt += ("｜质检员：开（%d 名：%s）" % (len(_QCG),
+                        "；".join("%s 查 %s" % (g1["name"], "、".join(x["name"] for x in g1["specs"]))
+                                  for g1 in _QCG))) \
+                if _QCG else "｜质检员：不派"
+            _rvtxt += "｜把关编制由主智能体定：需要时用 adjust_staff 一个一个加"
         _par = [sp["name"] for sp in specs if not sp["deps"]]
         _coord("方案：共 %d 个子任务，先并行 %d 个（%s）；%s"
                % (len(specs), len(_par), "、".join(_par[:6]) or "-", _rvtxt),
@@ -4609,8 +4624,9 @@ def _run_impl(arguments, context, ui_events=None) -> str:
               % (len(specs),
                  "、".join("%s（%s）" % (sp["name"], sp.get("role") or "成员")
                           for sp in specs[:8]),
-                   ("｜监督员：开（主智能体定编 %d 名）｜质检员：开（主智能体定编 %d 名）"
-                   % (max(1, len(_RVG)), max(1, len(_QCG)))) if (review_on and specs) else ""),
+                   (("｜监督员：" + (("开（主智能体定编 %d 名）" % len(_RVG)) if (_RVG and review_on) else "不派")
+                     + "｜质检员：" + (("开（主智能体定编 %d 名）" % len(_QCG)) if (_QCG and review_on) else "不派"))
+                    if specs else "")),
               kind="plan")
     except Exception:                                       # noqa: BLE001
         logger.debug("collab_room 派活消息失败", exc_info=True)
@@ -5254,14 +5270,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 # ★ 2026-12-24（用户反馈：协同效率太低）：原来每个子智能体最多巡检 4 次、
                 #   且结果满 60 字就触发 —— 6 个组员 = 24 次额外 LLM 调用，比干活本身还贵。
                 #   收到 2 次、且只在「有实质产出（≥200 字）」时才巡；终检仍在收尾统一做。
-                if mid_n["n"] < 2 and len(_st) >= 200 and not collab_eco_mode():   # ★ 省钱版：不派中途质检
+                if mid_n["n"] < 2 and len(_st) >= 200 and not collab_eco_mode() and _QCG:   # ★ 2026-12-25：没派质检员就不中途质检
                     mid_n["n"] += 1
                     _spawn_child(_mid_check, (spec, _step),
                                  label="中途质检:%s" % (spec.get("name") or ""))
                 # ★ 2026-12-26（用户要求）：刚有产出就及时质检 —— 一调产出类工具（文档/表格/
                 #   PPT/图片…），质检员马上看一眼效果（完整性 / 美观 / 排版 / 水印广告），
                 #   每个子智能体最多自动质检 2 次（原 3 次，2026-12-24 降频），不阻塞员工。
-                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 2 and not collab_eco_mode():   # ★ 省钱版：不派质检员
+                if tname in _QC_TOOLS and _QC_SEEN.get(spec["key"], 0) < 2 and not collab_eco_mode() and _QCG:   # ★ 2026-12-25：没派质检员就不抽查
                     _QC_SEEN[spec["key"]] = _QC_SEEN.get(spec["key"], 0) + 1
                     _qc_spawn(spec, tname, str(res or ""))
             except Exception:                               # noqa: BLE001
@@ -5639,7 +5655,7 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 logger.debug("协同声明落板失败", exc_info=True)
             # ★ 2026-12-26（用户要求）：员工一交差，质检员马上查产物效果（异步，不阻塞）
             # ★ 2026-12-24 省钱版：不派质检员 —— 交付物质检交主智能体自审
-            if not collab_eco_mode():
+            if not collab_eco_mode() and _QCG:       # ★ 2026-12-25：没派质检员就不查交付物
                 _qc_spawn(spec, "交付物", answer)
         except Exception as e:                              # noqa: BLE001
             err = "%s: %s" % (type(e).__name__, str(e)[:300])
@@ -5820,12 +5836,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     # ★ 2026-12-23（效率）：小批量（≤4 人）不做即时抽查 —— 正式监督员审核马上就审同一份；
                     #   大批量也只抽查前 2 份（边生产边抽查的意义在「早发现」，不是每份都审一遍）。
                     # ★ 2026-12-24（省钱版 eco）：即时抽查要调 LLM 审核，整段跳过
-                    if _eco_on or len(specs) <= 4 or _spot_n[0] >= 2:
+                    if _eco_on or not _RVG or len(specs) <= 4 or _spot_n[0] >= 2:
                         continue
                     _spot_n[0] += 1
                     _spawn_child(_live_spot, (_sp, _r),
                                  label="即时抽查:%s" % _sp["name"])
-                if time.time() - _last_beat >= 120 and not _eco_on:   # ★ 2026-12-24 省钱版：不发监督员巡检心跳
+                if time.time() - _last_beat >= 120 and not _eco_on and _RVG:   # ★ 2026-12-25：没派监督员就不发巡检心跳
                     _last_beat = time.time()
                     _btx = "👀 巡检中：%s" % ("；".join(
                         "%s（%s）" % (x["name"], clip_text(str(
@@ -6455,15 +6471,17 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     # ★ 2026-12-30：本轮已中止（被新任务取代 / 用户点了停止）→ 监督、质检、打回重做全部跳过
     #   （原来还会去调监督员/质检员，白烧一轮 token 再走人）。
     _aborted = (not _alive()) or (callable(stop_cb0) and bool(stop_cb0()))
-    if review_on and specs and not _aborted:   # ★ 2026-12-24：只要有子智能体就必须有监督（1 个也要审）
+    # ★ 2026-12-25（用户要求）：监督员 / 质检员默认 0 名 —— 一个都没有就不审核、不终检
+    #   （省下这几轮 LLM 调用）；只派了监督员就只跑监督、只派了质检员就只跑终检。
+    if review_on and specs and not _aborted and (_RVG or _QCG):
         for rnd in range(1, review_rounds + 2):
-            rvres = _review_once(rnd)
+            rvres = _review_once(rnd) if _RVG else {"pass": True, "issues": [], "round": rnd}
             review_log.append(rvres)
             if rvres.get("pass"):
                 # ★ 2026-12-27（用户要求，质量排第一）：监督员通过 ≠ 可以交付 ——
                 #   还要过「质检员终检」这一关（同步、带工具看产物、极严）。
                 #   终检不通过 → 当成不通过，走下面的打回重做。
-                _qcf = _qc_final(rnd)
+                _qcf = _qc_final(rnd) if _QCG else None
                 if _qcf is None or _qcf.get("pass"):
                     break
                 rvres = _qcf

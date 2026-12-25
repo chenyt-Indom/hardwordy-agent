@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """回归测试（2026-12-24 用户要求）：
 
-  1. 监督必不可少：只要有子智能体就必须有监督 —— 传 review.enabled=false / review=False
-     也强制开；只有 1 个子智能体也要审。
-  2. 多个监督员实时同时监督所有子智能体：每个子智能体 1 个专属监督员
-     （sender = 「监督员·<名字>」），并发出现，且审核时会核对「有没有偏离主智能体方案」。
+  1. ★ 2026-12-25 改：监督员 / 质检员**默认 0 名（不派）** —— 不指定就一个都不派、不审核；
+     主智能体指定 review.supervisors / review.qc 才有（要几个是几个，不 1:1）。
+  2. 指定 supervisors=2 → 才分 2 组（监督员·1组 / 监督员·2组），每组盯一组、不再一人一个。
   3. 子智能体之间可以开会（主智能体可以不在场）：meet 工具 → meeting 卡片的
      participants 不含主智能体，参会者各自发言、有会议结论；
      ask_main=true（关键步骤 / 关键改变）→ 自动请示主智能体（dm → 主智能体）。
@@ -29,6 +28,15 @@ from backend import self_iterate as _si, lessonloop as _ll  # noqa: E402
 _si._actlog = lambda e: None
 _ll.record = lambda *a, **k: {"ok": True}
 _ll.hint = lambda *a, **k: ""
+
+# 2026-12-25：用户可能把前端【协同】开关关了 —— 测试里强制打开（只影响本测试进程）
+from backend import config as _cfg_t  # noqa: E402
+_orig_lc = _cfg_t.load_config
+def _lc_on():
+    c = dict(_orig_lc() or {})
+    c["collab_enabled"] = True
+    return c
+_cfg_t.load_config = _lc_on
 
 
 def _reset():
@@ -106,55 +114,47 @@ def _run(tasks, review, shared="", auto_leads=None):
     return collab_room.recent(limit=800)
 
 
-def test_force_review_and_multi_supervisors():
+def test_default_no_staff_no_review():
+    """★ 2026-12-25（用户要求）：监督员 / 质检员**默认 0 名（不派）**——
+    没指定就一个都不派：不审核、不巡检、不终检。
+    """
     _reset()
     _MEET_CALLED["n"] = 0
     items = _run([
         {"name": "甲", "role": "研究员", "task": "查资料", "deliverable": "3 条"},
         {"name": "乙", "role": "撰稿人", "task": "写稿", "deliverable": "500 字"},
     ], {"enabled": False})
-    # ① 强制开：传 enabled=False 仍然有审核
-    assert any(x["kind"] == "review" and x["sender"] == "监督员" for x in items), \
-        "传 review.enabled=false 后监督员不该消失"
-    # ② ★ 2026-12-25（用户要求）：监督员主智能体定编发 —— 2 个子任务 = 1 个监督员盯全部，
-    #    不再 1 个子智能体配 1 个专属监督员
-    rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("监督员·")}
-    assert not rvs, "2 个子任务不该再派「一人一个」专属监督员：%s" % rvs
-    assert any(x["sender"] == "监督员" and x["kind"] == "review" for x in items)
-    # ③ 方案里写明「主智能体定编 N 名」
+    assert not any(x["kind"] == "review" for x in items), "没派监督员就不该有审核消息"
+    assert not any(x["kind"] == "monitor" for x in items), "没派监督员就不该有巡检消息"
     plans = [x["text"] for x in items if x["kind"] in ("plan", "triage") or "方案" in str(x.get("text"))]
-    assert any("主智能体定编 1 名" in t for t in plans), plans[:3]
-    # ④ 重要产出：done 带完整详细内容（>300 字）+ important 标记
+    assert any("监督员：不派" in t for t in plans), plans[:3]
+    assert any("质检员：不派" in t for t in plans), plans[:3]
+    # 重要产出：done 带完整详细内容（>300 字）+ important 标记
     dns = [x for x in items if x["kind"] == "done"]
     assert dns, "没有 done 重要产出消息"
     assert len(dns[0]["text"]) > 300, len(dns[0]["text"])
     assert dns[0].get("meta", {}).get("important") is True, dns[0].get("meta")
-    # ⑤ 主智能体收尾 summary 也带详细内容
     sm = [x for x in items if x["kind"] == "summary"]
     assert sm and "详细结论-甲" in sm[0]["text"] and "详细结论-乙" in sm[0]["text"], \
         (sm[0]["text"][:200] if sm else None)
 
 
-def test_single_subagent_still_supervised():
-    """review=False（bool 形式）也不许关监督；工作量不大时 1 个监督员盯全部（主智能体定编发）。
-
-    注：subagent.run 本身要求 ≥2 个子任务才派（单任务会被拒），所以这里用 2 个任务，
-    验证「review=False 仍然强制审」+「不再一人一个监督员」。
+def test_explicit_supervisor_one():
+    """★ 2026-12-25（用户要求）：主智能体点名 review.supervisors=1 → 才派 1 名监督员审。
+    （默认 0 名；不指定就不审，指定了才审、不搞一人一个）
     """
     _reset()
     _MEET_CALLED["n"] = 0
     items = _run([
         {"name": "丁", "role": "研究员", "task": "查价格", "deliverable": "3 个价位"},
         {"name": "戊", "role": "撰稿人", "task": "写稿", "deliverable": "300 字"},
-    ], False)
+    ], {"enabled": True, "supervisors": 1})
     assert any(x["kind"] == "review" and x["sender"] == "监督员" for x in items), \
-        "传 review=False 时也必须审"
-    # ★ 2026-12-25（用户要求）：监督员主智能体定编发 —— 这点工作量只派 1 个，不搞「一人一个」
+        "指定 supervisors=1 后应该有监督员审核"
     assert not [x for x in items if str(x.get("sender") or "").startswith("监督员·")], \
-        "工作量不大时不该派多个监督员"
-    # 主智能体的派活消息里写清了「主智能体定编 N 名」
-    assert any("主智能体定编 1 名" in str(x.get("text") or "") for x in items), \
-        "派活消息没写监督员是主智能体定编的"
+        "2 个子任务只派 1 名监督员，不该出现「监督员·N组」"
+    assert any("监督员：开（主智能体定编 1 名）" in str(x.get("text") or "") for x in items), \
+        "派活消息里没写清监督员 1 名"
 
 
 def test_subagents_meeting_without_main():
@@ -183,29 +183,23 @@ def test_subagents_meeting_without_main():
                for x in items), "关键改变没有请示主智能体"
 
 
-def test_supervisors_dispatched_by_workload():
-    """★ 2026-12-25（用户要求）：监督员按「工作量」派发 —— 活多就多派几个，活少就 1 个。
-
-    6 个重任务（每个任务描述 ~200 字）→ 总工作量 ≈ 10 个单位 → 派 2 组监督员
-    （监督员·1组 / 监督员·2组），每组盯 3 个，不再一人一个。
-    """
+def test_supervisors_explicit_two():
+    """★ 2026-12-25（用户要求）：要几个由主智能体说了算 —— 指定 supervisors=2 → 才分 2 组；
+    没指定就 0 名（不派）。注：同 role 的平铺任务会被派工去重合并，这里给 6 个不同 role。"""
     _reset()
     _MEET_CALLED["n"] = 0
+    roles = ["研究员", "撰稿人", "编辑", "校对", "翻译", "设计"]
     heavy = "请围绕这个子任务做完整调研并给出可核对的依据与结论。" * 8
-    tasks = [{"name": "员%d" % i, "role": "研究员", "task": heavy,
+    tasks = [{"name": "员%d" % i, "role": roles[i], "task": heavy + "（第 %d 份）" % i,
               "deliverable": "一份 300 字的小结 + 3 条可核实来源"} for i in range(6)]
-    items = _run(tasks, {"enabled": True})
+    items = _run(tasks, {"enabled": True, "supervisors": 2}, auto_leads=False)
     rvs = {x["sender"] for x in items if str(x.get("sender") or "").startswith("监督员·")}
-    assert ("监督员·1组" in rvs) and ("监督员·2组" in rvs), rvs
-    assert len(rvs) >= 2 and len(rvs) <= 3, rvs        # 最多 3 组
-    # 不再是「每人一个专属监督员」（6 个人只派了 2~3 个）
+    assert len(rvs) == 2, rvs
     assert not any(str(x.get("sender") or "").startswith("监督员·员") for x in items), rvs
-    # 每组都发了「监督（第 1 轮）」的巡检 / 审核消息
     for gname in rvs:
         assert any(x["sender"] == gname and x["kind"] in ("monitor", "review") for x in items), gname
-    # 派活消息里写明主智能体定编了几名
-    assert any(("主智能体定编 %d 名" % len(rvs)) in str(x.get("text") or "") for x in items), \
-        "派活消息没写清主智能体定编了几名监督员：%s" % rvs
+    assert any("监督员：开（主智能体定编 2 名）" in str(x.get("text") or "") for x in items), \
+        "派活消息没写清监督员 2 名：%s" % rvs
 
 
 if __name__ == "__main__":
@@ -213,8 +207,8 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(errors="replace")
     except Exception:                                       # noqa: BLE001
         pass
-    _tests = [test_force_review_and_multi_supervisors, test_single_subagent_still_supervised,
-              test_subagents_meeting_without_main, test_supervisors_dispatched_by_workload]
+    _tests = [test_default_no_staff_no_review, test_explicit_supervisor_one,
+              test_subagents_meeting_without_main, test_supervisors_explicit_two]
     _ok = 0
     for _t in _tests:
         try:

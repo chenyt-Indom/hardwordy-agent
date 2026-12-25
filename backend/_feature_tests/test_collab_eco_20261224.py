@@ -34,6 +34,19 @@ _ll.hint = lambda *a, **k: ""
 _BAD_WORDS = ("监督员", "质检员", "中层领导")
 
 
+# 2026-12-25：用户可能把前端【协同】开关关了 —— 测试里强制打开（只影响本测试进程）
+try:
+    from backend import config as _cfg_t
+    _orig_lc = _cfg_t.load_config
+    def _lc_on():
+        c = dict(_orig_lc() or {})
+        c["collab_enabled"] = True
+        return c
+    _cfg_t.load_config = _lc_on
+except Exception:                                       # noqa: BLE001
+    pass
+
+
 def _reset():
     for p in (collab_room.roster_path(), collab_room.room_path(),
               collab_room.active_path()):
@@ -78,11 +91,11 @@ def _fake(messages, model, api_key, tool_sch, tool_executor, **kw):
     yield ("content", "ok")
 
 
-def _run(tasks):
+def _run(tasks, review=None):
     orig = ds.chat_stream_with_tools
     ds.chat_stream_with_tools = _fake
     try:
-        subagent.run({"tasks": tasks, "review": {"enabled": True}, "shared": "统一交付"},
+        subagent.run({"tasks": tasks, "review": review or {"enabled": True}, "shared": "统一交付"},
                      {"ds_key": "sk-test", "history": [], "emit_ui": lambda e: None,
                       "subagent_board": {}}, [])
         time.sleep(0.8)
@@ -132,10 +145,16 @@ def test_full_mode_still_supervised():
     """满血模式（默认）：监督员审核还在，没被 eco 补丁误伤。"""
     _reset()
     assert subagent.collab_eco_mode() is False, "默认配置应为满血版（collab_mode=full）"
-    items = _run(_TASKS)
+    # ★ 2026-12-25：把关员工默认 0 名 —— 要审就得主智能体点名 supervisors=1
+    items = _run(_TASKS, {"enabled": True, "supervisors": 1})
     assert any(x["kind"] == "review" and "监督员" in str(x.get("sender") or "")
-               for x in items), "满血版监督员审核不见了：%s" % \
+               for x in items), "指定 supervisors=1 后监督员审核不见了：%s" % \
         [(x.get("sender"), x.get("kind")) for x in items][:20]
+    # 不指定 → 0 名，不审
+    _reset()
+    items0 = _run(_TASKS)
+    assert not any(x["kind"] == "review" for x in items0), "默认 0 名不该有审核：%s" % \
+        [(x.get("sender"), x.get("kind")) for x in items0][:20]
 
 
 if __name__ == "__main__":
