@@ -494,20 +494,30 @@ def _render_table(doc, b, ctx):
                     continue
                 s = str(r[i])
                 cjk = sum(1 for ch in s if ord(ch) > 0x2E7F)
-                need = max(need, cjk * 0.37 + (len(s) - cjk) * 0.20 + 0.25)
+                need = max(need, cjk * 0.38 + (len(s) - cjk) * 0.21 + 0.55)
             needs.append(max(1.5, need))
         tot_w = 16.0                      # 版心宽 cm
         if sum(needs) > tot_w:
             # ⚠️ 装不下时**只从最宽那列里扣**（那列文字最长、最经得起折行），
             #    不能等比缩 —— 等比缩会把「日期」「住哪儿」这种短列也压窄，
             #    出现「12/31 周四 / 夜」「（第 1 / 晚）」这种孤字折行。
+            # 水位填充：短列（needs ≤ 2.4cm，日期/时段/序号）锁住原宽不动，
+            # 剩余宽度**按 needs 比例**分给长列 —— 内容最多的列拿到最多的宽。
+            # （以前是「从最宽列一路扣到 1.5」：扣到最后所有长列都一样窄，
+            #   于是「行程与交通」这种核心列和「耗时·票价」一样宽，被折成细柱。）
             widths = list(needs)
-            while sum(widths) > tot_w:
-                i = max(range(len(widths)), key=lambda j: widths[j])
-                cut = min(sum(widths) - tot_w, widths[i] - 1.5)
-                if cut <= 0:
-                    break
-                widths[i] -= cut
+            short = [j for j in range(len(widths)) if needs[j] <= 3.2]
+            long_ = [j for j in range(len(widths)) if needs[j] > 3.2]
+            fixed = sum(needs[j] for j in short)
+            if long_:
+                rest = max(tot_w - fixed, 1.5 * len(long_))
+                s = sum(needs[j] for j in long_) or 1.0
+                for j in long_:
+                    widths[j] = max(1.5, rest * needs[j] / s)
+            if sum(widths) > tot_w + 0.05:
+                # 短列锁完还是装不下（列太多）→ 才整体等比缩
+                k = tot_w / sum(widths)
+                widths = [w * k for w in widths]
         else:                             # 有富余 → 等比放大（列间仍成比例）
             k = tot_w / sum(needs)
             widths = [n * k for n in needs]
@@ -584,6 +594,12 @@ def _render_image(doc, b, ctx):
         p = doc.add_paragraph()
         p.alignment = _ALIGN.get(st.get("align") or "center", WD_ALIGN_PARAGRAPH.CENTER)
         _spacing(p, before=6, after=3 if cap else 8, line=1.0)
+        if cap:
+            # 图与图注必须同页：否则图片在页底、图注被挤到下一页（实测踩过）
+            try:
+                p.paragraph_format.keep_with_next = True
+            except Exception:
+                logger.debug("silent-except", exc_info=True)
         p.add_run().add_picture(path, width=Cm(w_cm))
     except Exception as e:
         ctx["warnings"].append("插入图片失败（%s）：%s" % (src, e))
@@ -626,8 +642,9 @@ def _render_toc(doc, b, ctx):
               ctx["head_font"], bold=True)
     pd = doc.add_paragraph()
     _spacing(pd, before=0, after=6, line=1.4)
-    # TOC 域：\o "1-3" 收 1~3 级标题；\h 做成超链接
-    _add_field(pd, 'TOC \\o "1-3" \\h \\z \\u',
+    # TOC 域：\o "1-N" 收 1~N 级标题（b.depth 可调，默认 3）；\h 做成超链接
+    _lv = max(1, min(4, int(b.get("depth") or 3)))
+    _add_field(pd, 'TOC \\o "1-%d" \\h \\z \\u' % _lv,
                placeholder="（打开文档会自动生成目录）",
                size=ctx["body_size"], color=ctx["th"]["muted"], font=ctx["body_font"])
     doc.add_page_break()
