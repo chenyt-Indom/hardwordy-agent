@@ -13497,6 +13497,18 @@ async def chat_deepseek(req: ChatRequest,
                 logger.debug("云端老板中途指令读取失败", exc_info=True)
                 return ""
 
+        def _ds_steer_pending() -> bool:
+            """★ 2026-12-25（用户要求）：有没有还没注入的「老板中途指令」——**只读，不消耗**。
+            流式输出时每 0.4s 问一次：有 → 立刻中断本轮，下一轮开头 _ds_steer() 注入 → 马上行动。"""
+            try:
+                from . import subagent as _sa_st
+                _bsk3 = session or ""
+                return bool(_sa_st.whispers_since(_BOSS_WHISPER_SEEN.get(_bsk3, 0.0),
+                                                  name="主智能体"))
+            except Exception:                               # noqa: BLE001
+                logger.debug("云端老板中途指令探查失败", exc_info=True)
+                return False
+
         def worker() -> None:
             ui_events: list = []                 # tools.dispatch 往里追加 UI 事件
             # ★ 2026-12-25（用户要求）：主智能体单独完成路径的终检（云端通道）
@@ -13581,7 +13593,10 @@ async def chat_deepseek(req: ChatRequest,
                         #   置位就关掉上游连接 —— 云端通道的「终止」靠它生效
                         should_stop=_stop_token.is_set,
                         # ★ 2026-12-31 补：每轮开头 / 收尾前读「老板中途指令」（同本地通道）
-                        steer=_ds_steer):
+                        steer=_ds_steer,
+                        # ★ 2026-12-25（用户要求）：老板 @ 了我 → 流式里就查（每 0.4s），
+                        #   有新的就立刻中断本轮、转入下一轮注入 → 马上行动（不等这一轮跑完）
+                        steer_pending=_ds_steer_pending):
                         # 先把上一轮工具产生的 UI 事件排出去
                         while ui_events:
                             q.put(("ui", ui_events.pop(0)))

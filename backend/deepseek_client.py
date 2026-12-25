@@ -706,6 +706,7 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                            reasoning_effort: str | None = None,
                             system_prompt: str | None = None,
                             guard=None, should_stop=None, steer=None,
+                            steer_pending=None,
                             eco: bool = False):
     """**带工具调用**的流式对话（2026-11-08 新增）。
 
@@ -781,6 +782,7 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     _np_sig = None
     _np_streak = 0
     _fail_streak = 0
+    _st_chk = 0.0          # ★ 2026-12-25：上一次查「老板中途指令」的时刻（流式里节流用）
 
     for rnd in range(max_rounds):
         # ★ 2026-12-25：每轮开头重置「中途指令已注入」标记 + 记录本轮起始工具数
@@ -931,6 +933,20 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                     logger.warning("[ds] 流式接收中被终止，关闭上游连接")
                     finish = "aborted"
                     break
+                # ★ 2026-12-25（用户要求）：老板在协作室 @ 了我 → **立刻停下手头这一轮**
+                #   （不等它生成完），马上转入下一轮；下一轮开头 steer() 会把「老板刚说的」
+                #   注入 → 主智能体立刻重新思考并行动（用户原话：不是等下一轮才加入行动）。
+                #   每 0.4 秒查一次（只读判断，不消耗指令）。
+                if steer_pending is not None and (time.time() - _st_chk) > 0.4:
+                    _st_chk = time.time()
+                    try:
+                        _sp = bool(steer_pending())
+                    except Exception:                       # noqa: BLE001
+                        _sp = False
+                    if _sp:
+                        logger.info("[ds] 收到老板中途指令 → 立刻中断本轮输出，转入下一轮")
+                        finish = "steer"
+                        break
                 if not raw:
                     continue
                 line = raw.strip()
@@ -993,6 +1009,22 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
         #   工具循环，否则"点了终止"之后还会再发请求（用户点了停，账单继续涨）。
         if finish == "aborted":
             return
+
+        # ★ 2026-12-25（用户要求）：被「老板中途指令」打断的这一轮 → 不当作正常结束，
+        #   直接进下一轮（下一轮开头 steer() 会把「老板刚说的」注入 → 主智能体立刻按新要求行动）。
+        #   已经吐出去的那部分正文留作 assistant 消息，别把上下文弄断。
+        if finish == "steer":
+            try:
+                _part = "".join(content_buf).strip()
+                if _part:
+                    msgs.append({"role": "assistant", "content": _part})
+                msgs.append({"role": "user", "content": (
+                    "（系统提示）老板刚发来新指令 —— 上一轮的输出已被打断，没写完的部分作废。"
+                    "立刻按老板的新指令行动。")})
+            except Exception:                               # noqa: BLE001
+                logger.debug("silent-except", exc_info=True)
+            yield ("note", "老板新指令到了：已立刻停下当前输出，马上按新指令行动")
+            continue
 
         try:
             _full_txt = "".join(content_buf)

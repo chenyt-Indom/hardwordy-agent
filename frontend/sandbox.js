@@ -2995,10 +2995,9 @@
       //   正在跑任务时先进「待发送」卡片堆叠等待（不打断当前轮）；
       //   想立刻打断就点卡片上的 ✈（立即发送，保留记忆接着做）。
       if (window.PendingQ) {
-        // ★ 2026-12-31（用户要求）：协作室 @ 了人 → 立刻送达、不排队（和 @子智能体 一样马上动）
-        //   @主智能体：后端记成「老板中途指令」，主智能体下一轮工具轮开头就注入 → 马上重新思考动手；
-        //   @子智能体：后端立刻 add_work 激活。没 @ 人 → 照旧排队等这一轮跑完（不打断当前轮）。
-        window.PendingQ.submit(t, /@\s*[^\s@]/.test(t) ? { immediate: true } : undefined);
+        // ★ 2026-12-25（用户要求 · 改回）：发出去 → 照旧走「待发送」卡片排队（不再直接发出）。
+        //   只有 @主智能体 的那条会**另外立刻转达**给主智能体（卡片照样留着），让它马上行动。
+        window.PendingQ.submit(t, { pingMain: /@\s*主智能体/.test(t) });
         return;
       }
       fetch("/api/sandbox/room/send", {
@@ -3031,9 +3030,9 @@
         if (!window.PendingQ) { toast("正在执行中，等这一轮结束再发"); return; }
         e.inp.value = "";
         if (window.SharedInput) window.SharedInput.set("", e.inp);
-        // ★ 2026-12-31（用户要求）：回车时 @ 了人（主智能体 / 员工）→ 立刻送达、不排队；
-        //   没 @ 人 → 照旧进「待发送」卡片等这一轮跑完（不打断当前轮）。
-        window.PendingQ.submit(t, /@\s*[^\s@]/.test(t) ? { immediate: true } : { hold: true });
+        // ★ 2026-12-25（用户要求 · 改回）：任务在跑时按回车 → 一律先进「待发送」卡片排队（不直接发出）。
+        //   其中 @主智能体 的那条：卡片照样留着，同时**立刻转达**给主智能体（pingMain）→ 它马上收到并行动。
+        window.PendingQ.submit(t, { hold: true, pingMain: /@\s*主智能体/.test(t) });
         return;
       }
       send();

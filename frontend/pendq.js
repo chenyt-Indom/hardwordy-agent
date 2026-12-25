@@ -125,16 +125,41 @@
     render();
     // ★ 2026-12-25（用户要求）：opts.hold = 强制先排队（协作室回车在任务运行中走这条：
     //   就算 busy() 状态有偏差，也绝不打断当前轮）
-    if (opts && opts.hold) return it;
-    if (!busy() || (opts && opts.immediate)) sendItem(it);
+    if (opts && opts.hold) {
+      if (opts.pingMain) relayMain(it);     // @主智能体：卡片照旧排队，但内容立刻转达给它
+      return it;
+    }
+    if (!busy()) { sendItem(it); return it; }
+    if (opts && opts.pingMain) relayMain(it);
     return it;
+  }
+
+  // ★ 2026-12-25（用户要求）：@主智能体 → **卡片照旧留在「待发送」列表里排队**，
+  //   但同时把这条内容立刻转达给主智能体（room/send mid=1 → whisper → 主智能体
+  //   马上收到「老板刚说的」并行动，不用等这一轮跑完 / 不用等卡片 flush）。
+  //   已预转达过的卡片在 flush 时只收起、不重复发。
+  function relayMain(it) {
+    if (!it || it.pre) return;
+    it.pre = true;
+    try {
+      fetch("/api/sandbox/room/send", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: it.text, mid: true })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.item && d.item.id) it.rid = d.item.id;
+      }).catch(function () { /* 忽略 */ });
+    } catch (e) { /* 忽略 */ }
   }
 
   // 上一轮跑完 → 堆着的「待发送」卡片自动接着发
   function flush() {
     if (busy()) return;
     for (var i = 0; i < items.length; i++) {
-      if (items[i].st === "wait") { sendItem(items[i]); return; }
+      if (items[i].st === "wait") {
+        // ★ 2026-12-25：已经「立刻转达」过的（@主智能体）→ 不重复发一遍，只把卡片收掉
+        if (items[i].pre) { items.splice(i, 1); render(); i--; continue; }
+        sendItem(items[i]); return;
+      }
     }
   }
   function onRoundEnd() { setTimeout(flush, 30); }
@@ -148,8 +173,9 @@
     el.value = "";
     setShared("", el);
     try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (e) { /* 忽略 */ }
-    // ★ 2026-12-31（用户要求）：文字里 @ 了人 → 立刻送达、不排队（@主智能体 马上重新思考动手）
-    return submit(t, /@\s*[^\s@]/.test(t) ? { immediate: true } : undefined);
+    // ★ 2026-12-25（用户要求 · 改回）：主输入框在跑任务时发的话 → 一律进「待发送」卡片排队；
+    //   只有 @主智能体 的那条会另外立刻转达给它（卡片照样留着）。
+    return submit(t, { pingMain: /@\s*主智能体/.test(t) });
   }
 
   function saveEdit(it, card) {
