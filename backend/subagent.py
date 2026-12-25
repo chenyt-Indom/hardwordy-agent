@@ -874,6 +874,19 @@ def whispers_since(t0: float, name: str = "") -> list:
         return []
 
 
+def boss_whisper_since(t0: float) -> bool:
+    """★ 2026-12-25（用户要求）：t0 之后老板有没有给**主智能体**发过话（协作室 @主智能体）。
+
+    给 spawn_subagents 的等待循环用：主智能体常被卡在「等这一批子智能体跑完」（几十分钟），
+    流式 steer 够不着它 —— 这里让等待循环也能**立刻收手回话**。
+    只认给主智能体的、for_main 的 whisper（用户消息回声不算；定向发给别的员工的不算）。
+    """
+    try:
+        return bool(whispers_since(t0, name="主智能体"))
+    except Exception:                                       # noqa: BLE001
+        return False
+
+
 # =====================================================================
 # ★ 2026-12-31（用户要求）：
 #   ① 老板 @ 了某个智能体 → 它不能只回「收到！」：还要**另起一条**回应老板的内容
@@ -5895,10 +5908,19 @@ def _run_impl(arguments, context, ui_events=None) -> str:
 
     _wait_sig = {}      # ★ 2026-12-23：排队等上游的子智能体 → 状态写清「在等谁」（不重复写）
     _w_t0 = time.time()   # ★ 2026-12-31：调用者（中层领导）开始等组员交差的时刻
+    # ★ 2026-12-25（用户要求）：老板在协作室 @ 主智能体 → 主智能体正卡在本函数的等待循环里
+    #   （一等就是几十分钟，流式 steer 够不着它）→ 这里也必须能「立刻收手回话」。
+    _boss_seen = time.time()     # 只认「这批开跑之后」老板发的话（老 whisper 不算）
+    _boss_break = False
     try:
         while pending or futures:
             if stop_cb():           # 用户点了停止 / 本轮被新任务取代
                 notes.append("已中止（用户点了停止 / 本轮被新任务取代），剩余子任务没再开跑")
+                break
+            # ★ 2026-12-25（用户要求）：老板 @ 了主智能体 → 立刻停手回话（不等这一批跑完）
+            if boss_whisper_since(_boss_seen):
+                _boss_break = True
+                notes.append("老板在协作室 @ 了主智能体 → 立即停手回话；本批子智能体仍在后台跑")
                 break
             ready = [sp for sp in pending if all(d in results for d in sp["deps"])]
             if not ready and not futures:
@@ -6110,7 +6132,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         try:
             # ★ 2026-12-23：wait=False —— 被中止/卡死的线程可能还挂着，wait=True 会把整个
             #   收尾又卡死（刚把主循环从卡死里救出来，不能在这儿又等回去）。
-            pool.shutdown(wait=False, cancel_futures=True)
+            # ★ 2026-12-25：老板叫停（_boss_break）时**不取消**排队中的子任务 —— 它们还在跑，
+            #   取消掉就白干了；只是把控制权先还给主智能体去回话。
+            if _boss_break:
+                pool.shutdown(wait=False)
+            else:
+                pool.shutdown(wait=False, cancel_futures=True)
         except TypeError:
             try:
                 pool.shutdown(wait=False)
@@ -6118,6 +6145,16 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                 logger.debug("pool shutdown 失败", exc_info=True)
         except Exception:                                   # noqa: BLE001
             logger.debug("pool shutdown 失败", exc_info=True)
+
+    # ★ 2026-12-25（用户要求）：老板中途 @ 了主智能体 → 立刻把控制权还回去，让主智能体马上回话。
+    #   本批子智能体**不中止**（线程继续跑）；它们交差时各自会 push_directive 进主智能体收件箱，
+    #   主智能体回完老板的话，用 patrol_subagents 看进度 / 收结论即可。
+    if _boss_break:
+        _still = sum(1 for _f in futures if not _f.done())
+        return ("⏸ 【老板中途发话 → 立刻停手回话】\n"
+                "老板刚在协作室 @ 了你（原话会在下一轮开头注入）。**现在就先回答他 / 按他说的立刻动手**。\n"
+                "本批还有 %d 位子智能体在后台跑（没被中止）；它们交差时会各自把提醒发到你的收件箱，"
+                "回完老板的话用 patrol_subagents 看进度。\n" % _still)
 
     # ---- 监督员：审全部交付物，不通过就打回给对应子智能体重做 ----
     review_log = []
