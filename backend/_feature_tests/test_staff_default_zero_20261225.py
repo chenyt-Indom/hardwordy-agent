@@ -100,7 +100,7 @@ def test_qc_reject_must_rework_static():
     assert "_qc_extra_used" in s, "终检打回强制再改一轮的逻辑缺失"
     assert "禁止交付" in s, "未通过禁止交付的警示缺失"
     assert "review_rounds + 3" in s, "循环上限应多留 1 轮给终检打回"
-    assert '_sz0 != "small"' in s, "中层建组规模条件应放宽"
+    assert "should_wrap_leads(len(specs), _sz0)" in s, "中层建组应走 should_wrap_leads（按规模按需）"
     assert 'auto_leads") is not False' in s, "auto_leads 应默认开启（显式 false 才关）"
 
 

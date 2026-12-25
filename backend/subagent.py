@@ -115,6 +115,25 @@ def assess_task_size(text) -> str:
     return "small"
 
 
+def should_wrap_leads(n_specs, size):
+    """★ 2026-12-25（用户要求 · 中层别乱分配）：平铺任务要不要自动套一层中层领导。
+
+    只看「真需要协调」的情况，不按条数硬套：
+      · 规模 large（任务重 / 多步 / 多产物）→ 建组
+      · 规模 medium 且 ≥4 条 → 建组
+      · ≥6 条（哪怕 small）→ 建组（条数太多本身就要人协调）
+      · 其余（small 的 3~5 条小活、2 条及以下）→ 不建组，直接并行
+    """
+    try:
+        n = int(n_specs or 0)
+    except Exception:                                       # noqa: BLE001
+        n = 0
+    sz = str(size or "small")
+    if n < 3:
+        return False                     # 2 条及以下不套中层领导（别什么事都要中层）
+    return sz == "large" or (sz == "medium" and n >= 4) or n >= 6
+
+
 def auto_wrap_leads(specs, size="medium"):
     """★ 2026-12-23（用户要求 · 分组调度）：中等及以上任务**必须**走两层 ——
     主智能体 → 中层领导 → 组员。
@@ -3486,8 +3505,12 @@ def _run_impl(arguments, context, ui_events=None) -> str:
         # ★ 注意：specs 里 tier 默认就是 "member"（不是显式指定）→ 不能拿 tier 判「已指定」；
         #   只有**显式给了 group**（或 tier=lead 会自带 group）才算主智能体自己排好了分组。
         _has_tier = any(str(sp.get("group") or "").strip() for sp in specs)
-        # ★ 2026-12-25 16:00（放宽）：3 条及以上、规模非 small 就建组（原来要 large 且 ≥3）
-        _need_wrap = (not _has_tier) and (len(specs) >= 4 or (len(specs) >= 3 and _sz0 != "small"))
+        # ★ 2026-12-25 19:50（用户要求 · 中层别乱分配）：不再按条数硬套 —— 只有「真需要协调」才建组：
+        #   · 规模 large（任务重 / 多步 / 多产物）→ 建组
+        #   · 规模 medium 且 ≥4 条 → 建组
+        #   · ≥6 条（哪怕 small）→ 建组（条数太多本身就要有人协调）
+        #   · 其余（small 的 3~5 条小活）→ 直接并行，不套中层领导
+        _need_wrap = (not _has_tier) and should_wrap_leads(len(specs), _sz0)
         if _need_wrap and not any(
                 str(sp.get("tier") or "") == "lead" for sp in specs):
             _n0 = len(specs)
