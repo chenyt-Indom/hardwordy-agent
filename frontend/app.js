@@ -8624,8 +8624,57 @@
     };
     // ★ 2026-11-15：文案映射（含「正在生成图片…」这些状态话术）搬进 livecard.js，
     //   单聊和群聊共用同一份 —— 原来群聊那套少了几个分支，工具状态就显示得不一样。
-    const addToolChip = (name) => {
+    // ★ 2026-12-26（用户要求）：调用 MCP（例如用 MCP 生成图片）时，前端要显示
+    //   「生成过程的详情 + 动画」—— 脉冲小点 + 服务器›工具 + 参数摘要 + 已用时秒数。
+    //   后端 tool_start 里带 mcp:{server,tool} 才走这里；非 MCP 工具照旧只显示小 chip。
+    const _mcpLives = {};
+    const _briefArgs = (a) => {
+      try {
+        if (!a || typeof a !== "object") return "";
+        return Object.keys(a).slice(0, 2).map((k) => {
+          let v = a[k];
+          if (typeof v !== "string") v = JSON.stringify(v);
+          v = String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+          return k + "=" + (v.length > 46 ? v.slice(0, 46) + "…" : v);
+        }).join(" · ");
+      } catch (e) { return ""; }
+    };
+    const addMcpLive = (st) => {
+      try {
+        const m = st.mcp || {};
+        const row = document.createElement("span");
+        row.className = "mcp-live";
+        const dot = document.createElement("i");
+        dot.className = "mcp-dot";
+        const txt = document.createElement("span");
+        const brief = _briefArgs(st.args);
+        const label = "MCP · " + (m.server || "服务器") + " › " + (m.tool || st.name || "工具") +
+                      (brief ? " · " + brief : "");
+        const t0 = Date.now();
+        const tick = () => {
+          txt.textContent = label + " · 已用 " + Math.round((Date.now() - t0) / 1000) + "s";
+        };
+        tick();
+        row.appendChild(dot); row.appendChild(txt);
+        if (toolWrap) toolWrap.appendChild(row);
+        const timer = setInterval(tick, 1000);
+        _mcpLives[st.name || ""] = { row: row, timer: timer, txt: txt, label: label };
+        thinkStatus.textContent = "🔌 正在调用 MCP · " + (m.server || "") + " › " + (m.tool || "");
+      } catch (e) { /* 详情行坏了不影响主流程 */ }
+    };
+    const finishMcpLives = (names) => {
+      Object.keys(_mcpLives).forEach((k) => {
+        if (names && names.indexOf(k) < 0) return;
+        const it = _mcpLives[k];
+        clearInterval(it.timer);
+        it.row.classList.add("done");
+        it.txt.textContent = it.label + " · ✓ 完成";
+        delete _mcpLives[k];
+      });
+    };
+    const addToolChip = (name, st) => {
       _tools.add(name, (t) => { thinkStatus.textContent = t; });
+      if (st && st.mcp) addMcpLive(st);
     };
 
     // ---------- 代码卡片：模型跑了什么代码、结果怎样，都能直接看、直接改、直接重跑 ----------
@@ -9611,7 +9660,8 @@
               catch (e) { /* 工作台坏了不能影响主回复 */ }
             }
           }
-          if (obj.tool_start) addToolChip(obj.tool_start.name);
+          if (obj.tool_start) addToolChip(obj.tool_start.name, obj.tool_start);
+          if (obj.tool_end) finishMcpLives(obj.tool_end);
           if (obj.tool_start) {
             try { if (window.Sandbox) window.Sandbox.event({ kind: "tool", label: obj.tool_start.name || "工具", text: "" }); } catch (e) {}
           }
@@ -9696,7 +9746,7 @@
               if (thinkBody.classList.contains("open")) thinkBody.textContent = thinking;
             }
           }
-          if (obj.done || obj.__end) break;
+          if (obj.done || obj.__end) { finishMcpLives(null); break; }
           _lastEventAt = Date.now();
         }
         messagesEl.scrollTop = messagesEl.scrollHeight;

@@ -7376,6 +7376,36 @@ def _map_text_tool_args(name: str, args: dict):
     return name, args
 
 
+def mcp_tool_meta(name: str) -> dict:
+    """MCP 工具 → 给前端的展示信息（服务器名 / 原始工具名）。
+
+    2026-12-26 用户要求：调用 MCP（例如用 MCP 生成图片）时，前端要显示
+    生成过程的详情或动画。非 MCP 工具返回 {}（前端照旧只显示一个小 chip）。
+    """
+    try:
+        from . import mcp as _m
+        if not _m.is_mcp_tool(name):
+            return {}
+        hit = _m.resolve(name) or ("", "")
+        sid, tool = hit[0] or "", hit[1] or ""
+        if not sid:
+            # 缓存里还没有（刚加的服务器还没 list_tools）→ 从名字里拆：mcp_<sid>__<tool>
+            _body = str(name)[len("mcp_"):]
+            sid, _, tool = _body.partition("__")
+        spec = _m.get_server(sid) or {}
+        if not spec and sid:
+            # id 被 _safe_id 改过（ardot-remote → ardot_remote）→ 按改写后的 id 找回原条目
+            for _s in _m.load_servers():
+                if _m._safe_id(_s.get("id") or "") == sid:
+                    spec = _s
+                    sid = _s.get("id") or sid
+                    break
+        return {"server": str(spec.get("name") or sid), "sid": sid,
+                "tool": str(tool or name)}
+    except Exception:                                   # noqa: BLE001
+        return {}
+
+
 def _as_tool_call_obj(obj, allowed=None):
     """校验并规整一个候选调用；不是合法调用就返回 None。
 
@@ -10901,7 +10931,11 @@ async def chat(req: ChatRequest,
                 # 文本工具名/参数 → 真实工具（save_file 其实就是 library 的 write 动作）
                 name, args = _map_text_tool_args(name, args)
                 calls.append((name, args))
-                yield json.dumps({"tool_start": {"name": name, "args": args}}) + "\n"
+                _ts = {"name": name, "args": args}
+                _mm = mcp_tool_meta(name)
+                if _mm:
+                    _ts["mcp"] = _mm          # ★ 前端据此显示 MCP 调用过程（动画 + 详情）
+                yield json.dumps({"tool_start": _ts}) + "\n"
                 # ★ 2026-12-22（用户要求）：主智能体的实时工作（正在调哪个工具）写进协作室
                 try:
                     from . import collab_room as _cr_w
@@ -11017,6 +11051,11 @@ async def chat(req: ChatRequest,
                     continue
                 yield json.dumps({"ui": _evt}) + "\n"
             gathered = await _tool_task
+            try:    # ★ 2026-12-26：工具跑完 → 通知前端收掉 MCP 的「进行中」动画
+                yield json.dumps({"tool_end": [str(g[1]) for g in gathered]},
+                                 ensure_ascii=False) + "\n"
+            except Exception:                               # noqa: BLE001
+                logger.debug("silent-except", exc_info=True)
             while not live_ui.empty():      # 收尾：把队列里剩下的也吐出去
                 yield json.dumps({"ui": live_ui.get_nowait()}) + "\n"
             text_results = []
@@ -13770,7 +13809,11 @@ async def chat_deepseek(req: ChatRequest,
                     logger.debug("collab_room 主智能体思考流失败", exc_info=True)
             elif kind == "tool_start":
                 # 前端据此弹工具卡片
-                yield json.dumps({"tool_start": {"name": val}}) + "\n"
+                _ts = {"name": val}
+                _mm = mcp_tool_meta(val)
+                if _mm:
+                    _ts["mcp"] = _mm      # ★ 前端据此显示 MCP 调用过程（动画 + 详情）
+                yield json.dumps({"tool_start": _ts}) + "\n"
                 # ★ 2026-12-22（用户要求）：主智能体的实时工作（正在调哪个工具）写进协作室
                 try:
                     from . import collab_room as _cr_w
@@ -13781,6 +13824,12 @@ async def chat_deepseek(req: ChatRequest,
             elif kind == "tool_result":
                 # 结果交给模型总结，前端不需要原文；但收尾时要用它判断
                 # 「本轮验证到底过没过」，所以留一份（2026-11-15 接上结论卡片）。
+                try:   # ★ 2026-12-26：工具跑完 → 通知前端收掉 MCP 的「进行中」动画
+                    _tn = str(val[0]) if isinstance(val, (tuple, list)) and val else ""
+                    if _tn:
+                        yield json.dumps({"tool_end": [_tn]}, ensure_ascii=False) + "\n"
+                except Exception:                           # noqa: BLE001
+                    logger.debug("silent-except", exc_info=True)
                 try:
                     if isinstance(val, (tuple, list)) and len(val) >= 3:
                         _TOOL_EV.append((val[0], val[1], val[2]))
