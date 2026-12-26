@@ -1108,7 +1108,9 @@ def _http_conn_hint(url: str, e: Exception) -> str:
     if win == 10061 or "10061" in txt or isinstance(e, ConnectionRefusedError):
         if local:
             return ("连接被拒绝（WinError 10061）：本机 %s 上没有程序在监听。"
-                    "这个地址是本地应用提供的 MCP 服务 —— 要先把那个程序打开；"
+                    "这个地址是本地应用提供的 MCP 服务 —— 要先把那个程序打开"
+                    "（Ardot 本地 MCP：先装 Ardot 桌面端、并打开一个设计文件，50501 才会起来；"
+                    "安装包 docs.ardot.tencent.com/ardot-client/installation.html）；"
                     "如果那个程序已经不用了，这条配置就是残留，删掉它就行。" % where)
         return ("对方拒绝连接（WinError 10061）：%s 端口没开放或被防火墙拒了 —— "
                 "先核对地址和端口有没有写错。" % where)
