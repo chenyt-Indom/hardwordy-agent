@@ -168,6 +168,7 @@
           '<button type="button" class="ds-btn ds-btn-ghost" data-act="palette" title="一键套用配色（按 AI 输入框里的主题）">配色</button>',
           '<button type="button" class="ds-btn ds-btn-ghost" data-act="autolayout" title="自动布局（按当前顺序竖排 / 网格）">布局</button>',
           '<button type="button" class="ds-btn ds-btn-ghost" data-act="svg" title="导出 SVG 文件">SVG</button>',
+          '<button type="button" class="ds-btn ds-btn-ghost" data-act="replay" title="过程回放：把这张图一笔一笔画出来">▶ 回放</button>',
           '<button type="button" class="ds-btn ds-btn-ghost" data-act="code" title="导出 HTML + CSS">代码</button>',
           '<button type="button" class="ds-btn ds-btn-ghost ds-snap-btn" data-act="snap" title="吸附参考线开关（默认开）">吸附</button>',
         '</div>',
@@ -366,6 +367,7 @@
 
   function renderNodes() {
     if (!D.nodesEl) return;
+    if (typeof RP !== 'undefined' && RP.on) rpStop();
     var d = cur();
     var html = (d.nodes || []).map(nodeHtml).join('');
     D.nodesEl.innerHTML = html;
@@ -1602,24 +1604,122 @@
   }
 
   /* ============================================================ AI / 配色 / 布局 */
+  /* ===== 直播式生成（2026-12-26 用户要求）：边生成边画 ===== */
+  var LV = { on: false, got: 0, bar: null };
+
+  function lvBar(show) {
+    if (show) {
+      if (!LV.bar) {
+        var b = document.createElement('div');
+        b.className = 'ds-rp-bar ds-live-bar';
+        b.innerHTML = '<span class="ds-live-dot"></span><span class="ds-live-txt">直播生成中…</span>' +
+                      '<span class="ds-rp-count">第 0 笔</span>';
+        D.stage.appendChild(b);
+        LV.bar = b;
+      }
+      LV.bar.style.display = '';
+      var c = q('.ds-rp-count', LV.bar); if (c) c.textContent = '第 ' + LV.got + ' 笔';
+    } else if (LV.bar) {
+      if (LV.bar.parentNode) LV.bar.parentNode.removeChild(LV.bar);
+      LV.bar = null;
+    }
+  }
+
+  function liveAppend(n) {
+    if (!D.nodesEl) return;
+    var tmp = document.createElement('div');
+    tmp.innerHTML = nodeHtml(n);
+    var el = tmp.firstElementChild;
+    if (!el) return;
+    D.nodesEl.appendChild(el);
+    el.classList.add('ds-live-in');
+    var pl = q('polyline', el);
+    if (pl && pl.getTotalLength) {
+      try {
+        var len = pl.getTotalLength();
+        if (len > 0) {
+          pl.style.strokeDasharray = len + ' ' + len;
+          pl.style.strokeDashoffset = len;
+          void pl.getBoundingClientRect();
+          pl.style.transition = 'stroke-dashoffset 300ms linear';
+          pl.style.strokeDashoffset = '0';
+        }
+      } catch (err) { /* 算不出长度就直接显示 */ }
+    }
+  }
+
+  function aiStreamGenerate(prompt, w, h, onEv) {
+    return fetch(API + '/ai/generate/stream', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: prompt, width: w, height: h })
+    }).then(function (r) {
+      if (!r.ok || !r.body || !r.body.getReader) throw new Error('HTTP ' + r.status);
+      var rd = r.body.getReader(), dec = new TextDecoder(), buf = '';
+      function pump() {
+        return rd.read().then(function (res) {
+          if (res.done) return;
+          buf += dec.decode(res.value, { stream: true });
+          var parts = buf.split('\n\n');
+          buf = parts.pop();
+          for (var i = 0; i < parts.length; i++) {
+            var ls = parts[i].split('\n').filter(function (x) { return x.indexOf('data:') === 0; });
+            if (!ls.length) continue;
+            try { onEv(JSON.parse(ls[ls.length - 1].slice(5).trim())); } catch (e) { /* 坏块忽略 */ }
+          }
+          return pump();
+        });
+      }
+      return pump();
+    });
+  }
+
   function aiGenerate() {
     var prompt = (D.aiInput && D.aiInput.value || '').trim();
     if (!prompt) { toast('先在 AI 输入框里写一句想做什么，比如「咖啡店开业海报」', 'warn'); if (D.aiInput) D.aiInput.focus(); return; }
     D.aiGo.disabled = true;
-    D.aiGo.textContent = '生成中…';
-    apiAiGenerate(prompt, cur().width, cur().height).then(function (res) {
-      var ns = (res && (res.nodes || (res.doc && res.doc.nodes) || (res.data && res.data.nodes))) || [];
-      if (!ns.length) { toast('没生成出节点，换个说法再试', 'warn'); return; }
-      pushUndo();
-      S.doc.nodes = ns.map(normalizeNode);
-      S.sel = [];
-      if (!S.doc.name || S.doc.name.indexOf('未命名') === 0) S.doc.name = res.title || prompt.slice(0, 16);
-      S.dirty = true;
-      renderAll();
-      zoomFit();
-      toast('已生成 ' + ns.length + ' 个元素（可 Ctrl+Z 撤销）');
-    }).catch(function (e) {
-      toast('生成失败：' + e.message, 'warn');
+    D.aiGo.textContent = '直播生成中…';
+    var W = cur().width, H = cur().height;
+    var done = false, got = 0;
+    pushUndo();
+    S.doc.nodes = [];
+    S.sel = [];
+    renderAll();
+    LV.got = 0; LV.on = true; lvBar(true);
+    aiStreamGenerate(prompt, W, H, function (ev) {
+      if (!ev || !ev.type) return;
+      if (ev.type === 'node' && ev.node) {
+        var nd = normalizeNode(ev.node);
+        S.doc.nodes.push(nd);
+        got++; LV.got = got;
+        liveAppend(nd);
+        if (LV.bar) { var c = q('.ds-rp-count', LV.bar); if (c) c.textContent = '第 ' + got + ' 笔'; }
+      } else if (ev.type === 'done') {
+        done = true;
+        if (Array.isArray(ev.nodes) && ev.nodes.length) S.doc.nodes = ev.nodes.map(normalizeNode);
+        if (!S.doc.name || S.doc.name.indexOf('未命名') === 0) S.doc.name = prompt.slice(0, 16);
+        S.dirty = true;
+        LV.on = false; lvBar(false);
+        renderAll();
+        zoomFit();
+        toast('已直播画出 ' + S.doc.nodes.length + ' 个元素（可 Ctrl+Z 撤销）');
+      }
+    }).catch(function () { /* 流式不可用 → 走下面回退 */ }).then(function () {
+      if (done) return;
+      LV.on = false; lvBar(false);
+      return apiAiGenerate(prompt, W, H).then(function (res) {
+        var ns = (res && (res.nodes || (res.doc && res.doc.nodes) || (res.data && res.data.nodes))) || [];
+        if (!ns.length) { toast('没生成出节点，换个说法再试', 'warn'); return; }
+        S.doc.nodes = ns.map(normalizeNode);
+        S.sel = [];
+        if (!S.doc.name || S.doc.name.indexOf('未命名') === 0) S.doc.name = res.title || prompt.slice(0, 16);
+        S.dirty = true;
+        renderAll();
+        zoomFit();
+        toast('已生成 ' + ns.length + ' 个元素（可 Ctrl+Z 撤销）');
+        startReplay();  // 生成完自动回放：一笔一笔画出来
+      }).catch(function (e) {
+        toast('生成失败：' + e.message, 'warn');
+      });
     }).then(function () {
       D.aiGo.disabled = false;
       D.aiGo.textContent = '生成';
@@ -1750,6 +1850,7 @@
     else if (act === 'palette') doPalette();
     else if (act === 'autolayout') doAutoLayout();
     else if (act === 'svg') exportSvg();
+    else if (act === 'replay') startReplay();
     else if (act === 'code') exportCode();
     else if (act === 'snap') { S.snap = !S.snap; renderStatus(); toast(S.snap ? '吸附已开启' : '吸附已关闭'); }
     else if (act === 'ai') aiGenerate();
@@ -1886,6 +1987,105 @@
       return false;
     }
   };
+
+  // ===== 过程回放：按节点顺序一笔一笔画出来 =====
+  var RP = { on: false, timer: 0, idx: 0, total: 0, speed: 1, paused: false, els: [], bar: null };
+
+  function rpClearEls() {
+    if (!D.nodesEl) return;
+    D.nodesEl.classList.remove('ds-rp-on');
+    qa('.ds-node', D.nodesEl).forEach(function (el) {
+      el.classList.remove('ds-rp-hide', 'ds-rp-show');
+      var pl = q('polyline', el);
+      if (pl) { pl.style.strokeDasharray = ''; pl.style.strokeDashoffset = ''; pl.style.transition = ''; }
+    });
+  }
+
+  function rpStop() {
+    if (RP.timer) { clearTimeout(RP.timer); RP.timer = 0; }
+    RP.on = false; RP.paused = false;
+    if (RP.bar && RP.bar.parentNode) RP.bar.parentNode.removeChild(RP.bar);
+    RP.bar = null;
+    rpClearEls();
+    renderStatus();
+  }
+
+  function rpSyncBar() {
+    if (!RP.bar) return;
+    var c = q('.ds-rp-count', RP.bar);
+    if (c) c.textContent = '第 ' + RP.idx + ' / ' + RP.total + ' 笔';
+    var t = q('[data-rp="toggle"]', RP.bar);
+    if (t) t.textContent = (RP.idx >= RP.total) ? '↻ 重播' : (RP.paused ? '▶ 继续' : '⏸ 暂停');
+    var s = q('[data-rp="speed"]', RP.bar);
+    if (s) s.textContent = RP.speed + '×';
+  }
+
+  function rpShow(el) {
+    el.classList.remove('ds-rp-hide');
+    el.classList.add('ds-rp-show');
+    var pl = q('polyline', el);
+    if (pl && pl.getTotalLength) {
+      try {
+        var len = pl.getTotalLength();
+        if (len > 0) {
+          pl.style.strokeDasharray = len + ' ' + len;
+          pl.style.strokeDashoffset = len;
+          void pl.getBoundingClientRect();
+          var ms = Math.max(110, Math.min(900, Math.round(len * 1.5 / RP.speed)));
+          pl.style.transition = 'stroke-dashoffset ' + ms + 'ms linear';
+          pl.style.strokeDashoffset = '0';
+        }
+      } catch (err) { /* 算不出长度就直接显示，不影响回放 */ }
+    }
+  }
+
+  function rpStep() {
+    if (!RP.on || RP.paused) return;
+    if (RP.idx >= RP.total) { RP.paused = true; rpSyncBar(); return; }
+    rpShow(RP.els[RP.idx]);
+    RP.idx++;
+    rpSyncBar();
+    RP.timer = setTimeout(rpStep, Math.max(16, Math.round(64 / RP.speed)));
+  }
+
+  function rpBuildBar() {
+    var bar = h('div', 'ds-rp-bar');
+    bar.innerHTML = '<button type="button" class="ds-btn ds-btn-ghost" data-rp="toggle">⏸ 暂停</button>' +
+      '<span class="ds-rp-count">第 0 / 0 笔</span>' +
+      '<button type="button" class="ds-btn ds-btn-ghost" data-rp="speed" title="回放速度（1× / 2× / 4×）">1×</button>' +
+      '<button type="button" class="ds-btn ds-btn-ghost" data-rp="stop" title="退出回放">✕ 退出</button>';
+    bar.addEventListener('click', function (e) {
+      var b = (e.target && e.target.closest) ? e.target.closest('[data-rp]') : null;
+      if (!b) return;
+      var k = b.getAttribute('data-rp');
+      if (k === 'toggle') {
+        if (RP.idx >= RP.total) { startReplay(); return; }
+        RP.paused = !RP.paused;
+        rpSyncBar();
+        if (!RP.paused) rpStep();
+      } else if (k === 'speed') {
+        RP.speed = RP.speed === 1 ? 2 : (RP.speed === 2 ? 4 : 1);
+        rpSyncBar();
+      } else if (k === 'stop') {
+        rpStop();
+      }
+    });
+    D.stage.appendChild(bar);
+    RP.bar = bar;
+  }
+
+  function startReplay() {
+    rpStop();
+    var els = qa('.ds-node', D.nodesEl);
+    if (!els.length) { toast('这张稿还没有可回放的节点'); return; }
+    RP.els = els; RP.total = els.length; RP.idx = 0;
+    RP.on = true; RP.paused = false; RP.speed = 1;
+    D.nodesEl.classList.add('ds-rp-on');
+    els.forEach(function (el) { el.classList.add('ds-rp-hide'); });
+    rpBuildBar();
+    rpSyncBar();
+    rpStep();
+  }
 
   window.closeDesignStudio = function () {
     try {

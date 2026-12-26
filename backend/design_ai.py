@@ -1068,6 +1068,139 @@ def ai_generate(prompt: str, width: int, height: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 5b) ai_generate_stream —— 直播式生成（2026-12-26 用户要求）
+#     「边生成边画」：每解析出一个节点就立刻吐一个事件，前端收到一个就画一个。
+#        {"type": "start", "total": N}
+#        {"type": "node",  "i": k, "node": {...}}
+#        {"type": "done",  "nodes": [...], "note": "..."}
+#     LLM 走 chat_stream 逐块解析（真直播）；不可用 → 本地规则引擎逐条带节奏发。
+# ---------------------------------------------------------------------------
+def _take_json_objects(buf):
+    """从残缺的 JSON 文本里取出**已经闭合**的顶层 {...} 对象。
+
+    返回 (对象字符串列表, 还没闭合的尾巴)。字符串里的括号不算深度。
+    """
+    objs = []
+    depth = 0
+    in_str = False
+    esc = False
+    start = -1
+    consumed = 0
+    for i, ch in enumerate(buf):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch == "}" and depth > 0:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    objs.append(buf[start:i + 1])
+                    start = -1
+                    consumed = i + 1
+    return objs, buf[consumed:]
+
+
+def _tidy_live_nodes(nodes):
+    """对已经 _node() 过的节点做那两步清洗（空文字丢掉 / 字号自适应）——幂等。"""
+    out = [n for n in nodes if n.get("type") != "text" or str(n.get("text") or "").strip()]
+    for n in out:
+        if n.get("type") != "text":
+            continue
+        widths = [sum(1.0 if ord(ch) > 0x2E80 else 0.55 for ch in ln)
+                  for ln in str(n.get("text") or "").split("\n")]
+        widest = max(widths) if widths else 1.0
+        if widest > 0:
+            n["fontSize"] = int(min(n["fontSize"], max(12, n["w"] * 1.02 / widest)))
+    return out
+
+
+def ai_generate_stream(prompt, width, height):
+    """直播式生成：yield 事件字典。永不抛异常。"""
+    import time as _time
+    W = int(_clip(width, 200, 4000, 800))
+    H = int(_clip(height, 200, 4000, 600))
+    prompt = str(prompt or "").strip() or "简约设计稿"
+
+    # ① LLM 流式：边收边解析，解析出一个节点就 yield 一个
+    live = []
+    chat_stream = None
+    api_key = ""
+    try:
+        from . import keyvault  # type: ignore
+        from .deepseek_client import chat_stream  # type: ignore
+    except Exception:  # noqa: BLE001
+        try:
+            import keyvault  # type: ignore
+            from deepseek_client import chat_stream  # type: ignore
+        except Exception:  # noqa: BLE001
+            chat_stream = None
+    try:
+        if chat_stream is not None:
+            api_key = keyvault.get_key()
+    except Exception:  # noqa: BLE001
+        api_key = ""
+    if chat_stream is not None and api_key:
+        try:
+            msgs = [
+                {"role": "system", "content": _AI_SYSTEM},
+                {"role": "user", "content": "画布 %dx%d。需求：%s" % (W, H, prompt[:500])},
+            ]
+            tail = ""
+            for _kind, piece in chat_stream(msgs, model="deepseek-chat", api_key=api_key,
+                                            temperature=0.6, max_tokens=4096, thinking=False):
+                if _kind != "content" or not piece:
+                    continue
+                tail += piece
+                objs, tail = _take_json_objects(tail)
+                for s in objs:
+                    try:
+                        o = json.loads(s)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    kids = o.get("nodes") if isinstance(o, dict) else None
+                    cand = kids if isinstance(kids, list) else ([o] if isinstance(o, dict) else [])
+                    for c in cand:
+                        if not isinstance(c, dict):
+                            continue
+                        nd = _node(c, W, H, len(live), True)
+                        if nd["w"] <= 0 or nd["h"] <= 0:
+                            continue
+                        if nd["type"] == "text" and not str(nd.get("text") or "").strip():
+                            continue
+                        live.append(nd)
+                        yield {"type": "node", "i": len(live), "node": _public_nodes([nd])[0]}
+        except Exception:  # noqa: BLE001
+            pass
+
+    if live:
+        final = _tidy_live_nodes(live)
+        yield {"type": "done", "nodes": _public_nodes(final), "note": "AI 生成（DeepSeek）· 直播"}
+        return
+
+    # ② 本地规则引擎：逐条带节奏发（同样是「一笔一笔出来」）
+    try:
+        nodes = _local_generate(prompt, W, H)
+        nodes = [_node(n, W, H, i, True) for i, n in enumerate(nodes)]
+    except Exception:  # noqa: BLE001
+        nodes = []
+    yield {"type": "start", "total": len(nodes)}
+    for k, nd in enumerate(nodes):
+        yield {"type": "node", "i": k + 1, "node": _public_nodes([nd])[0]}
+        _time.sleep(0.05)
+    yield {"type": "done", "nodes": _public_nodes(nodes), "note": "本地规则引擎 · 直播"}
+
+
+# ---------------------------------------------------------------------------
 # 6) templates —— 至少 6 套模板，每套 nodes >= 6，坐标合理、不重叠、在画布内
 # ---------------------------------------------------------------------------
 def _public_nodes(nodes):

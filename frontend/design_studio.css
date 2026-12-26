@@ -489,3 +489,23 @@ html.ds-open, html.ds-open body { overflow: hidden !important; }
 .ds-prop-count { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--ds-muted); }
 .ds-snap-btn.ds-btn-on { background: var(--ds-accent); color: #fff; border-color: var(--ds-accent); }
 .ds-snap-btn:not(.ds-btn-on) { opacity: .72; }
+
+/* ===== 过程回放（一笔一笔画出来） ===== */
+.ds-nodes.ds-rp-on .ds-node.ds-rp-hide { opacity: 0 !important; visibility: hidden; }
+.ds-nodes.ds-rp-on .ds-node.ds-rp-show { animation: ds-rp-in .26s ease-out; }
+@keyframes ds-rp-in { from { opacity: 0; } }
+.ds-rp-bar {
+  position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 12px;
+  background: rgba(255, 255, 255, .96); border: 1px solid #d7e2dc;
+  box-shadow: 0 6px 18px rgba(20, 40, 30, .12);
+  font-size: 12px; color: #2a3a33; z-index: 40; white-space: nowrap;
+}
+.ds-rp-bar .ds-btn { padding: 2px 8px; font-size: 12px; }
+.ds-rp-count { min-width: 92px; text-align: center; font-weight: 600; color: #2E7D5B; font-variant-numeric: tabular-nums; }
+
+/* ===== 直播式生成（边生成边画） ===== */
+.ds-live-bar { border-color: #bfe3d0; }
+.ds-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #2E7D5B; animation: ds-live-pulse 1s ease-in-out infinite; }
+@keyframes ds-live-pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+.ds-node.ds-live-in { animation: ds-rp-in .22s ease-out; }

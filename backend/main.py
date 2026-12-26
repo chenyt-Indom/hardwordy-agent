@@ -6147,6 +6147,12 @@ def model_unload():
 #   光靠轮次防死循环不可靠：一轮可能很快，也可能很慢。
 MAX_TOOL_ROUNDS = 500
 
+# ★★ 2026-12-26（用户要求）：终检打回后的「返工预算」。
+#   终检没过会打回一轮，返工时模型可能连着跑几十轮工具、一直不出最终答复
+#   （12-26 17:0x 实测：答复已经显示，返工又跑了 46 轮 → 用户看到"迟迟不结束"）。
+#   给返工一个上限：超过这么多轮就强制收尾。
+GATE_REWORK_MAX_ROUNDS = 10
+
 # Ollama 解析"模型写出来的工具调用"失败时，会把 Go 的 JSON 错误塞进流里。
 # ⚠️ 用户看到的是一句英文，比如
 #     invalid character '\'' looking for beginning of object key string
@@ -10275,12 +10281,22 @@ async def chat(req: ChatRequest,
         # ★★ 2026-12-26（用户要求）：收尾闸②——「有未完成项不许收工」的一次性开关 + 上一轮工具失败计数
         _todo_gate_done = False      # 催办闸只拦一次，避免死循环
         _last_round_err = 0          # 上一轮工具里 [工具执行失败] 的个数（每轮跑工具前清零）
+        _gate_rework_at = None       # 终检打回发生在第几轮（None=没打回过）→ 返工预算用
         for _round in range(_max_rounds):
             # ★★ 每轮开头先看有没有被终止。用户点终止时后台可能正卡在工具里，
             #   工具一跑完就会走到这里；不检查的话它还会再调一次模型、再跑一轮工具。
             if _stop_token.is_set():
                 logger.warning("[stop] 已终止，不再继续（第 %d 轮）", _round)
                 yield json.dumps({"note": "已终止：不再继续调用模型。"}) + "\n"
+                break
+            # ★★ 2026-12-26（用户要求）：终检打回后的返工预算——最多再跑 GATE_REWORK_MAX_ROUNDS 轮。
+            #   超了就强制收尾，不再让它在后台一轮轮跑工具（用户看到的是"答复出来了却迟迟不结束"）。
+            if _gate_rework_at is not None and (_round - _gate_rework_at) >= GATE_REWORK_MAX_ROUNDS:
+                logger.warning("[final-gate] 返工 %d 轮仍没收尾 → 强制结束本轮",
+                               _round - _gate_rework_at)
+                yield json.dumps({"note": (
+                    "终检返工超过 %d 轮，已强制收尾（不再继续跑工具）。" % GATE_REWORK_MAX_ROUNDS)},
+                    ensure_ascii=False) + "\n"
                 break
             # ★ 2026-12-31（用户要求）：老板在协作室发来中途指令 → **不打断当前轮**，
             #   在下一轮工具轮开头注入「老板刚说的」，按新要求调整（并先开会对齐）。
@@ -10936,6 +10952,9 @@ async def chat(req: ChatRequest,
                         last_user or "", _gate_products,
                         (x_deepseek_key or ctx.get("ds_key") or ""), model)
                     if _gate is not None and not _gate.get("pass"):
+                        _gate_rework_at = _round     # 记下打回轮次 → 返工预算从这里起算
+                        logger.warning("[final-gate] 第 %d 轮终检未通过 → 打回返工（预算 %d 轮）",
+                                       _round, GATE_REWORK_MAX_ROUNDS)
                         if len(final_text) > _round_text0:
                             final_text = final_text[:_round_text0]
                             yield json.dumps({"message": {"content_reset": True}},
@@ -13791,7 +13810,7 @@ async def chat_deepseek(req: ChatRequest,
                     _ul.set_tag("chat")
                 except Exception:                       # noqa: BLE001
                     logger.debug("usage tag failed", exc_info=True)
-                def _gate_stream(msgs):
+                def _gate_stream(msgs, rounds=None):
                     for kind, val in deepseek_client.chat_stream_with_tools(
                             msgs, model, x_deepseek_key, tool_schemas, executor,
                         temperature=min(1.3, max(0.0, temp)),
@@ -13805,7 +13824,8 @@ async def chat_deepseek(req: ChatRequest,
                                        (perf.get(with_detect=False) or {}).get("max_tokens", 0)),
                         system_prompt=sys_prompt,
                         # 轮次上限跟主通道用同一份配置（用户要求放到最多）
-                        max_rounds=max(1, min(int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS), MAX_TOOL_ROUNDS_HARD_CAP)),
+                        max_rounds=(max(1, int(rounds)) if rounds else
+                                    max(1, min(int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS), MAX_TOOL_ROUNDS_HARD_CAP))),
                         # ★ 「光嘴上说说」兜底：要文件/图片却只写正文时退回一轮
                         guard=_ds_guard_factory(last_user),
                         # ★ 2026-11-23：每轮开头 / 每收到一片都查这个令牌，
@@ -13844,7 +13864,9 @@ async def chat_deepseek(req: ChatRequest,
                             "（系统提示）交付前终检**没通过**：%s。"
                             "请立刻用工具把问题改掉（改文件 / 重新生成），改完再回答用户。"
                             % (_gi or "终检未通过"))})
-                        _gate_stream(clean)
+                        logger.warning("[final-gate] 云端终检未通过 → 打回返工（最多 %d 轮）",
+                                       GATE_REWORK_MAX_ROUNDS)
+                        _gate_stream(clean, rounds=GATE_REWORK_MAX_ROUNDS)
             except Exception as e:               # noqa: BLE001
                 # ★ 2026-11-15 新增：云端不可用（402 余额不足 / 401 / 超时 / 5xx…）
                 #   时自动降级到本地 Ollama，**不让整轮对话直接报废**。

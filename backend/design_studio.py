@@ -757,6 +757,37 @@ def ai_generate(body: dict = Body(default=None)):
                width=W, height=H, source="local-fallback", note=_note, ai_pending=_pending)
 
 
+def _sse_line(obj) -> str:
+    """SSE 一行：data: {json}\n\n"""
+    return "data: " + json.dumps(obj, ensure_ascii=False) + "\n\n"
+
+
+def ai_generate_stream(body: dict = Body(default=None)):
+    """直播式生成（SSE）：边生成边吐节点，前端收到一个就画一个（2026-12-26 用户要求）。
+
+    事件：{"type":"start","total":N} / {"type":"node","i":k,"node":{...}} / {"type":"done","nodes":[...]}
+    """
+    from fastapi.responses import StreamingResponse
+    b = body if isinstance(body, dict) else {}
+    prompt = str(b.get("prompt") or b.get("text") or b.get("q") or "设计稿")
+    W = int(_clip(b.get("width", b.get("w", 800)), 200, 4000, 800))
+    H = int(_clip(b.get("height", b.get("h", 600)), 200, 4000, 600))
+
+    def gen():
+        try:
+            try:
+                from . import design_ai as _dai
+            except Exception:  # noqa: BLE001
+                import design_ai as _dai  # type: ignore
+            for ev in _dai.ai_generate_stream(prompt, W, H):
+                yield _sse_line(ev)
+        except Exception as e:  # noqa: BLE001
+            yield _sse_line({"type": "error", "error": str(e)[:200]})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 def ai_auto_layout(body: dict = Body(default=None)):
     """自动布局：竖向堆叠 / 网格排布（保留名字与样式，只改 x/y）。"""
     b = body if isinstance(body, dict) else {}
@@ -958,6 +989,7 @@ def register(app):
     app.add_api_route("/api/design/docs/{doc_id}/history", design_history, methods=["GET"])
     app.add_api_route("/api/design/docs/{doc_id}/rollback", design_rollback, methods=["POST"])
     app.add_api_route("/api/design/ai/generate", ai_generate, methods=["POST"])
+    app.add_api_route("/api/design/ai/generate/stream", ai_generate_stream, methods=["POST"])
     app.add_api_route("/api/design/ai/to-code", ai_to_code, methods=["POST"])
     app.add_api_route("/api/design/ai/palette", ai_palette, methods=["POST"])
     app.add_api_route("/api/design/ai/auto-layout", ai_auto_layout, methods=["POST"])
