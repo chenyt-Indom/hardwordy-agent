@@ -117,6 +117,35 @@ def _node_type(t):
 # ---------------------------------------------------------------------------
 # 节点 / 文档 归一化
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 画风质感引擎（style engine）—— 与前端 design_studio.js 同一口径
+#   · doc.style ∈ STYLE_IDS（默认 plain）；doc.styleStrength 0~1（默认 0.6）
+#   · 节点可覆盖：n.style（"" = 跟随画布；"plain" = 该节点不挂质感）、n.styleStrength
+#   · 滤镜 id：文档级 dsfx-<style>；节点覆盖 dsfx-<style>-<nodeid>
+#   · defs 容器 id=ds-style-defs；纹理叠加层 id/class=ds-tex-overlay
+#   · 滤镜一律 filterUnits="userSpaceOnUse" 大区域（细线 h=2 用 bbox 会被裁掉）
+# ---------------------------------------------------------------------------
+STYLE_IDS = ("plain", "sketch", "charcoal", "oil", "ink", "watercolor", "pastel", "woodcut")
+STYLE_LABELS = {
+    "plain": "原图（无质感）", "sketch": "铅笔素描", "charcoal": "炭笔", "oil": "油画",
+    "ink": "水墨", "watercolor": "水彩", "pastel": "彩铅", "woodcut": "版画",
+}
+STYLE_DEFAULT_STRENGTH = 0.6
+
+
+def _style_id(v):
+    """合法画风 id；非法 / 空 → ""。"""
+    s = str(v or "").strip().lower()
+    return s if s in STYLE_IDS else ""
+
+
+def _style_strength(v, default=STYLE_DEFAULT_STRENGTH):
+    """强度 0~1；None / "" → default。"""
+    if v is None or v == "":
+        return float(default)
+    return max(0.0, min(1.0, _num(v, default)))
+
+
 def norm_node(n, i=0):
     """按契约把节点补齐全部键（一个都不少）。"""
     n = n if isinstance(n, dict) else {}
@@ -165,6 +194,8 @@ def norm_node(n, i=0):
         "children": children,
         "src": str(n.get("src") or ""),
         "hidden": bool(n.get("hidden")),
+        "style": _style_id(n.get("style")),
+        "styleStrength": (None if n.get("styleStrength") in (None, "") else _style_strength(n.get("styleStrength"))),
     }
 
 
@@ -177,12 +208,18 @@ def norm_doc(d, prev=None):
         nodes_in = prev.get("nodes") if isinstance(prev.get("nodes"), list) else []
     nodes = [norm_node(n, i) for i, n in enumerate(nodes_in)]
     now = _now()
+    _doc_style = _style_id(d.get("style")) or _style_id(prev.get("style")) or "plain"
+    _ss_raw = d.get("styleStrength")
+    if _ss_raw in (None, ""):
+        _ss_raw = prev.get("styleStrength")
     return {
         "id": doc_id,
         "name": str(d.get("name") or prev.get("name") or "未命名设计")[:80],
         "width": max(16.0, _clip(d.get("width", prev.get("width", 800)), 16, 20000, 800)),
         "height": max(16.0, _clip(d.get("height", prev.get("height", 600)), 16, 20000, 600)),
         "background": str(d.get("background") or prev.get("background") or "#ffffff"),
+        "style": _doc_style,
+        "styleStrength": _style_strength(_ss_raw, STYLE_DEFAULT_STRENGTH),
         "nodes": nodes,
         "created": str(prev.get("created") or now),
         "updated": now,
@@ -393,6 +430,326 @@ def _paint(v, default="none"):
     return default
 
 
+# ---------------------------------------------------------------------------
+# 画风滤镜原语（逐参数对齐前端 fxLevel / fxMottle / fxMul / fxTooth / fxGrainHoles）
+# ---------------------------------------------------------------------------
+def _fx2(v):
+    """两位小数、去尾零（写进 SVG 属性用）。"""
+    t = "%.2f" % float(v)
+    t = t.rstrip("0").rstrip(".")
+    return t if t not in ("", "-0") else "0"
+
+
+def _fx_level(in_name, out_name, slope, inter):
+    f = '<feFunc%%s type="linear" slope="%s" intercept="%s"/>' % (_fx2(slope), _fx2(inter))
+    return ('<feComponentTransfer in="%s" result="%s">%s%s%s</feComponentTransfer>'
+            % (in_name, out_name, f % "R", f % "G", f % "B"))
+
+
+def _fx_mottle(tag, bf, octv, seed, slope, inter):
+    f = '<feFunc%%s type="linear" slope="%s" intercept="%s"/>' % (_fx2(slope), _fx2(inter))
+    return ('<feTurbulence type="fractalNoise" baseFrequency="%s" numOctaves="%s" seed="%s" result="%sz"/>'
+            '<feColorMatrix in="%sz" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="%sg"/>'
+            '<feComponentTransfer in="%sg" result="%sm">%s%s%s</feComponentTransfer>'
+            % (bf, octv, seed, tag, tag, tag, tag, tag, f % "R", f % "G", f % "B"))
+
+
+def _fx_mul(tag, in_name, out_name):
+    return ('<feComposite in="%s" in2="%sm" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="%s"/>'
+            % (in_name, tag, out_name))
+
+
+def _fx_tooth(seed, bf, octv, slope, inter):
+    return ('<feTurbulence type="fractalNoise" baseFrequency="%s" numOctaves="%s" seed="%s" result="tz"/>'
+            '<feComponentTransfer in="tz" result="tooth"><feFuncA type="linear" slope="%s" intercept="%s"/></feComponentTransfer>'
+            % (bf, octv, seed, _fx2(slope), _fx2(inter)))
+
+
+def _fx_grain_holes(in_name, out_name, amount):
+    return ('<feComposite in="%s" in2="tooth" operator="in" result="gh"/>'
+            '<feComposite in="%s" in2="gh" operator="arithmetic" k2="%s" k3="%s" k4="0" result="%s"/>'
+            % (in_name, in_name, _fx2(1.0 - amount), _fx2(amount), out_name))
+
+
+def _dsfx_filter(fid, style, s, W):
+    """一套画风滤镜（id=dsfx-<style>[-<nodeid>]）。s=0~1 驱动全部参数；W=画布长边。
+
+    filterUnits=userSpaceOnUse 且区域盖住全画布（细线 h=2 用 bbox 会被裁没）。
+    """
+    s = max(0.0, min(1.0, _num(s, 0.6)))
+    R = max(360, int(round(_num(W, 800))) + 240)
+    reg = ('filterUnits="userSpaceOnUse" x="-120" y="-120" width="%d" height="%d" '
+           'color-interpolation-filters="sRGB"' % (R, R))
+    b = ""
+    if style == "sketch":
+        # 铅笔：细抖位移 → 去色压成石墨灰度 → 纸齿蒙版打出“没着上的纸点” + 颗粒扩散
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.026 0.038" numOctaves="2" seed="11" result="wob"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="wob" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feColorMatrix in="d" type="matrix" values="0.32 0.58 0.10 0 0  0.32 0.58 0.10 0 0  0.32 0.58 0.10 0 0  0 0 0 1 0" result="g"/>'
+             % _fx2(0.8 + 4.6 * s)
+             + _fx_level("g", "pale", 0.92 + 0.36 * s, -(0.06 + 0.06 * s))
+             + _fx_mottle("m1", "0.05 0.05", 3, 41, 0.36 + 0.20 * s, 0.86 - 0.06 * s) + _fx_mul("m1", "pale", "p1")
+             + _fx_level("p1", "p2", 1.08, -0.04)
+             + _fx_tooth(5, "0.82", 3, 0.7 + 1.5 * s, 0.55 - 0.45 * s) + _fx_grain_holes("p2", "out", 0.55 * s))
+    elif style == "charcoal":
+        # 炭笔：大抖位移 → 炭黑灰度 → 粗颗粒（0.012 0.3）→ 大纸齿打孔 → 轻虚化
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.018 0.03" numOctaves="2" seed="17" result="wob"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="wob" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feColorMatrix in="d" type="matrix" values="0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0 0 0 1 0" result="g"/>'
+             % _fx2(1.6 + 7.5 * s)
+             + _fx_level("g", "dk", 0.55 + 0.5 * s, 0.0)
+             + _fx_mottle("m1", "0.05 0.05", 3, 43, 0.45 + 0.30 * s, 0.72 - 0.2 * s) + _fx_mul("m1", "dk", "d1")
+             + _fx_level("d1", "d2", 1.04, 0.0)
+             + _fx_tooth(23, "0.55 0.6", 4, 1.6 + 2.2 * s, 0.35 - 0.42 * s) + _fx_grain_holes("d2", "g2", 0.62 * s)
+             + '<feGaussianBlur in="g2" stdDeviation="%s"/>' % _fx2(0.2 + 0.5 * s))
+    elif style == "oil":
+        # 油画：长笔触位移 → 提饱和 → 颜料斑驳乘性 → feDiffuseLighting 厚涂浮雕
+        #       + feSpecularLighting 镜面油光 + feMorphology 刮刀脊（与前端 design_studio.js oil 分支逐项同参）
+        oSS = 12 * (0.4 + 0.6 * s)
+        oEr = 1.5 * s
+        oRk = 0.7 * s
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.02 0.045" numOctaves="3" seed="21" result="brush"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="brush" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feColorMatrix in="d" type="saturate" values="%s" result="sat"/>'
+             % (_fx2(18 * s), _fx2(1.15 + 0.55 * s))
+             + _fx_level("sat", "con", 1.03 + 0.16 * s, -0.02 * s)
+             + '<feTurbulence type="fractalNoise" baseFrequency="0.012 0.04" numOctaves="3" seed="29" result="pig"/>'
+             + '<feColorMatrix in="pig" type="matrix" values="0.34 0 0 0 0.83  0 0.34 0 0 0.83  0 0 0.34 0 0.83  0 0 0 0 1" result="pigC"/>'
+             + '<feComposite in="con" in2="pigC" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="m1b"/>'
+             + '<feTurbulence type="fractalNoise" baseFrequency="0.004 0.026" numOctaves="4" seed="37" result="paintA"/>'
+             + '<feTurbulence type="fractalNoise" baseFrequency="0.046 0.052" numOctaves="3" seed="53" result="paintB"/>'
+             + '<feTurbulence type="fractalNoise" baseFrequency="0.005 0.007" numOctaves="2" seed="71" result="warp"/>'
+             + '<feDisplacementMap in="paintA" in2="warp" scale="70" xChannelSelector="R" yChannelSelector="G" result="paintA2"/>'
+             + '<feDisplacementMap in="paintB" in2="warp" scale="40" xChannelSelector="R" yChannelSelector="G" result="paintB2"/>'
+             + '<feComposite in="paintA2" in2="paintB2" operator="arithmetic" k1="0" k2="0.70" k3="0.30" k4="0" result="paint"/>'
+             + '<feDiffuseLighting in="paint" surfaceScale="%s" diffuseConstant="1" lighting-color="#ffffff" result="light">'
+               '<feDistantLight azimuth="135" elevation="55"/></feDiffuseLighting>' % _fx2(1.6 + 4.2 * s)
+             + '<feComposite in="m1b" in2="light" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="lit0"/>'
+             + _fx_level("lit0", "lit1", 1.18, 0.01)
+             + '<feSpecularLighting in="paint" surfaceScale="%s" specularConstant="0.9" specularExponent="30" lighting-color="#fffbe8" result="spec0">'
+               '<feDistantLight azimuth="135" elevation="52"/></feSpecularLighting>' % _fx2(oSS)
+             + '<feGaussianBlur in="spec0" stdDeviation="%s" result="spec1"/>' % _fx2(0.3 + 0.7 * s)
+             + '<feComponentTransfer in="spec1" result="specG"><feFuncA type="linear" slope="%s"/></feComponentTransfer>' % _fx2(s)
+             + '<feComposite in="specG" in2="d" operator="in" result="specM"/>'
+             + '<feBlend in="specM" in2="lit1" mode="screen" result="lit2"/>'
+             + '<feMorphology in="light" operator="erode" radius="%s" result="erR"/>' % _fx2(oEr)
+             + '<feBlend in="light" in2="erR" mode="difference" result="ridge0"/>'
+             + '<feColorMatrix in="ridge0" type="matrix" values="0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0 0 0 0 1" result="ridgeW"/>'
+             + '<feComponentTransfer in="ridgeW" result="ridgeK"><feFuncR type="linear" slope="%s"/><feFuncG type="linear" slope="%s"/><feFuncB type="linear" slope="%s"/></feComponentTransfer>'
+               % (_fx2(oRk), _fx2(oRk), _fx2(oRk))
+             + '<feComposite in="ridgeK" in2="d" operator="in" result="ridgeM"/>'
+             + '<feBlend in="ridgeM" in2="lit2" mode="screen" result="lit3"/>'
+             + '<feComposite in="lit3" in2="d" operator="in" result="out"/>')
+    elif style == "ink":
+        # 水墨：大晕散位移（各向同性，0.006 0.018 会出横向百叶窗条纹）→ 去色提对比 →
+        #       墨晕（blur 扩散）→ 边缘积墨（erode+out 的 rim）→ 宣纸纤维飞白
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.010 0.012" numOctaves="2" seed="7" result="wash"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="wash" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feGaussianBlur in="d" stdDeviation="%s" result="soft"/>'
+             '<feColorMatrix in="soft" type="saturate" values="%s" result="tone0"/>'
+             % (_fx2(1.5 + 8 * s), _fx2(0.25 + 0.45 * s), _fx2(1 - 0.7 * s))
+             + _fx_level("tone0", "tone1", 1.12 + 0.3 * s, -0.08 * s)
+             + _fx_mottle("m1", "0.03 0.03", 3, 3, 0.5 + 0.28 * s, 0.7 - 0.2 * s) + _fx_mul("m1", "tone1", "tone2")
+             + _fx_level("tone2", "tone2b", 1.06, 0.0)
+             + '<feMorphology in="tone2b" operator="erode" radius="%s" result="er"/>' % _fx2(0.4 + 0.8 * s)
+             + '<feComposite in="tone2b" in2="er" operator="out" result="rim"/>'
+             + '<feColorMatrix in="rim" type="matrix" values="0.35 0 0 0 0  0 0.35 0 0 0  0 0 0.36 0 0  0 0 0 1 0" result="rimD"/>'
+             + '<feGaussianBlur in="tone2b" stdDeviation="%s" result="b0"/>' % _fx2(2 + 5 * s)
+             + '<feComponentTransfer in="b0" result="bleed"><feFuncA type="linear" slope="%s"/></feComponentTransfer>' % _fx2(0.35 + 0.35 * s)
+             + '<feMerge result="mg"><feMergeNode in="bleed"/><feMergeNode in="tone2b"/><feMergeNode in="rimD"/></feMerge>'
+             + _fx_tooth(4, "0.05 0.9", 2, 0.5 + 1.6 * s, 0.55 - 0.45 * s) + _fx_grain_holes("mg", "out", 0.35 * s))
+    elif style == "watercolor":
+        # 水彩：湿位移 → 柔化提饱和 → 斑驳水渍 → 湿边积色（rim）+ 外晕（halo）+ 纸齿飞白
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.013 0.02" numOctaves="2" seed="9" result="wc"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="wc" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feGaussianBlur in="d" stdDeviation="%s" result="soft"/>'
+             '<feColorMatrix in="soft" type="saturate" values="%s" result="sat"/>'
+             % (_fx2(2 + 8 * s), _fx2(0.25 + 0.5 * s), _fx2(1 + 0.3 * s))
+             + _fx_level("sat", "wash", 0.92, 0.06)
+             + _fx_mottle("m1", "0.03 0.032", 4, 14, 0.5 + 0.3 * s, 0.72 - 0.22 * s) + _fx_mul("m1", "wash", "w1")
+             + _fx_level("w1", "wc3", 1.08, 0.0)
+             + '<feGaussianBlur in="wc3" stdDeviation="%s" result="halo0"/>' % _fx2(2 + 5 * s)
+             + '<feComponentTransfer in="halo0" result="halo"><feFuncA type="linear" slope="%s"/></feComponentTransfer>' % _fx2(0.18 + 0.22 * s)
+             + '<feMorphology in="wc3" operator="erode" radius="%s" result="er"/>' % _fx2(0.6 + 1.2 * s)
+             + '<feComposite in="wc3" in2="er" operator="out" result="rim"/>'
+             + '<feColorMatrix in="rim" type="matrix" values="0.40 0 0 0 0  0 0.40 0 0 0  0 0 0.45 0 0  0 0 0 1 0" result="rimD"/>'
+             + '<feGaussianBlur in="rimD" stdDeviation="%s" result="rimB"/>' % _fx2(0.25 + 0.35 * s)
+             + '<feMerge result="mg"><feMergeNode in="halo"/><feMergeNode in="wc3"/><feMergeNode in="rimB"/></feMerge>'
+             + _fx_tooth(6, "0.75", 3, 0.5 + 1.2 * s, 0.6 - 0.42 * s) + _fx_grain_holes("mg", "out", 0.3 * s))
+    elif style == "pastel":
+        # 彩铅：短碎抖位移 → 粉感提亮 → 纸齿颗粒 → 彩铅排线颗粒
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.05 0.07" numOctaves="2" seed="23" result="ch"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="ch" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feGaussianBlur in="d" stdDeviation="%s" result="soft"/>'
+             '<feColorMatrix in="soft" type="saturate" values="%s" result="sat"/>'
+             % (_fx2(1 + 5 * s), _fx2(0.25 + 0.5 * s), _fx2(1.05 + 0.32 * s))
+             + _fx_level("sat", "pale", 0.9, 0.09)
+             + _fx_mottle("m1", "0.05 0.055", 3, 47, 0.32 + 0.25 * s, 0.78 - 0.14 * s) + _fx_mul("m1", "pale", "p1")
+             + _fx_level("p1", "p1b", 1.06, 0.0)
+             + _fx_tooth(31, "0.55", 2, 0.5 + 1.0 * s, 0.7 - 0.45 * s) + _fx_grain_holes("p1b", "out", 0.3 * s))
+    elif style == "woodcut":
+        # 版画：刻刀位移 → 去色提对比 → 刻痕/毛边（ring）→ 压印斑驳 → 墨色缺口
+        b = ('<feTurbulence type="fractalNoise" baseFrequency="0.024 0.05" numOctaves="2" seed="13" result="carve"/>'
+             '<feDisplacementMap in="SourceGraphic" in2="carve" scale="%s" xChannelSelector="R" yChannelSelector="G" result="d"/>'
+             '<feColorMatrix in="d" type="saturate" values="%s" result="g"/>'
+             % (_fx2(2.2 + 7 * s), _fx2(1 - 0.22 * s))
+             + _fx_level("g", "con", 1 + 0.16 * s, -0.02 * s)
+             + '<feMorphology in="con" operator="erode" radius="%s" result="er"/>' % _fx2(0.5 + 0.8 * s)
+             + '<feComposite in="con" in2="er" operator="out" result="ring"/>'
+             + '<feColorMatrix in="ring" type="matrix" values="0.2 0 0 0 0  0 0.2 0 0 0  0 0 0.22 0 0  0 0 0 1 0" result="ringD"/>'
+             + '<feMerge result="inked"><feMergeNode in="con"/><feMergeNode in="ringD"/></feMerge>'
+             + _fx_mottle("m1", "0.05 0.055", 3, 17, 0.42 + 0.25 * s, 0.76 - 0.18 * s) + _fx_mul("m1", "inked", "c2")
+             + _fx_level("c2", "c3", 1.05, 0.0)
+             + _fx_tooth(19, "0.42 0.55", 3, 0.8 + 1.6 * s, 0.62 - 0.45 * s) + _fx_grain_holes("c3", "out", 0.25 * s))
+    if not b:
+        return ""
+    return '<filter id="%s" %s>%s</filter>' % (_esc(fid), reg, b)
+
+
+# ---------------------------------------------------------------------------
+# 纹理叠加层（背景 rect 之上、节点之下）：纸色渐变 / 颗粒 / 布纹·排线 / 暗角
+#   tone=(亮,中,暗) 三段纸色；grain=(类型, 强度)；weave=(类型, 强度)；shade=(强度, "r,g,b", 浓度)
+# ---------------------------------------------------------------------------
+_TEX_SPECS = {
+    "sketch":     {"tone": ("#FDFBF6", "#F8F5EC", "#F1ECDF"), "tone_op": 0.95,
+                   "grain": ("fine", 0.42), "weave": ("linen", 0.10), "shade": (0.50, "84,72,50", 0.18)},
+    "charcoal":   {"tone": ("#F6F2E8", "#EEEAE0", "#E4DECD"), "tone_op": 0.96,
+                   "grain": ("coarse", 0.48), "weave": ("blotch", 0.14), "shade": (0.70, "40,36,30", 0.28)},
+    "oil":        {"tone": ("#EDE2C9", "#E2D3B4", "#D5C39E"), "tone_op": 0.95,
+                   "grain": ("coarse", 0.16), "weave": ("linen", 0.30), "shade": (0.40, "60,44,20", 0.22)},
+    "ink":        {"tone": ("#FBF7EE", "#F7F2E7", "#EFE8D8"), "tone_op": 0.95,
+                   "grain": ("fine", 0.42), "weave": ("blotch", 0.26), "shade": (0.45, "50,44,32", 0.20)},
+    "watercolor": {"tone": ("#FCFAF4", "#F8F4EA", "#F1EADC"), "tone_op": 0.92,
+                   "grain": ("fine", 0.42), "weave": ("blotch", 0.28), "shade": (0.28, "80,70,50", 0.16)},
+    "pastel":     {"tone": ("#FBF7F0", "#F6F0E4", "#EFE6D4"), "tone_op": 0.92,
+                   "grain": ("fine", 0.46), "weave": ("blotch", 0.22), "shade": (0.30, "70,60,44", 0.16)},
+    "woodcut":    {"tone": ("#F7EFE0", "#F0E4CE", "#E6D6B8"), "tone_op": 0.95,
+                   "grain": ("coarse", 0.30), "weave": None, "shade": (0.55, "40,34,26", 0.24)},
+}
+# 颗粒类型 → (baseFrequency, numOctaves, 线性拉伸 slope, intercept)
+_TEX_GRAIN = {"fine": ("0.9", 3, 0.45, 0.62), "coarse": ("0.42", 4, 0.5, 0.6), "blotch": ("0.014", 4, 0.5, 0.62)}
+
+
+def _tex_defs(style, w, h):
+    """纹理层的渐变 / 图案 / 颗粒滤镜（放进 ds-style-defs）。"""
+    spec = _TEX_SPECS.get(style)
+    if not spec:
+        return ""
+    t0, t1, t2 = spec["tone"]
+    out = ['<radialGradient id="dstex-tone-%s" cx="0.3" cy="0.2" r="1.3">'
+           '<stop offset="0" stop-color="%s"/><stop offset="0.55" stop-color="%s"/>'
+           '<stop offset="1" stop-color="%s"/></radialGradient>' % (style, t0, t1, t2)]
+    sh_op, sh_rgb, sh_a = spec["shade"]
+    out.append('<radialGradient id="dstex-shade-%s" cx="0.5" cy="0.45" r="0.75">'
+               '<stop offset="0.55" stop-color="rgb(%s)" stop-opacity="0"/>'
+               '<stop offset="1" stop-color="rgb(%s)" stop-opacity="%s"/></radialGradient>'
+               % (style, sh_rgb, sh_rgb, _fx2(sh_a)))
+    gbf, goct, gslope, ginter = _TEX_GRAIN[spec["grain"][0]]
+    out.append('<filter id="dstex-grain-%s" filterUnits="userSpaceOnUse" x="0" y="0" width="%d" height="%d" '
+               'color-interpolation-filters="sRGB">'
+               '<feTurbulence type="fractalNoise" baseFrequency="%s" numOctaves="%d" seed="3" stitchTiles="stitch" result="t"/>'
+               '<feColorMatrix in="t" type="saturate" values="0" result="g"/>%s</filter>'
+               % (style, int(w), int(h), gbf, goct, _fx_level("g", "gg", gslope, ginter)))
+    wv = spec.get("weave")
+    if wv:
+        wtype = wv[0]
+        if wtype == "hatch":
+            out.append('<pattern id="dstex-weave-%s" width="6" height="6" patternUnits="userSpaceOnUse" '
+                       'patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="6" stroke="rgb(72,66,54)" '
+                       'stroke-opacity="0.28" stroke-width="1"/></pattern>' % style)
+        elif wtype == "linen":
+            out.append('<pattern id="dstex-weave-%s" width="5" height="5" patternUnits="userSpaceOnUse">'
+                       '<path d="M0.5 0V5" stroke="rgb(70,54,26)" stroke-opacity="0.16" stroke-width="1"/>'
+                       '<path d="M0 0.5H5" stroke="rgb(70,54,26)" stroke-opacity="0.11" stroke-width="1"/></pattern>' % style)
+        elif wtype == "blotch":
+            bbf, boct, bslope, binter = _TEX_GRAIN["blotch"]
+            out.append('<filter id="dstex-weave-%s" filterUnits="userSpaceOnUse" x="0" y="0" width="%d" height="%d" '
+                       'color-interpolation-filters="sRGB">'
+                       '<feTurbulence type="fractalNoise" baseFrequency="%s" numOctaves="%d" seed="9" stitchTiles="stitch" result="t"/>'
+                       '<feColorMatrix in="t" type="saturate" values="0" result="g"/>%s</filter>'
+                       % (style, int(w), int(h), bbf, boct, _fx_level("g", "gg", bslope, binter)))
+    return "".join(out)
+
+
+def _tex_overlay(doc):
+    """画布纹理叠加层：<g id="ds-tex-overlay" class="ds-tex-overlay">（背景之上、节点之下）。"""
+    style = _style_id(doc.get("style")) or "plain"
+    spec = _TEX_SPECS.get(style)
+    if not spec:
+        return ""
+    s = _style_strength(doc.get("styleStrength"))
+    k = max(0.0, min(1.4, s / 0.6))          # 与前端 --ds-k = styleStrength/0.6 同口径
+    if k <= 0.01:
+        return ""
+    w = int(_num(doc.get("width"), 800))
+    h = int(_num(doc.get("height"), 600))
+
+    def _op(v):
+        return _fx2(max(0.0, min(1.0, k * v)))
+
+    out = ['  <g id="ds-tex-overlay" class="ds-tex-overlay" pointer-events="none">']
+    out.append('    <rect x="0" y="0" width="%d" height="%d" fill="url(#dstex-tone-%s)" opacity="%s" '
+               'style="mix-blend-mode:multiply"/>' % (w, h, style, _op(spec["tone_op"])))
+    out.append('    <rect x="0" y="0" width="%d" height="%d" fill="#ffffff" filter="url(#dstex-grain-%s)" opacity="%s" '
+               'style="mix-blend-mode:multiply"/>' % (w, h, style, _op(spec["grain"][1])))
+    wv = spec.get("weave")
+    if wv:
+        out.append('    <rect x="0" y="0" width="%d" height="%d" fill="url(#dstex-weave-%s)" opacity="%s" '
+                   'style="mix-blend-mode:multiply"/>' % (w, h, style, _op(wv[1])))
+    out.append('    <rect x="0" y="0" width="%d" height="%d" fill="url(#dstex-shade-%s)" opacity="%s" '
+               'style="mix-blend-mode:multiply"/>' % (w, h, style, _op(spec["shade"][0])))
+    out.append('  </g>')
+    return "\n".join(out)
+
+
+def _walk_nodes(nodes):
+    """深度优先遍历节点（含 GROUP 子节点）。"""
+    for n in (nodes or []):
+        if not isinstance(n, dict):
+            continue
+        yield n
+        for c in _walk_nodes(n.get("children") or []):
+            yield c
+
+
+def _node_fx_id(n, doc_style):
+    """节点最终挂的滤镜 id；"" = 不挂（画布 plain 且没覆盖，或该节点显式 plain）。"""
+    ns = _style_id(n.get("style"))
+    if ns == "plain":
+        return ""
+    if ns:
+        return "dsfx-%s-%s" % (ns, _esc(n.get("id") or ""))
+    return ("dsfx-%s" % doc_style) if doc_style != "plain" else ""
+
+
+def _node_style_strength(n, doc_s):
+    if _style_id(n.get("style")) and n.get("styleStrength") not in (None, ""):
+        return _style_strength(n.get("styleStrength"), doc_s)
+    return doc_s
+
+
+def _style_defs(doc):
+    """<defs id="ds-style-defs">：文档级 dsfx-<style> + 节点覆盖 dsfx-<style>-<nodeid> + 纹理贴图。"""
+    style = _style_id(doc.get("style")) or "plain"
+    s = _style_strength(doc.get("styleStrength"))
+    w = _num(doc.get("width"), 800)
+    h = _num(doc.get("height"), 600)
+    W = max(320.0, w, h)
+    parts = []
+    if style != "plain":
+        parts.append(_dsfx_filter("dsfx-" + style, style, s, W))
+        parts.append(_tex_defs(style, w, h))
+    for n in _walk_nodes(doc.get("nodes") or []):
+        ns = _style_id(n.get("style"))
+        if not ns or ns == "plain":
+            continue
+        parts.append(_dsfx_filter("dsfx-%s-%s" % (ns, _esc(n.get("id") or "")), ns,
+                                  _node_style_strength(n, s), W))
+    if not parts:
+        return ""
+    return '  <defs id="ds-style-defs">' + "".join(parts) + "</defs>"
+
+
 def _node_svg(n, pad=""):
     t = n.get("type")
     x, y, w, h = n.get("x", 0), n.get("y", 0), n.get("w", 0), n.get("h", 0)
@@ -489,7 +846,13 @@ def _node_svg(n, pad=""):
             out.append('%s<rect x="%s" y="%s" width="%s" height="%s" fill="%s"%s%s/>'
                        % (pad, x, y, w, h, fill, sattr, opa))
         for c in (n.get("children") or []):
-            out.append(_node_svg(c, pad + "  "))
+            cns = _style_id(c.get("style")) if isinstance(c, dict) else ""
+            if cns and cns != "plain":
+                out.append('%s<g filter="url(#dsfx-%s-%s)">' % (pad + "  ", cns, _esc(c.get("id") or "")))
+                out.append(_node_svg(c, pad + "    "))
+                out.append('%s</g>' % (pad + "  "))
+            else:
+                out.append(_node_svg(c, pad + "  "))
     else:
         out.append('%s<rect x="%s" y="%s" width="%s" height="%s" fill="%s"%s%s/>'
                    % (pad, x, y, w, h, fill, sattr, opa))
@@ -500,14 +863,37 @@ def build_svg(doc):
     w = int(_num(doc.get("width"), 800))
     h = int(_num(doc.get("height"), 600))
     bg = _paint(doc.get("background"), "#ffffff")
+    style = _style_id(doc.get("style")) or "plain"
     lines = [
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" '
         'data-design-studio="1">' % (w, h, w, h),
         "  <title>%s</title>" % _esc(doc.get("name") or "设计稿"),
-        '  <rect x="0" y="0" width="%d" height="%d" fill="%s"/>' % (w, h, bg),
     ]
-    for n in (doc.get("nodes") or []):
-        lines.append(_node_svg(n, "  "))
+    # 画风：<defs id="ds-style-defs"> 滤镜 + 纹理贴图（plain 且无节点覆盖时不出）
+    sdefs = _style_defs(doc)
+    if sdefs:
+        lines.append(sdefs)
+    lines.append('  <rect x="0" y="0" width="%d" height="%d" fill="%s"/>' % (w, h, bg))
+    tex = _tex_overlay(doc)
+    if tex:
+        lines.append(tex)
+    # 节点：相邻且挂同一滤镜的合并进一个 <g filter>（z 序不变；几百个节点也只跑 1~2 次滤镜）
+    nodes = doc.get("nodes") or []
+    i = 0
+    while i < len(nodes):
+        fid = _node_fx_id(nodes[i], style)
+        j = i + 1
+        while j < len(nodes) and _node_fx_id(nodes[j], style) == fid:
+            j += 1
+        if fid:
+            lines.append('  <g filter="url(#%s)">' % fid)
+            for k in range(i, j):
+                lines.append(_node_svg(nodes[k], "    "))
+            lines.append('  </g>')
+        else:
+            for k in range(i, j):
+                lines.append(_node_svg(nodes[k], "  "))
+        i = j
     lines.append("</svg>")
     return "\n".join(lines)
 

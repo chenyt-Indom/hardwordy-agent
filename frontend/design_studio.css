@@ -509,3 +509,93 @@ html.ds-open, html.ds-open body { overflow: hidden !important; }
 .ds-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #2E7D5B; animation: ds-live-pulse 1s ease-in-out infinite; }
 @keyframes ds-live-pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 .ds-node.ds-live-in { animation: ds-rp-in .22s ease-out; }
+
+/* ============================================================================
+   画风质感引擎（style engine）
+   · 口径：doc.style ∈ plain|sketch|charcoal|oil|ink|watercolor|pastel|woodcut
+           doc.styleStrength 0~1（默认 0.6）→ JS 写到 .ds-artboard 的 --ds-k（= strength / 0.6）
+   · 纹理叠加层 .ds-tex-overlay：pointer-events:none / mix-blend-mode:multiply / 低透明度
+   · defs 容器 #ds-style-defs（.ds-style-defs）放 SVG 滤镜：dsfx-<style> / dsfx-<style>-<nodeid>
+   ========================================================================== */
+.ds-style-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+
+/* 画布左上角「画风」浮条（不占顶栏位置，常驻可见） */
+.ds-style-bar {
+  position: absolute; left: 12px; top: 12px; z-index: 6;
+  display: flex; align-items: center; gap: 6px;
+  height: 34px; padding: 0 10px 0 12px;
+  border: 1px solid var(--ds-line); border-radius: 10px;
+  background: rgba(255, 255, 255, .95);
+  box-shadow: 0 4px 14px rgba(31, 42, 36, .10);
+  user-select: none;
+}
+.ds-style-bar .ds-style-tag { font-size: 11px; color: var(--ds-muted); font-weight: 600; letter-spacing: .3px; white-space: nowrap; }
+.ds-style-bar .ds-style-sel { width: 118px; height: 26px; padding: 0 6px; font-size: 12px; }
+.ds-style-bar .ds-style-sel:focus { border-color: var(--ds-accent); box-shadow: 0 0 0 2px rgba(46, 125, 91, .16); }
+.ds-style-bar .ds-style-sep { width: 1px; height: 18px; background: var(--ds-line); margin: 0 2px; flex: 0 0 auto; }
+.ds-style-bar .ds-style-range { width: 88px; accent-color: var(--ds-accent); height: 4px; flex: 0 0 auto; }
+.ds-style-bar .ds-style-val { width: 34px; text-align: right; font-size: 11.5px; color: var(--ds-ink-2); font-variant-numeric: tabular-nums; }
+
+/* ---- 纹理叠加层（artboard 内 4 层，盖在 .ds-nodes 之上，不挡点选） ---- */
+.ds-artboard { --ds-k: 1; }
+.ds-tex-overlay {
+  position: absolute; inset: 0; pointer-events: none;
+  mix-blend-mode: multiply; opacity: 0;
+  transition: opacity .18s ease;
+  background-repeat: repeat;
+}
+
+/* ---- 纸/布/木纹贴图的 data-URI（feTurbulence 灰度，均值压到 ~0.85 → 只做质感不吃亮度） ---- */
+.ds-artboard {
+  --ds-tex-fine: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/><feComponentTransfer><feFuncR type='linear' slope='0.45' intercept='0.62'/><feFuncG type='linear' slope='0.45' intercept='0.62'/><feFuncB type='linear' slope='0.45' intercept='0.62'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  --ds-tex-coarse: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.42' numOctaves='4' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/><feComponentTransfer><feFuncR type='linear' slope='0.5' intercept='0.6'/><feFuncG type='linear' slope='0.5' intercept='0.6'/><feFuncB type='linear' slope='0.5' intercept='0.6'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  --ds-tex-fiber: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='320'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.012 0.6' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/><feComponentTransfer><feFuncR type='linear' slope='0.45' intercept='0.62'/><feFuncG type='linear' slope='0.45' intercept='0.62'/><feFuncB type='linear' slope='0.45' intercept='0.62'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  --ds-tex-blotch: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='420' height='420'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.014' numOctaves='4' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/><feComponentTransfer><feFuncR type='linear' slope='0.5' intercept='0.62'/><feFuncG type='linear' slope='0.5' intercept='0.62'/><feFuncB type='linear' slope='0.5' intercept='0.62'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  --ds-tex-linen: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.02 0.6' numOctaves='2' stitchTiles='stitch' result='a'/><feTurbulence type='fractalNoise' baseFrequency='0.6 0.02' numOctaves='2' stitchTiles='stitch' result='b'/><feBlend in='a' in2='b' mode='multiply' result='c'/><feColorMatrix in='c' type='saturate' values='0' result='g'/><feComponentTransfer in='g'><feFuncR type='linear' slope='0.42' intercept='0.66'/><feFuncG type='linear' slope='0.42' intercept='0.66'/><feFuncB type='linear' slope='0.42' intercept='0.66'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+/* ---- 1. 铅笔素描：暖米白纸底 + 细纸纹 + 斜排线 + 暗角 ---- */
+.ds-artboard[data-style="sketch"] .ds-tex-tone { opacity: calc(var(--ds-k) * .95); background: radial-gradient(120% 100% at 30% 20%, #FDFBF6 0%, #F8F5EC 55%, #F1ECDF 100%); }
+.ds-artboard[data-style="sketch"] .ds-tex-grain { opacity: calc(var(--ds-k) * .50); background-image: var(--ds-tex-fine); background-size: 220px 220px; }
+.ds-artboard[data-style="sketch"] .ds-tex-weave { opacity: calc(var(--ds-k) * .10); background-image: linear-gradient(0deg, rgba(70, 54, 26, .12) 1px, transparent 1px), linear-gradient(90deg, rgba(70, 54, 26, .12) 1px, transparent 1px); background-size: 5px 5px; }
+.ds-artboard[data-style="sketch"] .ds-tex-shade { opacity: calc(var(--ds-k) * .50); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 55%, rgba(84, 72, 50, .18) 100%); }
+
+/* ---- 2. 炭笔：灰白粗纸 + 粗颗粒 + 重暗角 ---- */
+.ds-artboard[data-style="charcoal"] .ds-tex-tone { opacity: calc(var(--ds-k) * .96); background: radial-gradient(120% 100% at 30% 20%, #F6F2E8 0%, #EEEAE0 55%, #E4DECD 100%); }
+.ds-artboard[data-style="charcoal"] .ds-tex-grain { opacity: calc(var(--ds-k) * .48); background-image: var(--ds-tex-coarse); background-size: 300px 300px; }
+.ds-artboard[data-style="charcoal"] .ds-tex-shade { opacity: calc(var(--ds-k) * .70); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 50%, rgba(40, 36, 30, .28) 100%); }
+
+/* ---- 3. 油画：暖黄亚麻画布 + 经纬布纹 + 颜料斑驳 + 暗角 ---- */
+.ds-artboard[data-style="oil"] .ds-tex-tone { opacity: calc(var(--ds-k) * .95); background: radial-gradient(120% 100% at 30% 20%, #EDE2C9 0%, #E2D3B4 55%, #D5C39E 100%); }
+.ds-artboard[data-style="oil"] .ds-tex-weave { opacity: calc(var(--ds-k) * .50); background-image: var(--ds-tex-linen), repeating-linear-gradient(90deg, rgba(74, 58, 30, .10) 0 1px, transparent 1px 5px), repeating-linear-gradient(0deg, rgba(74, 58, 30, .08) 0 1px, transparent 1px 5px); background-size: 260px 260px, auto, auto; }
+.ds-artboard[data-style="oil"] .ds-tex-grain { opacity: calc(var(--ds-k) * .22); background-image: var(--ds-tex-blotch); background-size: 420px 420px; }
+.ds-artboard[data-style="oil"] .ds-tex-shade { opacity: calc(var(--ds-k) * .40); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 55%, rgba(60, 44, 20, .22) 100%); }
+
+/* ---- 4. 水墨：宣纸底 + 纸纹 + 水渍斑 + 暗角 ---- */
+.ds-artboard[data-style="ink"] .ds-tex-tone { opacity: calc(var(--ds-k) * .95); background: radial-gradient(120% 100% at 30% 20%, #FBF7EE 0%, #F7F2E7 55%, #EFE8D8 100%); }
+.ds-artboard[data-style="ink"] .ds-tex-grain { opacity: calc(var(--ds-k) * .28); background-image: var(--ds-tex-fine); background-size: 220px 220px; }
+.ds-artboard[data-style="ink"] .ds-tex-weave { opacity: calc(var(--ds-k) * .30); background-image: var(--ds-tex-blotch); background-size: 420px 420px; }
+.ds-artboard[data-style="ink"] .ds-tex-shade { opacity: calc(var(--ds-k) * .40); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 58%, rgba(70, 60, 44, .18) 100%); }
+
+/* ---- 5. 水彩：亮白水彩纸 + 细纹 + 水渍 + 轻暗角 ---- */
+.ds-artboard[data-style="watercolor"] .ds-tex-tone { opacity: calc(var(--ds-k) * .95); background: radial-gradient(120% 100% at 30% 20%, #FFFDF7 0%, #FDFAF2 55%, #F7F1E4 100%); }
+.ds-artboard[data-style="watercolor"] .ds-tex-grain { opacity: calc(var(--ds-k) * .42); background-image: var(--ds-tex-fine); background-size: 220px 220px; }
+.ds-artboard[data-style="watercolor"] .ds-tex-weave { opacity: calc(var(--ds-k) * .28); background-image: var(--ds-tex-blotch); background-size: 420px 420px; }
+.ds-artboard[data-style="watercolor"] .ds-tex-shade { opacity: calc(var(--ds-k) * .28); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 60%, rgba(80, 70, 50, .16) 100%); }
+
+/* ---- 6. 彩铅：暖白纸 + 粗纸齿 + 轻暗角 ---- */
+.ds-artboard[data-style="pastel"] .ds-tex-tone { opacity: calc(var(--ds-k) * .95); background: radial-gradient(120% 100% at 30% 20%, #FFFAF0 0%, #FCF6EB 55%, #F6EDDC 100%); }
+.ds-artboard[data-style="pastel"] .ds-tex-grain { opacity: calc(var(--ds-k) * .36); background-image: var(--ds-tex-coarse); background-size: 300px 300px; }
+.ds-artboard[data-style="pastel"] .ds-tex-shade { opacity: calc(var(--ds-k) * .26); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 62%, rgba(80, 68, 46, .15) 100%); }
+
+/* ---- 7. 版画：米色版画纸 + 横向木纹 + 粗颗粒 + 暗角 ---- */
+.ds-artboard[data-style="woodcut"] .ds-tex-tone { opacity: calc(var(--ds-k) * .95); background: radial-gradient(120% 100% at 30% 20%, #FBF7ED 0%, #F5EFE2 55%, #ECE4D1 100%); }
+.ds-artboard[data-style="woodcut"] .ds-tex-grain { opacity: calc(var(--ds-k) * .40); background-image: var(--ds-tex-fiber); background-size: 320px 320px; }
+.ds-artboard[data-style="woodcut"] .ds-tex-weave { opacity: calc(var(--ds-k) * .30); background-image: var(--ds-tex-coarse); background-size: 300px 300px; }
+.ds-artboard[data-style="woodcut"] .ds-tex-shade { opacity: calc(var(--ds-k) * .55); background: radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0) 55%, rgba(40, 34, 26, .24) 100%); }
+
+/* plain：不显示任何纹理层（opacity 默认 0） */
+.ds-artboard[data-style="plain"] .ds-tex-overlay { opacity: 0; }
+
+/* 回放 / 直播落笔时，纹理层压暗一点，保证逐笔仍清楚（不打断回放） */
+.ds-nodes.ds-rp-on ~ .ds-tex-overlay { opacity: calc(var(--ds-k) * .55); }

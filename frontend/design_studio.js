@@ -197,7 +197,12 @@
           '<div class="ds-hint-foot">双击改字 · 方向键微调 · Ctrl+D 复制<br>Shift 多选 · 框选 · 空格平移</div>',
         '</aside>',
         '<div class="ds-stage">',
-          '<div class="ds-world"><div class="ds-artboard"><div class="ds-nodes"></div></div></div>',
+          '<div class="ds-world"><div class="ds-artboard"><div class="ds-nodes"></div>' +
+            '<div class="ds-tex-overlay ds-tex-tone" aria-hidden="true"></div>' +
+            '<div class="ds-tex-overlay ds-tex-grain" aria-hidden="true"></div>' +
+            '<div class="ds-tex-overlay ds-tex-weave" aria-hidden="true"></div>' +
+            '<div class="ds-tex-overlay ds-tex-shade" aria-hidden="true"></div>' +
+          '</div></div>',
           '<div class="ds-artboard-label"></div>',
           '<div class="ds-selbox" style="display:none"></div>',
           '<div class="ds-multibox" style="display:none"></div>',
@@ -253,6 +258,30 @@
     D.modalFoot = q('.ds-modal-foot', root);
     D.tools = qa('.ds-tool', root);
     D.artLabel = D.artLabel || null;
+
+    // 画风质感引擎：SVG 滤镜 defs 容器（id=ds-style-defs）+ 画布左上角「画风」浮条
+    D.styleDefs = h('svg', 'ds-style-defs');
+    D.styleDefs.id = 'ds-style-defs';
+    D.styleDefs.setAttribute('aria-hidden', 'true');
+    D.styleDefs.setAttribute('width', '0');
+    D.styleDefs.setAttribute('height', '0');
+    D.styleDefs.innerHTML = '<defs></defs>';
+    root.appendChild(D.styleDefs);
+    D.styleBar = h('div', 'ds-style-bar');
+    D.styleBar.innerHTML = '<span class="ds-style-tag">画风</span>' +
+      '<select class="ds-select ds-style-sel" title="整幅画的画风质感（即时生效，不动正在回放的笔）" aria-label="画风">' +
+        STYLE_IDS.map(function (k) {
+          return '<option value="' + k + '">' + esc(STYLE_META[k].label) + '</option>';
+        }).join('') +
+      '</select>' +
+      '<span class="ds-style-sep"></span>' +
+      '<span class="ds-style-tag">强度</span>' +
+      '<input class="ds-style-range" type="range" min="0" max="100" step="1" value="60" title="质感强度（0~100%）" aria-label="强度">' +
+      '<span class="ds-style-val">60%</span>';
+    D.stage.appendChild(D.styleBar);
+    D.styleSel = q('.ds-style-sel', D.styleBar);
+    D.styleRange = q('.ds-style-range', D.styleBar);
+    D.styleVal = q('.ds-style-val', D.styleBar);
 
     bindEvents();
   }
@@ -356,6 +385,300 @@
     return { a: a, defs: defs };
   }
 
+  /* ======================================================================
+     画风质感引擎（style engine）—— 真实材质，而不是只换线型 / 描边
+     ----------------------------------------------------------------------
+     口径（前后端必须一致）：
+       · doc.style ∈ STYLE_IDS（默认 'plain'）；doc.styleStrength 0~1（默认 0.6）
+       · 节点可覆盖：n.style（空 = 跟随画布；'plain' = 该节点不要质感）、n.styleStrength
+       · 滤镜 id：文档级 dsfx-<style>；节点覆盖 dsfx-<style>-<nodeid>
+       · defs 容器：<svg id="ds-style-defs">；画布纹理叠加层：.ds-tex-overlay（4 层）
+     · 滤镜一律 filterUnits="userSpaceOnUse" 大区域（细线 h=2 用 bbox 会被裁掉）
+     · 切换画风只刷新 defs / 纹理层 / 节点 filter，不重建节点 DOM → 不打断回放的逐笔
+     ====================================================================== */
+  var STYLE_IDS = ['plain', 'sketch', 'charcoal', 'oil', 'ink', 'watercolor', 'pastel', 'woodcut'];
+  var STYLE_META = {
+    plain:      { label: '原图（无质感）' },
+    sketch:     { label: '铅笔素描' },
+    charcoal:   { label: '炭笔' },
+    oil:        { label: '油画' },
+    ink:        { label: '水墨' },
+    watercolor: { label: '水彩' },
+    pastel:     { label: '彩铅' },
+    woodcut:    { label: '版画' }
+  };
+  function docStyle(d) {
+    var v = d && d.style ? String(d.style) : '';
+    return STYLE_IDS.indexOf(v) >= 0 ? v : 'plain';
+  }
+  function docStyleStrength(d) {
+    if (!d || d.styleStrength == null || d.styleStrength === '') return 0.6;
+    return clamp(num(d.styleStrength, 0.6), 0, 1);
+  }
+  function nodeStyleId(n, d) {
+    var v = n && n.style ? String(n.style) : '';
+    if (v && STYLE_IDS.indexOf(v) >= 0) return v;
+    return docStyle(d || cur());
+  }
+  function nodeStyleStrength(n, d) {
+    if (n && n.style && n.styleStrength != null && n.styleStrength !== '') return clamp(num(n.styleStrength, 0.6), 0, 1);
+    return docStyleStrength(d || cur());
+  }
+  function nodeFxId(n) {
+    var v = n && n.style ? String(n.style) : '';
+    if (v && STYLE_IDS.indexOf(v) >= 0) return v === 'plain' ? '' : ('dsfx-' + v + '-' + n.id);
+    var ds = docStyle(cur());
+    return ds === 'plain' ? '' : ('dsfx-' + ds);
+  }
+
+  /* ---- 滤镜原语小工具（全部以 s=0~1 的强度线性驱动参数） ---- */
+  function fx2(v) { return Math.round(v * 100) / 100; }
+  function fxLevel(inName, outName, slope, inter) {
+    return '<feComponentTransfer in="' + inName + '" result="' + outName + '">' +
+      '<feFuncR type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/>' +
+      '<feFuncG type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/>' +
+      '<feFuncB type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/>' +
+    '</feComponentTransfer>';
+  }
+  // 画风内部肌理：feTurbulence → 单通道灰度（alpha=1）→ 线性拉伸成 [inter .. inter+slope] 的乘性纹理
+  function fxMottle(tag, bf, oct, seed, slope, inter) {
+    return '<feTurbulence type="fractalNoise" baseFrequency="' + bf + '" numOctaves="' + oct + '" seed="' + seed + '" result="' + tag + 'z"/>' +
+      '<feColorMatrix in="' + tag + 'z" type="matrix" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1" result="' + tag + 'g"/>' +
+      '<feComponentTransfer in="' + tag + 'g" result="' + tag + 'm">' +
+        '<feFuncR type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/>' +
+        '<feFuncG type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/>' +
+        '<feFuncB type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/>' +
+      '</feComponentTransfer>';
+  }
+  // 乘性叠加（k1=1 的 arithmetic 同时保住原 alpha，不会铺满整个 bbox）
+  function fxMul(tag, inName, outName) {
+    return '<feComposite in="' + inName + '" in2="' + tag + 'm" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="' + outName + '"/>';
+  }
+  // 纸齿 / 颗粒：湍流 alpha 当蒙版，打出“铅笔没着上的纸点 / 墨的飞白”
+  function fxTooth(seed, bf, oct, slope, inter) {
+    return '<feTurbulence type="fractalNoise" baseFrequency="' + bf + '" numOctaves="' + oct + '" seed="' + seed + '" result="tz"/>' +
+      '<feComponentTransfer in="tz" result="tooth"><feFuncA type="linear" slope="' + fx2(slope) + '" intercept="' + fx2(inter) + '"/></feComponentTransfer>';
+  }
+  function fxGrainHoles(inName, outName, amount) {
+    return '<feComposite in="' + inName + '" in2="tooth" operator="in" result="gh"/>' +
+      '<feComposite in="' + inName + '" in2="gh" operator="arithmetic" k2="' + fx2(1 - amount) + '" k3="' + fx2(amount) + '" k4="0" result="' + outName + '"/>';
+  }
+
+  // 一张滤镜：id = dsfx-<style> 或 dsfx-<style>-<nodeid>；W = 画布长边（区域要盖住细线，不能用 bbox）
+  function dsfxFilter(id, style, s, W) {
+    s = clamp(num(s, 0.6), 0, 1);
+    var R = Math.max(360, Math.round(num(W, 800)) + 240);
+    var reg = 'filterUnits="userSpaceOnUse" x="-120" y="-120" width="' + R + '" height="' + R + '" color-interpolation-filters="sRGB"';
+    var b = '';
+    if (style === 'sketch') {
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.026 0.038" numOctaves="2" seed="11" result="wob"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="wob" scale="' + fx2(0.8 + 4.6 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feColorMatrix in="d" type="matrix" values="0.32 0.58 0.10 0 0  0.32 0.58 0.10 0 0  0.32 0.58 0.10 0 0  0 0 0 1 0" result="g"/>' +
+        fxLevel('g', 'pale', 0.62 + 0.30 * s, 0.20 - 0.10 * s) +
+        fxMottle('m1', '0.018 0.42', 2, 41, 0.30 + 0.25 * s, 0.80 - 0.12 * s) + fxMul('m1', 'pale', 'p1') +
+        fxTooth(5, '0.82', 3, 0.7 + 1.5 * s, 0.55 - 0.45 * s) + fxGrainHoles('p1', 'out', 0.55 * s);
+    } else if (style === 'charcoal') {
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.018 0.03" numOctaves="2" seed="17" result="wob"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="wob" scale="' + fx2(1.6 + 7.5 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feColorMatrix in="d" type="matrix" values="0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0 0 0 1 0" result="g"/>' +
+        fxLevel('g', 'dk', 0.55 + 0.5 * s, 0) +
+        fxMottle('m1', '0.012 0.3', 3, 43, 0.45 + 0.30 * s, 0.72 - 0.2 * s) + fxMul('m1', 'dk', 'd1') +
+        fxLevel('d1', 'd2', 1.04, 0) +
+        fxTooth(23, '0.55 0.6', 4, 1.6 + 2.2 * s, 0.35 - 0.42 * s) + fxGrainHoles('d2', 'g2', 0.62 * s) +
+        '<feGaussianBlur in="g2" stdDeviation="' + fx2(0.2 + 0.5 * s) + '"/>';
+    } else if (style === 'oil') {
+      /* 油画（真实厚涂质感）：笔触位移 → 提饱和/对比 → 颜料斑驳乘性 → 厚涂漫反射浮雕
+         → (a) 镜面油光 feSpecularLighting（高斯柔化）→ screen → (b) 刮刀脊 → screen → 遮回原 alpha
+         口径（与后端 backend/design_studio.py 的 _dsfx_filter oil 分支逐项对齐）：
+           paint: 双层笔触 paintA(0.004 0.026 粗横笔) + paintB(0.046 0.052 碎笔) 经 warp(0.005 0.007) 低频扭曲后 0.70/0.30 混合
+           specular: surfaceScale = 12*(0.4+0.6s)，specularConstant=0.9，specularExponent=30，
+                     lighting-color=#fffbe8，elevation=52；之后 feGaussianBlur stdDeviation=0.3+0.7s 柔化
+           ridge: feMorphology erode radius = 1.5*s → |light − erode| → 灰度 → ×0.7*s → screen */
+      var oSS = fx2(12 * (0.4 + 0.6 * s));
+      var oEr = fx2(1.5 * s);
+      var oRk = fx2(0.7 * s);
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.02 0.045" numOctaves="3" seed="21" result="brush"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="brush" scale="' + fx2(18 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feColorMatrix in="d" type="saturate" values="' + fx2(1.15 + 0.55 * s) + '" result="sat"/>' +
+        fxLevel('sat', 'con', 1.03 + 0.16 * s, -0.02 * s) +
+        '<feTurbulence type="fractalNoise" baseFrequency="0.012 0.04" numOctaves="3" seed="29" result="pig"/>' +
+        '<feColorMatrix in="pig" type="matrix" values="0.34 0 0 0 0.83  0 0.34 0 0 0.83  0 0 0.34 0 0.83  0 0 0 0 1" result="pigC"/>' +
+        '<feComposite in="con" in2="pigC" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="m1b"/>' +
+        '<feTurbulence type="fractalNoise" baseFrequency="0.004 0.026" numOctaves="4" seed="37" result="paintA"/>' +
+        '<feTurbulence type="fractalNoise" baseFrequency="0.046 0.052" numOctaves="3" seed="53" result="paintB"/>' +
+        '<feTurbulence type="fractalNoise" baseFrequency="0.005 0.007" numOctaves="2" seed="71" result="warp"/>' +
+        '<feDisplacementMap in="paintA" in2="warp" scale="70" xChannelSelector="R" yChannelSelector="G" result="paintA2"/>' +
+        '<feDisplacementMap in="paintB" in2="warp" scale="40" xChannelSelector="R" yChannelSelector="G" result="paintB2"/>' +
+        '<feComposite in="paintA2" in2="paintB2" operator="arithmetic" k1="0" k2="0.70" k3="0.30" k4="0" result="paint"/>' +
+        '<feDiffuseLighting in="paint" surfaceScale="' + fx2(1.6 + 4.2 * s) + '" diffuseConstant="1" lighting-color="#ffffff" result="light"><feDistantLight azimuth="135" elevation="55"/></feDiffuseLighting>' +
+        '<feComposite in="m1b" in2="light" operator="arithmetic" k1="1" k2="0" k3="0" k4="0" result="lit0"/>' +
+        fxLevel('lit0', 'lit1', 1.18, 0.01) +
+        '<feSpecularLighting in="paint" surfaceScale="' + oSS + '" specularConstant="0.9" specularExponent="30" lighting-color="#fffbe8" result="spec0"><feDistantLight azimuth="135" elevation="52"/></feSpecularLighting>' +
+        '<feGaussianBlur in="spec0" stdDeviation="' + fx2(0.3 + 0.7 * s) + '" result="spec1"/>' +
+        '<feComponentTransfer in="spec1" result="specG"><feFuncA type="linear" slope="' + fx2(s) + '"/></feComponentTransfer>' +
+        '<feComposite in="specG" in2="d" operator="in" result="specM"/>' +
+        '<feBlend in="specM" in2="lit1" mode="screen" result="lit2"/>' +
+        '<feMorphology in="light" operator="erode" radius="' + oEr + '" result="erR"/>' +
+        '<feBlend in="light" in2="erR" mode="difference" result="ridge0"/>' +
+        '<feColorMatrix in="ridge0" type="matrix" values="0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0.34 0.56 0.10 0 0  0 0 0 0 1" result="ridgeW"/>' +
+        '<feComponentTransfer in="ridgeW" result="ridgeK"><feFuncR type="linear" slope="' + oRk + '"/><feFuncG type="linear" slope="' + oRk + '"/><feFuncB type="linear" slope="' + oRk + '"/></feComponentTransfer>' +
+        '<feComposite in="ridgeK" in2="d" operator="in" result="ridgeM"/>' +
+        '<feBlend in="ridgeM" in2="lit2" mode="screen" result="lit3"/>' +
+        '<feComposite in="lit3" in2="d" operator="in" result="out"/>';
+    } else if (style === 'ink') {
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.006 0.018" numOctaves="2" seed="7" result="wash"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="wash" scale="' + fx2(1.5 + 8 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feGaussianBlur in="d" stdDeviation="' + fx2(0.25 + 0.45 * s) + '" result="soft"/>' +
+        '<feColorMatrix in="soft" type="saturate" values="' + fx2(1 - 0.7 * s) + '" result="tone0"/>' +
+        fxLevel('tone0', 'tone1', 1.12 + 0.3 * s, -0.08 * s) +
+        fxMottle('m1', '0.008 0.012', 3, 3, 0.5 + 0.28 * s, 0.7 - 0.2 * s) + fxMul('m1', 'tone1', 'tone2') + fxLevel('tone2', 'tone2b', 1.06, 0) +
+        '<feMorphology in="tone2b" operator="erode" radius="' + fx2(0.4 + 0.8 * s) + '" result="er"/>' +
+        '<feComposite in="tone2b" in2="er" operator="out" result="rim"/>' +
+        '<feColorMatrix in="rim" type="matrix" values="0.35 0 0 0 0  0 0.35 0 0 0  0 0 0.36 0 0  0 0 0 1 0" result="rimD"/>' +
+        '<feGaussianBlur in="tone2b" stdDeviation="' + fx2(2 + 5 * s) + '" result="b0"/>' +
+        '<feComponentTransfer in="b0" result="bleed"><feFuncA type="linear" slope="' + fx2(0.35 + 0.35 * s) + '"/></feComponentTransfer>' +
+        '<feMerge result="mg"><feMergeNode in="bleed"/><feMergeNode in="tone2b"/><feMergeNode in="rimD"/></feMerge>' +
+        fxTooth(4, '0.05 0.9', 2, 0.5 + 1.6 * s, 0.55 - 0.45 * s) + fxGrainHoles('mg', 'out', 0.35 * s);
+    } else if (style === 'watercolor') {
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.013 0.02" numOctaves="2" seed="9" result="wc"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="wc" scale="' + fx2(2 + 8 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feGaussianBlur in="d" stdDeviation="' + fx2(0.25 + 0.5 * s) + '" result="soft"/>' +
+        '<feColorMatrix in="soft" type="saturate" values="' + fx2(1 + 0.3 * s) + '" result="sat"/>' +
+        fxLevel('sat', 'wash', 0.92, 0.06) +
+        fxMottle('m1', '0.01 0.016', 4, 14, 0.5 + 0.3 * s, 0.72 - 0.22 * s) + fxMul('m1', 'wash', 'w1') +
+        fxLevel('w1', 'wc3', 1.08, 0) +
+        '<feGaussianBlur in="wc3" stdDeviation="' + fx2(2 + 5 * s) + '" result="halo0"/>' +
+        '<feComponentTransfer in="halo0" result="halo"><feFuncA type="linear" slope="' + fx2(0.18 + 0.22 * s) + '"/></feComponentTransfer>' +
+        '<feMorphology in="wc3" operator="erode" radius="' + fx2(0.6 + 1.2 * s) + '" result="er"/>' +
+        '<feComposite in="wc3" in2="er" operator="out" result="rim"/>' +
+        '<feColorMatrix in="rim" type="matrix" values="0.40 0 0 0 0  0 0.40 0 0 0  0 0 0.45 0 0  0 0 0 1 0" result="rimD"/>' +
+        '<feGaussianBlur in="rimD" stdDeviation="' + fx2(0.25 + 0.35 * s) + '" result="rimB"/>' +
+        '<feMerge result="mg"><feMergeNode in="halo"/><feMergeNode in="wc3"/><feMergeNode in="rimB"/></feMerge>' +
+        fxTooth(6, '0.75', 3, 0.5 + 1.2 * s, 0.6 - 0.42 * s) + fxGrainHoles('mg', 'out', 0.3 * s);
+    } else if (style === 'pastel') {
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.05 0.07" numOctaves="2" seed="23" result="ch"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="ch" scale="' + fx2(1 + 5 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feGaussianBlur in="d" stdDeviation="' + fx2(0.25 + 0.5 * s) + '" result="soft"/>' +
+        '<feColorMatrix in="soft" type="saturate" values="' + fx2(1.05 + 0.32 * s) + '" result="sat"/>' +
+        fxLevel('sat', 'pale', 0.9, 0.09) +
+        fxMottle('m1', '0.02 0.1', 3, 47, 0.32 + 0.25 * s, 0.78 - 0.14 * s) + fxMul('m1', 'pale', 'p1') + fxLevel('p1', 'p1b', 1.06, 0) +
+        fxTooth(31, '0.55', 2, 0.5 + 1.0 * s, 0.7 - 0.45 * s) + fxGrainHoles('p1b', 'out', 0.3 * s);
+    } else if (style === 'woodcut') {
+      b = '<feTurbulence type="fractalNoise" baseFrequency="0.024 0.05" numOctaves="2" seed="13" result="carve"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="carve" scale="' + fx2(2.2 + 7 * s) + '" xChannelSelector="R" yChannelSelector="G" result="d"/>' +
+        '<feColorMatrix in="d" type="saturate" values="' + fx2(1 - 0.22 * s) + '" result="g"/>' +
+        fxLevel('g', 'con', 1 + 0.16 * s, -0.02 * s) +
+        '<feMorphology in="con" operator="erode" radius="' + fx2(0.5 + 0.8 * s) + '" result="er"/>' +
+        '<feComposite in="con" in2="er" operator="out" result="ring"/>' +
+        '<feColorMatrix in="ring" type="matrix" values="0.2 0 0 0 0  0 0.2 0 0 0  0 0 0.22 0 0  0 0 0 1 0" result="ringD"/>' +
+        '<feMerge result="inked"><feMergeNode in="con"/><feMergeNode in="ringD"/></feMerge>' +
+        fxMottle('m1', '0.02 0.4', 3, 17, 0.42 + 0.25 * s, 0.76 - 0.18 * s) + fxMul('m1', 'inked', 'c2') +
+        fxLevel('c2', 'c3', 1.05, 0) +
+        fxTooth(19, '0.42 0.55', 3, 0.8 + 1.6 * s, 0.62 - 0.45 * s) + fxGrainHoles('c3', 'out', 0.25 * s);
+    }
+    if (!b) return '';
+    return '<filter id="' + id + '" ' + reg + '>' + b + '</filter>';
+  }
+
+  // 要建哪些滤镜：文档级 dsfx-<style> + 每个节点覆盖 dsfx-<style>-<nodeid>
+  function styleDefsHtml(d) {
+    var out = [];
+    var W = Math.max(320, num(d.width, 800), num(d.height, 600));
+    var st = docStyle(d), s = docStyleStrength(d);
+    if (st !== 'plain') out.push(dsfxFilter('dsfx-' + st, st, s, W));
+    (d.nodes || []).forEach(function (n) {
+      if (!n || !n.id) return;
+      var ns = n.style ? String(n.style) : '';
+      if (!ns || ns === 'plain' || STYLE_IDS.indexOf(ns) < 0) return;
+      out.push(dsfxFilter('dsfx-' + ns + '-' + n.id, ns, nodeStyleStrength(n, d), W));
+    });
+    return out.join('');
+  }
+  function styleDefsKey(d) {
+    var k = docStyle(d) + '|' + docStyleStrength(d) + '|' + Math.round(num(d.width, 800)) + 'x' + Math.round(num(d.height, 600));
+    (d.nodes || []).forEach(function (n) {
+      if (n && n.style) k += '|' + n.id + ':' + n.style + ':' + nodeStyleStrength(n, d);
+    });
+    return k;
+  }
+  var styleDefsKeyCache = '';
+  function renderStyleDefs() {
+    if (!D.styleDefs) return;
+    var d = cur();
+    var key = styleDefsKey(d);
+    if (key === styleDefsKeyCache) return;
+    styleDefsKeyCache = key;
+    D.styleDefs.innerHTML = '<defs>' + styleDefsHtml(d) + '</defs>';
+  }
+  // 给 artboard 落 data-style（纹理层走 CSS）+ 强度变量 --ds-k（0.6 → 1）
+  function applyStyleToArtboard() {
+    var d = cur();
+    var st = docStyle(d), s = docStyleStrength(d);
+    if (D.artboard) {
+      D.artboard.setAttribute('data-style', st);
+      D.artboard.style.setProperty('--ds-k', (s / 0.6).toFixed(3));
+    }
+    if (D.root) D.root.setAttribute('data-style', st);
+  }
+  // 给每个节点 div 挂 CSS filter: url(#dsfx-xxx)（节点覆盖用 <style>-<nodeid>；'plain' 不挂）
+  function applyNodeStyleFilters() {
+    if (!D.nodesEl) return;
+    var els = qa('.ds-node', D.nodesEl);
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var n = nodeById(el.getAttribute('data-id'));
+      var fid = n ? nodeFxId(n) : '';
+      var want = fid ? ('url(#' + fid + ')') : '';
+      if (el.style.filter !== want) el.style.filter = want;
+    }
+  }
+  function syncStyleControls() {
+    var d = cur();
+    var st = docStyle(d), s = docStyleStrength(d);
+    if (D.styleSel && D.styleSel.value !== st) D.styleSel.value = st;
+    if (D.styleRange) D.styleRange.value = String(Math.round(s * 100));
+    if (D.styleVal) D.styleVal.textContent = Math.round(s * 100) + '%';
+    if (D.styleBar) D.styleBar.setAttribute('data-style', st);
+  }
+  function refreshStyleUI() {
+    renderStyleDefs();
+    applyStyleToArtboard();
+    applyNodeStyleFilters();
+    syncStyleControls();
+  }
+  // 换画风：只刷新 defs / 纹理 / filter，不重建节点 DOM（回放中的逐笔不受影响）
+  function setDocStyle(style) {
+    var d = cur();
+    var st = STYLE_IDS.indexOf(String(style)) >= 0 ? String(style) : 'plain';
+    if (st === docStyle(d) && d.style) return;
+    pushUndo();
+    S.styleSnap = null;
+    d.style = st;
+    if (d.styleStrength == null || d.styleStrength === '') d.styleStrength = 0.6;
+    markDirty();
+    refreshStyleUI();
+  }
+  function setDocStyleStrength(v, commit) {
+    var d = cur();
+    var s = clamp(num(v, 60) / 100, 0, 1);
+    var curS = docStyleStrength(d);
+    if (Math.abs(s - curS) < 0.0005 && d.styleStrength != null) { syncStyleControls(); if (commit) commitStyleStrength(); return; }
+    if (!S.styleSnap) S.styleSnap = JSON.stringify(S.doc);
+    d.style = docStyle(d);
+    d.styleStrength = Math.round(s * 100) / 100;
+    markDirty();
+    refreshStyleUI();
+    if (commit) commitStyleStrength();
+  }
+  function commitStyleStrength() {
+    if (!S.styleSnap) return;
+    var snap = S.styleSnap; S.styleSnap = null;
+    if (snap === JSON.stringify(S.doc)) return;
+    S.undo.push(snap);
+    if (S.undo.length > UNDO_MAX) S.undo.shift();
+    S.redo.length = 0;
+  }
+
   function lineSvg(n) {
     var pts = (n.points && n.points.length >= 2) ? n.points : [[n.x, n.y], [n.x + n.w, n.y + n.h]];
     var pstr = pts.map(function (p) {
@@ -420,6 +743,7 @@
     var html = (d.nodes || []).map(nodeHtml).join('');
     D.nodesEl.innerHTML = html;
     applyWorld();
+    applyNodeStyleFilters();
   }
 
   function selBoxRect(nodes) {
@@ -613,6 +937,23 @@
         }).join('') + '</div></div>');
       html.push('</div>');
     }
+    // 节点级画风覆盖：跟随画布 / 指定画风 / plain 豁免 + 节点强度
+    var curStyleId = docStyle(cur());
+    var ownStyle = (n.style && STYLE_IDS.indexOf(String(n.style)) >= 0) ? String(n.style) : '';
+    var ownStrength = (ownStyle && n.styleStrength != null && n.styleStrength !== '') ? num(n.styleStrength, 0.6) : docStyleStrength(cur());
+    html.push('<div class="ds-prop-title">质感（画风）</div><div class="ds-prop-grid">');
+    html.push('<label class="ds-field ds-field-wide"><span>节点画风（留空 = 跟随画布）</span>' +
+      '<select class="ds-select" data-prop="style">' +
+      '<option value=""' + (ownStyle ? '' : ' selected') + '>跟随画布（' + esc(STYLE_META[curStyleId].label) + '）</option>' +
+      STYLE_IDS.map(function (k) {
+        return '<option value="' + k + '"' + (ownStyle === k ? ' selected' : '') + '>' + esc(STYLE_META[k].label) + '</option>';
+      }).join('') +
+      '</select></label>');
+    html.push('<label class="ds-field ds-field-wide"><span>质感强度（选了节点画风后生效）</span>' +
+      '<div class="ds-opacity-row"><input type="range" min="0" max="100" step="1" data-prop="styleStrengthPct" value="' +
+      Math.round(ownStrength * 100) + '"><span class="ds-opacity-val ds-style-strength-val">' +
+      Math.round(ownStrength * 100) + '%</span></div></label>');
+    html.push('</div>');
     html.push('<div class="ds-prop-title">操作</div>');
     html.push('<div class="ds-prop-grid">' +
       '<button type="button" class="ds-btn ds-btn-ghost" data-act="dup" title="Ctrl+D">复制</button>' +
@@ -692,12 +1033,24 @@
     else if (prop === 'fill' || prop === 'stroke' || prop === 'color') n[prop] = String(val || '');
     else if (prop === 'text') n.text = String(val == null ? '' : val);
     else if (prop === 'fontWeight') n.fontWeight = String(val || 'normal');
+    else if (prop === 'style') {
+      // 节点画风覆盖：'' = 跟随画布；'plain' = 该节点不要质感；其余 = dsfx-<style>-<nodeid>
+      n.style = STYLE_IDS.indexOf(String(val)) >= 0 ? String(val) : '';
+      if (!n.style) n.styleStrength = '';
+      else if (n.styleStrength == null || n.styleStrength === '') n.styleStrength = docStyleStrength(cur());
+    }
+    else if (prop === 'styleStrengthPct') {
+      n.styleStrength = clamp(num(val, 60) / 100, 0, 1);
+      var sv = q('.ds-style-strength-val', D.props);
+      if (sv) sv.textContent = Math.round(clamp(num(val, 60), 0, 100)) + '%';
+    }
     else return;
     begin();
     markDirty();
     renderNodes();
     renderSelBoxes();
     if (prop === 'name') renderLayers();
+    if (prop === 'style' || prop === 'styleStrengthPct') refreshStyleUI();
   }
 
   function renderStatus() {
@@ -731,6 +1084,7 @@
     renderProps();
     renderStatus();
     renderTools();
+    refreshStyleUI();
   }
 
   /* ========================================================== 撤销 / 重做 30 步 */
@@ -903,6 +1257,7 @@
 
   /* ================================================================== 拖拽 */
   function onStageDown(e) {
+    if (e.target.closest && e.target.closest('.ds-style-bar')) return;   // 画风浮条：别当画布按下去
     if (S.space || e.button === 1) {
       S.drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, px: S.panX, py: S.panY };
       applyWorld();
@@ -1173,6 +1528,7 @@
 
   /* ================================================================ 缩放平移 */
   function onWheel(e) {
+    if (e.target.closest && e.target.closest('.ds-style-bar')) return;   // 画风浮条上滚轮不缩放画布
     e.preventDefault();
     var r = D.stage.getBoundingClientRect();
     var mx = e.clientX - r.left, my = e.clientY - r.top;
@@ -1989,6 +2345,16 @@
         toast('已改名为「' + v + '」');
       }
     });
+    // 画风质感：下拉即时生效；强度滑杆 input 实时、change 落一步撤销
+    if (D.styleSel) D.styleSel.addEventListener('change', function () {
+      setDocStyle(D.styleSel.value);
+      var m = STYLE_META[docStyle(cur())];
+      if (m) toast('画风：' + m.label);
+    });
+    if (D.styleRange) {
+      D.styleRange.addEventListener('input', function () { setDocStyleStrength(D.styleRange.value, false); });
+      D.styleRange.addEventListener('change', function () { setDocStyleStrength(D.styleRange.value, true); });
+    }
     D.aiInput.addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); aiGenerate(); }
       e.stopPropagation();

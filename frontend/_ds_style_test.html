@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>设计台 · 画风测试台</title>
+<link rel="stylesheet" href="design_studio.css">
+<style>html,body{margin:0;padding:0;height:100%;background:#f4f6f5}
+#dbg{position:fixed;left:8px;bottom:8px;z-index:99999;max-width:96vw;max-height:30vh;overflow:hidden;background:#fffbe2;border:2px solid #c9a227;color:#111;font:13px/1.45 monospace;padding:6px 8px;white-space:pre-wrap;word-break:break-all}</style>
+<script>
+  // 测试台专用：把回放用的定时器压成 0，让回放瞬间结束，方便截图比对画风（不改产品代码）
+  (function () {
+    var _st = window.setTimeout;
+    window.setTimeout = function (fn, d) {
+      var delay = (d === 120 || d === 64 || d === 16) ? 0 : d;
+      return _st(fn, delay);
+    };
+  })();
+</script>
+</head>
+<body>
+<script src="design_studio.js"></script>
+<script>
+  window.onerror = function (m) { document.title = 'ERR ' + m; };
+  var want = (location.hash || '#plain').slice(1) || 'plain';
+  window.openDesignStudio();
+  var tries = 0;
+  var iv = setInterval(function () {
+    tries++;
+    var sel = document.querySelector('.ds-style-sel');
+    var nodes = document.querySelectorAll('.ds-node');
+    var hidden = document.querySelectorAll('.ds-node.ds-rp-hide').length;
+    var rp = document.querySelector('.ds-nodes.ds-rp-on');
+    if (sel && nodes.length && !rp && !hidden) {
+      clearInterval(iv);
+      sel.value = want;
+      sel.dispatchEvent(new Event('change'));
+      document.title = 'READY ' + want;
+      setTimeout(dump, 900);
+    } else if (tries > 250) { clearInterval(iv); document.title = 'TIMEOUT'; }
+  }, 20);
+  function dump() {
+    try {
+      var S = window.designStudio.state();
+      var d = S.doc || {};
+      var ab = document.querySelector('.ds-artboard');
+      var defs = document.getElementById('ds-style-defs');
+      var ids = defs ? Array.from(defs.querySelectorAll('filter')).map(function (f) { return f.id; }) : [];
+      var n0 = document.querySelector('.ds-node');
+      var cs = n0 ? getComputedStyle(n0).filter : '';
+      var pre = document.createElement('div');
+      pre.id = 'dbg';
+      pre.textContent = 'doc.style=' + d.style + ' strength=' + d.styleStrength +
+        ' | artboard data-style=' + (ab ? ab.getAttribute('data-style') : '--') +
+        ' | --ds-k=' + (ab ? ab.style.getPropertyValue('--ds-k') : '') +
+        '\nfilters(' + ids.length + '): ' + ids.join(',') +
+        '\nnode0.style.filter=' + (n0 ? n0.style.filter : '') +
+        '\ncomputed filter=' + cs +
+        '\nselect=' + (document.querySelector('.ds-style-sel') || {}).value +
+        ' | rp-on=' + !!document.querySelector('.ds-nodes.ds-rp-on') +
+        ' | err=' + (window.__lastErr || 'none');
+      document.body.appendChild(pre);
+    } catch (e) { document.title = 'DUMPERR ' + e.message; }
+  }
+</script>
+</body>
+</html>
