@@ -148,6 +148,14 @@ def norm_node(n, i=0):
         "strokeWidth": max(0.0, _clip(n.get("strokeWidth", 0), 0, 40, 0)),
         "radius": max(0.0, _clip(n.get("radius", 0), 0, 400, 0)),
         "opacity": _clip(n.get("opacity", 1), 0, 1, 1),
+        "lineStyle": str(n.get("lineStyle") or ""),
+        "dash": str(n.get("dash") or ""),
+        "linecap": str(n.get("linecap") or ""),
+        "linejoin": str(n.get("linejoin") or ""),
+        "rough": ("" if n.get("rough") in (None, "") else max(0.0, _clip(n.get("rough"), 0, 20, 0))),
+        "grad": str(n.get("grad") or ""),
+        "strokeOpacity": ("" if n.get("strokeOpacity") in (None, "") else _clip(n.get("strokeOpacity"), 0, 1, 1)),
+        "seed": int(_clip(n.get("seed", 7), 0, 999, 7)),
         "text": str(n.get("text") or ""),
         "fontSize": max(1.0, _clip(n.get("fontSize", 14), 1, 400, 14)),
         "fontWeight": str(n.get("fontWeight") or "normal"),
@@ -417,8 +425,58 @@ def _node_svg(n, pad=""):
         if not pts:
             pts = [[x, y], [x + w, y + h]]
         pstr = " ".join("%s,%s" % (p[0], p[1]) for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2)
-        out.append('%s<polyline points="%s" fill="none" stroke="%s" stroke-width="%s"%s/>'
-                   % (pad, pstr, stroke if stroke != "none" else "#2E7D5B", sw or 1, opa))
+        # 线型预设（与前端 LINE_PRESETS 同口径）：dash, cap, rough, alpha, wmul
+        _lp = {"solid": ("", "round", 0, 1.0, 1.0), "pencil": ("", "round", 2.2, 0.8, 0.9),
+               "ink": ("", "round", 0.7, 1.0, 1.0), "brush": ("", "round", 1.6, 0.95, 1.7),
+               "chalk": ("7 3", "round", 3.0, 0.78, 1.0), "marker": ("", "square", 0, 0.45, 2.4),
+               "dash": ("10 6", "butt", 0, 1.0, 1.0), "dot": ("1 7", "round", 0, 1.0, 1.0),
+               "dashdot": ("12 5 2 5", "butt", 0, 1.0, 1.0)}
+        _p = _lp.get(str(n.get("lineStyle") or "solid"), _lp["solid"])
+
+        def _f(v, d):
+            try:
+                return float(v) if v not in (None, "") else d
+            except Exception:
+                return d
+
+        _sw = max(0.5, _f(n.get("strokeWidth"), 2) * _p[4])
+        _dash = n.get("dash") if n.get("dash") not in (None, "") else _p[0]
+        _cap = n.get("linecap") or _p[1]
+        _join = n.get("linejoin") or "round"
+        _alpha = _p[3] * (_f(n.get("strokeOpacity"), 1) if n.get("strokeOpacity") is not None else 1)
+        _rough = _f(n.get("rough"), 0) if n.get("rough") not in (None, "") else _p[2]
+        _stroke = stroke if stroke != "none" else "#2E7D5B"
+        _uid = "l" + re.sub(r"[^A-Za-z0-9]", "", str(n.get("id") or ""))
+        _defs = ""
+        _bxs = [float(q[0]) for q in pts if isinstance(q, (list, tuple)) and len(q) >= 2] or [x]
+        _bys = [float(q[1]) for q in pts if isinstance(q, (list, tuple)) and len(q) >= 2] or [y]
+        _g = [s.strip() for s in str(n.get("grad") or "").split(",") if s.strip()]
+        if len(_g) >= 2:
+            _defs += ('<linearGradient id="%sg" gradientUnits="userSpaceOnUse" x1="%s" y1="%s" x2="%s" y2="%s">'
+                      '<stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient>'
+                      % (_uid, min(_bxs), min(_bys), max(_bxs), max(_bys), _esc(_g[0]), _esc(_g[1])))
+            _stroke = "url(#%sg)" % _uid
+        _flt = ""
+        if _rough > 0:
+            _bx = [float(q[0]) for q in pts if isinstance(q, (list, tuple)) and len(q) >= 2] or [x]
+            _by = [float(q[1]) for q in pts if isinstance(q, (list, tuple)) and len(q) >= 2] or [y]
+            _bw = max(1.0, max(_bx) - min(_bx)) + 28
+            _bh = max(1.0, max(_by) - min(_by)) + 28
+            _defs += ('<filter id="%sf" filterUnits="userSpaceOnUse" x="%s" y="%s" width="%s" height="%s">'
+                      '<feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="%s" result="t"/>'
+                      '<feDisplacementMap in="SourceGraphic" in2="t" scale="%s" xChannelSelector="R" yChannelSelector="G"/></filter>'
+                      % (_uid, min(_bx) - 14, min(_by) - 14, _bw, _bh, int(_f(n.get("seed"), 7)), _rough))
+            _flt = ' filter="url(#%sf)"' % _uid
+        _a = (' fill="none" stroke="%s" stroke-width="%s" stroke-linecap="%s" stroke-linejoin="%s"'
+              % (_stroke, _sw, _cap, _join))
+        if _dash:
+            _a += ' stroke-dasharray="%s"' % _esc(_dash)
+        if _alpha < 0.999:
+            _a += ' stroke-opacity="%.2f"' % _alpha
+        _a += _flt
+        if _defs:
+            out.append('%s<defs>%s</defs>' % (pad, _defs))
+        out.append('%s<polyline points="%s"%s%s/>' % (pad, pstr, _a, opa))
     elif t == "IMAGE":
         out.append('%s<rect x="%s" y="%s" width="%s" height="%s" fill="%s"%s%s/>'
                    % (pad, x, y, w, h, fill if fill != "none" else "#eef2ef", sattr, opa))

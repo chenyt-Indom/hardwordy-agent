@@ -302,10 +302,58 @@
       st.push('text-align:' + (n.align || 'left'));
     } else if (n.type !== 'LINE' && n.type !== 'POLYGON') {
       st.push('background:' + (n.fill && n.fill !== 'transparent' ? n.fill : 'transparent'));
-      if (n.radius) st.push('border-radius:' + n.radius + 'px');
+      if (n.type === 'ELLIPSE') st.push('border-radius:50%');
+      else if (n.radius) st.push('border-radius:' + n.radius + 'px');
       if (n.stroke && n.strokeWidth) st.push('border:' + n.strokeWidth + 'px solid ' + n.stroke);
     }
     return st.join(';');
+  }
+
+  var LINE_PRESETS = {
+    solid:   { label: '实线',   dash: '',         cap: 'round',  rough: 0,   alpha: 1,    wmul: 1 },
+    pencil:  { label: '铅笔',   dash: '',         cap: 'round',  rough: 2.2, alpha: 0.8,  wmul: 0.9 },
+    ink:     { label: '墨水',   dash: '',         cap: 'round',  rough: 0.7, alpha: 1,    wmul: 1 },
+    brush:   { label: '毛笔',   dash: '',         cap: 'round',  rough: 1.6, alpha: 0.95, wmul: 1.7 },
+    chalk:   { label: '粉笔',   dash: '7 3',      cap: 'round',  rough: 3,   alpha: 0.78, wmul: 1 },
+    marker:  { label: '荧光笔', dash: '',         cap: 'square', rough: 0,   alpha: 0.45, wmul: 2.4 },
+    dash:    { label: '虚线',   dash: '10 6',     cap: 'butt',   rough: 0,   alpha: 1,    wmul: 1 },
+    dot:     { label: '点线',   dash: '1 7',      cap: 'round',  rough: 0,   alpha: 1,    wmul: 1 },
+    dashdot: { label: '点划线', dash: '12 5 2 5', cap: 'butt',   rough: 0,   alpha: 1,    wmul: 1 }
+  };
+  function linePreset(n) { return LINE_PRESETS[n.lineStyle] || LINE_PRESETS.solid; }
+
+  // 一条线的描边属性 + 需要的 defs（渐变 / 手绘抖动滤镜）——画布、导出 SVG、导出 HTML 三处共用
+  function linePaint(n, uid, box) {
+    var ps = linePreset(n);
+    var sw = Math.max(0.5, num(n.strokeWidth, 2) * (ps.wmul || 1));
+    var dash = (n.dash != null && n.dash !== '') ? String(n.dash) : (ps.dash || '');
+    var cap = n.linecap || ps.cap || 'round';
+    var join = n.linejoin || 'round';
+    var alpha = (ps.alpha != null ? ps.alpha : 1) * (n.strokeOpacity != null ? num(n.strokeOpacity, 1) : 1);
+    var rough = (n.rough != null && n.rough !== '') ? num(n.rough, 0) : (ps.rough || 0);
+    var stroke = esc(n.stroke || '#2E7D5B');
+    var defs = '';
+    var bx = box || { x: 0, y: 0, w: Math.max(1, num(n.w, 1)), h: Math.max(1, num(n.h, 1)) };
+    var g = String(n.grad || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    if (g.length >= 2) {
+      defs += '<defs><linearGradient id="' + uid + 'g" gradientUnits="userSpaceOnUse" x1="' + rnd(bx.x) + '" y1="' + rnd(bx.y) +
+        '" x2="' + rnd(bx.x + bx.w) + '" y2="' + rnd(bx.y + bx.h) + '">' +
+        '<stop offset="0" stop-color="' + esc(g[0]) + '"/><stop offset="1" stop-color="' + esc(g[1]) + '"/></linearGradient></defs>';
+      stroke = 'url(#' + uid + 'g)';
+    }
+    var flt = '';
+    if (rough > 0) {
+      defs += '<defs><filter id="' + uid + 'f" filterUnits="userSpaceOnUse" x="' + rnd(bx.x - 14) + '" y="' + rnd(bx.y - 14) +
+        '" width="' + rnd(bx.w + 28) + '" height="' + rnd(bx.h + 28) + '">' +
+        '<feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="' + (n.seed || 7) + '" result="t"/>' +
+        '<feDisplacementMap in="SourceGraphic" in2="t" scale="' + rough + '" xChannelSelector="R" yChannelSelector="G"/></filter></defs>';
+      flt = ' filter="url(#' + uid + 'f)"';
+    }
+    var a = ' fill="none" stroke="' + stroke + '" stroke-width="' + rnd(sw) + '"' +
+      ' stroke-linecap="' + cap + '" stroke-linejoin="' + join + '"' +
+      (dash ? ' stroke-dasharray="' + esc(dash) + '"' : '') +
+      (alpha < 0.999 ? ' stroke-opacity="' + rnd(alpha) + '"' : '') + flt;
+    return { a: a, defs: defs };
   }
 
   function lineSvg(n) {
@@ -314,9 +362,9 @@
       return rnd(num(p[0]) - num(n.x)) + ',' + rnd(num(p[1]) - num(n.y));
     }).join(' ');
     var w = Math.max(1, n.w), hh = Math.max(1, n.h);
-    return '<svg width="' + w + '" height="' + hh + '" viewBox="0 0 ' + w + ' ' + hh + '">' +
-      '<polyline points="' + pstr + '" fill="none" stroke="' + esc(n.stroke || '#2E7D5B') +
-      '" stroke-width="' + num(n.strokeWidth, 2) + '" stroke-linecap="round"/></svg>';
+    var lp = linePaint(n, 'l' + String(n.id || '0').replace(/[^A-Za-z0-9]/g, ''), { x: 0, y: 0, w: w, h: hh });
+    return '<svg width="' + w + '" height="' + hh + '" viewBox="0 0 ' + w + ' ' + hh + '" style="overflow:visible">' +
+      lp.defs + '<polyline points="' + pstr + '"' + lp.a + '/></svg>';
   }
 
   function nodeInner(n) {
@@ -445,6 +493,14 @@
       '<input class="ds-input" type="number" step="' + (step || 1) + '" data-prop="' + prop + '" value="' + rnd(num(val)) + '"></label>';
   }
 
+  function fieldSelect(label, prop, val, presets) {
+    var opts = '';
+    Object.keys(presets).forEach(function (k) {
+      opts += '<option value="' + k + '"' + (k === val ? ' selected' : '') + '>' + presets[k].label + '</option>';
+    });
+    return '<label class="ds-field"><span>' + label + '</span><select class="ds-select" data-prop="' + prop + '">' + opts + '</select></label>';
+  }
+
   function colorRow(label, prop, val) {
     var v = /^#[0-9a-fA-F]{6}$/.test(String(val || '')) ? val : '#ffffff';
     return '<div class="ds-field ds-field-wide"><span>' + label + '</span>' +
@@ -530,6 +586,14 @@
     html.push(colorRow('描边', 'stroke', n.stroke));
     html.push(fieldNum('描边宽', 'strokeWidth', n.strokeWidth, 0.5) + fieldNum('圆角', 'radius', n.radius));
     html.push('</div>');
+
+    if (n.type === 'LINE') {
+      var lps = LINE_PRESETS[n.lineStyle || 'solid'] || LINE_PRESETS.solid;
+      html.push('<div class="ds-prop-title">线条</div><div class="ds-prop-grid">');
+      html.push(fieldSelect('线型', 'lineStyle', n.lineStyle || 'solid', LINE_PRESETS));
+      html.push(fieldNum('手绘抖动', 'rough', (n.rough != null && n.rough !== '') ? n.rough : (lps.rough || 0), 0.5));
+      html.push('</div>');
+    }
 
     if (n.type === 'TEXT') {
       html.push('<div class="ds-prop-title">文字</div><div class="ds-prop-grid">');
@@ -619,6 +683,10 @@
       if (ov) ov.textContent = Math.round(clamp(num(val, 100), 0, 100)) + '%';
     }
     else if (prop === 'strokeWidth') n.strokeWidth = Math.max(0, num(val, 0));
+    else if (prop === 'lineStyle') { n.lineStyle = String(val || 'solid'); n.rough = null; }
+    else if (prop === 'rough') n.rough = Math.max(0, num(val, 0));
+    else if (prop === 'dash') n.dash = String(val || '');
+    else if (prop === 'linecap') n.linecap = String(val || 'round');
     else if (prop === 'radius') n.radius = Math.max(0, num(val, 0));
     else if (prop === 'fontSize') n.fontSize = Math.max(1, num(val, 14));
     else if (prop === 'fill' || prop === 'stroke' || prop === 'color') n[prop] = String(val || '');
@@ -1360,8 +1428,13 @@
           '" fill="' + esc(n.color || '#1f2a24') + '"' + op + '>' + esc(n.text || '') + '</text>');
       } else if (n.type === 'LINE') {
         var pts = (n.points && n.points.length >= 2) ? n.points : [[n.x, n.y], [n.x + n.w, n.y + n.h]];
-        out.push('<polyline points="' + pts.map(function (p) { return p[0] + ',' + p[1]; }).join(' ') +
-          '" fill="none" stroke="' + esc(n.stroke || '#2E7D5B') + '" stroke-width="' + (n.strokeWidth || 1) + '"' + op + '/>');
+        var lpxs = pts.map(function (q) { return num(q[0]); }), lpxy = pts.map(function (q) { return num(q[1]); });
+        var lpxb = { x: Math.min.apply(null, lpxs), y: Math.min.apply(null, lpxy),
+                     w: Math.max(1, Math.max.apply(null, lpxs) - Math.min.apply(null, lpxs)),
+                     h: Math.max(1, Math.max.apply(null, lpxy) - Math.min.apply(null, lpxy)) };
+        var lpx = linePaint(n, 'x' + String(n.id || Math.random().toString(36).slice(2)).replace(/[^A-Za-z0-9]/g, ''), lpxb);
+        if (lpx.defs) out.push(lpx.defs);
+        out.push('<polyline points="' + pts.map(function (p) { return p[0] + ',' + p[1]; }).join(' ') + '"' + lpx.a + op + '/>');
       } else if (n.type === 'POLYGON') {
         var ppts = polyPoints(n);
         out.push('<polygon points="' + ppts.map(function (q) { return q[0] + ',' + q[1]; }).join(' ') +
@@ -1389,7 +1462,7 @@
           'px;font-weight:' + (n.fontWeight || 'normal') + ';justify-content:' + ({ center: 'center', right: 'flex-end' }[n.align] || 'flex-start') +
           '">' + esc(n.text || '') + '</div>');
       } else if (n.type === 'LINE') {
-        html.push('  <div class="ds-node" style="' + pos + ';border-top:' + (n.strokeWidth || 1) + 'px solid ' + (n.stroke || '#2E7D5B') + '"></div>');
+        html.push('  <div class="ds-node" style="' + pos + '">' + lineSvg(n) + '</div>');
       } else if (n.type === 'ELLIPSE') {
         html.push('  <div class="ds-node" style="' + pos + ';background:' + (n.fill || 'transparent') + ';border-radius:50%"></div>');
       } else if (n.type === 'POLYGON') {
@@ -2027,7 +2100,12 @@
 
   function rpStep() {
     if (!RP.on || RP.paused) return;
-    if (RP.idx >= RP.total) { RP.paused = true; rpSyncBar(); return; }
+    if (RP.idx >= RP.total) {
+      RP.paused = true; RP.on = false;
+      rpClearEls();          // 回放完毕：清掉描边动画的内联 dasharray，恢复原本线型（虚线/点线等）
+      rpSyncBar();
+      return;
+    }
     rpShow(RP.els[RP.idx]);
     RP.idx++;
     rpSyncBar();
