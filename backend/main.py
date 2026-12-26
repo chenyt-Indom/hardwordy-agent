@@ -21222,4 +21222,11 @@ def job_zip(job: str):
                         media_type="application/zip")
 
 
+# ---- 设计台 Design Studio（2026-12-26）：全部路由 /api/design/ 前缀 ----
+try:
+    from . import design_studio as _design_studio
+    _design_studio.register(app)
+except Exception as _ds_err:  # 设计台挂载失败不许拖垮主服务，但要把原因打出来
+    print("[design_studio] 路由注册失败:", repr(_ds_err))
+
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

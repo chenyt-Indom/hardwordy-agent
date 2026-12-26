@@ -1235,3 +1235,14 @@ python test_loop.py
 | [`docs/阅读攻略.pdf`](docs/阅读攻略.pdf) | **速查版**（5 页）：3 天路线 + 行号锚点，适合已读完新手版后回查 |
 | [`docker/使用说明.md`](docker/使用说明.md) | Docker 部署、显卡适配、离线包说明 |
 | [`docker/从镜像仓库部署.md`](docker/从镜像仓库部署.md) | 只拿镜像地址时的部署方式 |
+
+
+---
+
+## 设计台 Design Studio（新功能）
+
+- **是什么**：内嵌在 Hardwordy 里的画布式设计工具（类 ardot），前端入口 `window.openDesignStudio()`，后端全部走 `/api/design/` 前缀。
+- **文件**：`backend/design_studio.py`（路由 / 存储 / SVG 导出 / 版本快照 ≤20 版）、`backend/design_ai.py`（AI 生成、转 HTML+CSS、配色、自动排版、8 套模板）、`frontend/design_studio.js` + `design_studio.css`。
+- **AI 桥接**：`design_studio` 通过 `_ai_call` 以「限时调用 + 结果缓存 + 自动降级」的方式调 `design_ai`，LLM 超时 / 524 / 异常时自动回落本地规则引擎，接口始终 200。
+- **环境变量**：`DESIGN_AI_TIMEOUT`（秒，默认 `1.5`；`<=0` 关闭 AI 桥接、全走本地实现）。示例见根目录 [`.env.example`](.env.example)（已标注默认值与作用）。
+- **详细说明**：见 [`交付说明_设计台AI桥接_20261226.md`](交付说明_设计台AI桥接_20261226.md)；唯一验收脚本为 `backend/_feature_tests/test_design_studio_20261226.py`（当前 PASS=69 FAIL=0）。

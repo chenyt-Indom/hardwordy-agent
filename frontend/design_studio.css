@@ -179,12 +179,13 @@
 }
 .ds-sec-head .ds-count { font-weight: 500; color: var(--ds-muted); font-size: 11px; }
 
-.ds-tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 8px; flex: 0 0 auto; }
+.ds-tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 8px; flex: 0 0 auto; }
 .ds-tool {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   height: 46px; border: 1px solid var(--ds-line); border-radius: 7px; background: #fff;
   color: var(--ds-ink-2); font-size: 10.5px; cursor: pointer; user-select: none;
   transition: background-color .12s, border-color .12s, color .12s;
+  white-space: nowrap; overflow: hidden;
 }
 .ds-tool:hover { background: var(--ds-accent-soft); border-color: var(--ds-accent-soft2); color: var(--ds-accent-strong); }
 .ds-tool.ds-tool-on { background: var(--ds-accent-soft); border-color: var(--ds-accent); color: var(--ds-accent-strong); font-weight: 600; }
@@ -342,6 +343,11 @@
 }
 .ds-prop-title:first-child { margin-top: 0; padding-top: 0; border-top: none; }
 .ds-prop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; }
+.ds-prop-grid + .ds-field { margin-top: 8px; }
+.ds-hint-foot {
+  flex: 0 0 auto; padding: 8px 10px; border-top: 1px solid var(--ds-line-soft);
+  background: var(--ds-panel-2); font-size: 11px; line-height: 1.7; color: var(--ds-muted);
+}
 .ds-prop-grid.ds-prop-grid-3 { grid-template-columns: 1fr 1fr 1fr; }
 .ds-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .ds-field.ds-field-wide { grid-column: 1 / -1; }
@@ -471,3 +477,15 @@
   .ds-right { flex-basis: 236px; width: 236px; }
   .ds-brand-sub { display: none; }
 }
+
+
+/* ---------------------------------------------------------------------------
+   补：JS 侧用到的少量辅助类（2026-12-26 · 中层领导·2组）
+   原 111 个 .ds-* 清单之外的 5 个 DOM 类 + html.ds-open 滚动锁
+   --------------------------------------------------------------------------- */
+html.ds-open, html.ds-open body { overflow: hidden !important; }
+.ds-foot-info { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ds-modal-title { flex: 1; min-width: 0; letter-spacing: .3px; }
+.ds-prop-count { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--ds-muted); }
+.ds-snap-btn.ds-btn-on { background: var(--ds-accent); color: #fff; border-color: var(--ds-accent); }
+.ds-snap-btn:not(.ds-btn-on) { opacity: .72; }
