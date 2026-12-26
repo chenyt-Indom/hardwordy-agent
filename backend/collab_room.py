@@ -1339,6 +1339,10 @@ def session_reset() -> list:
             _write_gen(room_gen() + 1)
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 写世代号失败", exc_info=True)
+    try:
+        clear_stale_groups()            # ★ 2026-12-26：新一轮 —— 旧分组归属全清
+    except Exception:                                       # noqa: BLE001
+        logger.debug("session_reset 清旧分组失败", exc_info=True)
     return items
 
 
@@ -1366,6 +1370,50 @@ def drop_stale_reviewers(keep_names=None) -> list:
         with _ACTIVE_LOCK:
             _save_active([n for n in act if n not in stale])
     return stale
+
+
+def clear_stale_groups(keep_names=None) -> int:
+    """★ 2026-12-26（用户报「往返交通」混进本组）：把**上一轮遗留的分组归属**清掉。
+
+    根因：roster 里的 group / lead 是上一轮建组时写下的，跨轮一直留着；而建组总是从
+    G1 重新编号 → 昨天的 G1 组员（甲·往返交通 / 乙·市内交通 / 丙·古迹门票）会被
+    今天的 G1 组（同名「中层领导·1组」）当成自家人。
+
+    做法：roster 里 gen != 本轮 gen 的（或没 gen 的）成员 → group / lead 清空、
+    tier=="lead" 降回 "member"；keep_names 里的（本轮在岗的）不动。
+    返回清掉的条数。
+    """
+    try:
+        cur = int(room_gen())
+    except Exception:                                       # noqa: BLE001
+        return 0
+    keep = {str(x).strip() for x in (keep_names or []) if str(x or "").strip()}
+    n = 0
+    try:
+        with _ROSTER_LOCK:
+            allm = roster()
+            for x in allm:
+                nm = str(x.get("name") or "").strip()
+                if not nm or nm == "主智能体" or nm in keep:
+                    continue
+                try:
+                    g = int(x.get("gen") or 0)
+                except Exception:                           # noqa: BLE001
+                    g = 0
+                if g == cur:
+                    continue
+                if (str(x.get("group") or "").strip() or str(x.get("lead") or "").strip()
+                        or str(x.get("tier") or "") == "lead"):
+                    x["group"] = ""
+                    x["lead"] = ""
+                    if str(x.get("tier") or "") == "lead":
+                        x["tier"] = "member"
+                    n += 1
+            if n:
+                _save_roster(allm[-120:])
+    except Exception:                                       # noqa: BLE001
+        logger.debug("clear_stale_groups 失败", exc_info=True)
+    return n
 
 
 def prune_active(text: str) -> dict:
@@ -1423,9 +1471,20 @@ def prune_active(text: str) -> dict:
                 for x in allm:
                     if str(x.get("name") or "") in kept:
                         x["gen"] = room_gen()
+                        # ★ 2026-12-26：换新任务 = 分组重建 —— 上一轮的 group / lead 一律清掉
+                        #   （否则昨天的 G1 组员会被今天的 G1 组当成自家人）
+                        if str(x.get("name") or "") != "主智能体":
+                            x["group"] = ""
+                            x["lead"] = ""
+                            if str(x.get("tier") or "") == "lead":
+                                x["tier"] = "member"
                 _save_roster(allm[-120:])
         except Exception:                                   # noqa: BLE001
             logger.debug("collab_room 更新留下员工 gen 失败", exc_info=True)
+    try:
+        clear_stale_groups(kept)        # 没留用的员工：上一轮的分组归属也清掉
+    except Exception:                                       # noqa: BLE001
+        logger.debug("prune_active 清旧分组失败", exc_info=True)
     return {"kept": kept, "dropped": dropped, "active": items}
 
 

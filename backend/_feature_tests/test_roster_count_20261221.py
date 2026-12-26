@@ -55,8 +55,11 @@ check("① 清单写「共 5 位」", "共 5 位" in brief, brief[:80])
 check("① 清单里每一位 team 成员都在（名字原样、不多不少）",
       all(n in brief for n in team) and brief.count("—— 角色：") == 5, brief[:200])
 check("① 主智能体角色=协调员（与 team() 一致）", "1) 主智能体 —— 角色：协调员" in brief, brief[:120])
+_b0 = cr.active_brief()
+# ★ 2026-12-26：每行新增了「上级 主智能体」字段（分组调度），文本里出现「主智能体」三个字是正常的 ——
+#   原断言按字面查「主智能体 not in」会误判。改成查「默认清单里没有主智能体这一条」。
 check("① 默认 active_brief() 仍是「只列子智能体」4 位（原有口径不变）",
-      "共 4 位" in cr.active_brief() and "主智能体" not in cr.active_brief(), cr.active_brief()[:80])
+      "共 4 位" in _b0 and "1) 主智能体" not in _b0 and "5) 主智能体" not in _b0, _b0[:80])
 
 _m = read("backend/main.py")
 check("② 对话路径传 include_main=True", "_rb0 = _cr_room.active_brief(include_main=True)" in _m)

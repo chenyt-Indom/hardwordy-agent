@@ -95,9 +95,12 @@ check("④ 有 _teamPull 拉同一份 /api/sandbox/room",
 
 # ---------------- ⑤ 自动派生的质检 / 监督要进在岗名单
 _sa = read("backend/subagent.py")
-blk = re.search(r"_auto_gs = list\(_RVG\) if review_on else \[\]\n\s*_auto_gs \+= list\(_QCG\)([\s\S]{0,900})", _sa)
+# ★ 2026-12-26：实现已从「_auto_gs = list(_RVG) ... += list(_QCG)」改成 for 循环逐个 append
+#   （监督员 / 质检员各自要挂 targets），旧正则失配 → 改成定位 _auto_gs 块再查 add_active 调用。
+_i = _sa.find("_auto_gs = []")
+blk = _sa[_i:_i + 2600] if _i >= 0 else ""
 check("⑤ spawn 时把 监督员 / 质检员 一并 add_active",
-      blk is not None and "add_active(_an, gen=run_gen)" in blk.group(1), bool(blk))
+      bool(blk) and "add_active(_an, gen=run_gen)" in blk, bool(blk))
 
 print("\n=== 结果：通过 %d / 失败 %d ===" % (sum(1 for x in _R if x), sum(1 for x in _R if not x)))
 sys.exit(0 if all(_R) else 1)

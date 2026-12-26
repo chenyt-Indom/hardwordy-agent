@@ -43,7 +43,9 @@ def test_active_brief_matches_active_exactly():
     assert "共 2 位" in brief, brief
     for nm in ("查价格", "写方案"):
         assert nm in brief, brief
-    assert "主智能体" not in brief, "清单只列子智能体，不该混进主智能体"
+    # ★ 2026-12-26：每行新增「上级 主智能体」字段 → 字面查「主智能体」会误判；
+    #   改为查「清单里没有主智能体这一条」（带序号的条目）。
+    assert "1) 主智能体" not in brief and "3) 主智能体" not in brief, "清单只列子智能体，不该混进主智能体"
     # 在岗名单是空的 → 明确说 0 位（不能凭空列人）
     reset_files()
     b0 = collab_room.active_brief()

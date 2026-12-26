@@ -164,11 +164,22 @@ def auto_wrap_leads(specs, size="medium"):
         for i, sp in enumerate(specs):
             buckets[min(g - 1, i * g // n)].append(sp)
         out = []
+        # ★ 2026-12-26（用户报「往返交通」混进本组）：建组前先把上一轮遗留的分组归属清掉
+        #   （旧组员不得混进本轮同号组）；组号用 next_group_gid 顺延，不再每轮从 G1 重来。
+        try:
+            from . import collab_room as _cr_g
+            if hasattr(_cr_g, "clear_stale_groups"):
+                _cr_g.clear_stale_groups()
+        except Exception:                       # noqa: BLE001
+            pass
+        _used_gid = set()
         for k, bk in enumerate(buckets):
             if not bk:
                 continue
-            gid = "G%d" % (k + 1)
-            nm = "中层领导·%d组" % (k + 1)
+            gid = next_group_gid(_used_gid)
+            _used_gid.add(gid)
+            _num = re.sub(r"\D", "", gid) or str(k + 1)
+            nm = "中层领导·%s组" % _num
             lines = []
             for j, sp in enumerate(bk, 1):
                 body = str(sp.get("task") or "").strip()
@@ -255,16 +266,40 @@ def roster_entry_of(name: str) -> dict:
 
 
 def lead_group_members(lead_name: str, group: str = "") -> list:
-    """中层领导手下**本组组员**的名字（roster 里 group==本组 且 lead==该领导，排除领导自己）。"""
+    """中层领导手下**本组组员**的名字。
+
+    ★ 2026-12-26（用户报「往返交通」混进本组）：只认**本轮 gen** 且**在岗**的成员 ——
+    名册里 group / lead 是上一轮建组写下的，光按这两个字段筛会把昨天同名组（G1）的
+    旧组员（甲·往返交通 / 乙·市内交通 / 丙·古迹门票）当成今天的本组组员。
+    """
     try:
         from . import collab_room as _cr
         g = str(group or "").strip()
+        try:
+            cur_gen = int(_cr.room_gen())
+        except Exception:                   # noqa: BLE001
+            cur_gen = None
+        try:
+            act = set(_cr.active_members() or [])
+        except Exception:                   # noqa: BLE001
+            act = set()
         out = []
         for m in (_cr.roster() or []):
             nm = str(m.get("name") or "")
-            if (nm and nm != lead_name and str(m.get("group") or "").strip() == g
-                    and str(m.get("lead") or "") == lead_name):
-                out.append(nm)
+            if not nm or nm == lead_name:
+                continue
+            if str(m.get("group") or "").strip() != g or str(m.get("lead") or "") != lead_name:
+                continue
+            mg = m.get("gen")
+            if cur_gen is not None and mg is not None:
+                try:
+                    if int(mg) != cur_gen:
+                        continue            # 上一轮的组员 → 不算本轮本组
+                except Exception:           # noqa: BLE001
+                    pass
+            if act and nm not in act:
+                continue                    # 不在本轮在岗名单 → 不算
+            out.append(nm)
         return out
     except Exception:                       # noqa: BLE001
         logger.debug("lead_group_members 失败", exc_info=True)
@@ -3473,7 +3508,14 @@ def _run_impl(arguments, context, ui_events=None) -> str:
                     _sp["deps"] = [_rename.get(str(x), x) for x in _d]
         return _out, _merged
 
-    _dd_specs, _dd_n = _dedupe_specs(specs)
+    # ⚠️ _dedupe_specs 会**就地改写** spec 的 task / deliverable → 先浅拷贝一份再给它算，
+    #    否则「放弃合并」时原 specs 里的 task 已被拼接污染（test_cancel_on_prune ⑤ 就是这么挂的）。
+    _dd_specs, _dd_n = _dedupe_specs([dict(_sp) for _sp in specs])
+    # ★ 2026-12-26：去重**不能把条数压到 1** —— 原本 2 条同岗位任务被合并成 1 条后，
+    #   会撞上下面「≥2 条才允许派」的校验而整批被拒（test_cancel_on_prune ④/⑤ 就是这样挂的），
+    #   而且撤下其中一位的取消语义也无从谈起。合并后不足 2 条 → 放弃合并，保持并行。
+    if _dd_n and len(_dd_specs) < 2:
+        _dd_specs, _dd_n = specs, 0
     _dedupe_note = ""
     if _dd_n:
         specs = _dd_specs
@@ -3491,6 +3533,33 @@ def _run_impl(arguments, context, ui_events=None) -> str:
     #   add_work 会在 arguments 里塞内部开关 "_allow_single": True 放行单人；
     #   spawn_subagents 本身的「≥2」限制**不动**（它没有这个开关，照样被拦）。
     # ★ 2026-12-23（分组调度）：中层领导可以只派 1 个组员（绕开「≥2」限制）
+    # ★ 2026-12-26：复读旧派活的拦截要放在「≥2 条」校验**之前** ——
+    #   否则旧派活（同岗合并后只剩 1 条）会先被「只给了 1 个子任务」拦下，报错文不对题。
+    try:
+        from . import collab_room as _cr_rp0
+        _by0 = {str(m.get("name") or ""): m for m in _cr_rp0.roster() if m.get("name")}
+
+        def _body_of0(s):
+            t = str(s or "").strip()
+            if t.startswith("【所有子任务共同约束"):
+                i = t.find("\n\n")
+                if i > 0:
+                    return t[i + 2:].strip()
+            return t
+
+        _rep0 = []
+        for sp in specs:
+            _old0 = _body_of0((_by0.get(sp["name"]) or {}).get("task"))
+            _new0 = _body_of0(sp.get("task"))
+            if _cr_rp0.is_cancelled(sp["name"]) and _old0 and _new0 and _old0[:60] == _new0[:60]:
+                _rep0.append(sp["name"])
+        if _rep0 and len(_rep0) == len(specs):
+            return ("[spawn_subagents] 拦下：这批 %s 全是上一轮**已被撤下**的旧员工，任务文本也和旧的"
+                    "一字不差 —— 这是复读旧派活，不是本轮的新分工。请按本轮任务重新想：要不要派人、"
+                    "派谁、各自的 task / deliverable 重新写。" % "、".join(_rep0))
+    except Exception:                                       # noqa: BLE001
+        logger.debug("subagent 复读旧派活预检失败", exc_info=True)
+
     if len(specs) < 2 and not bool(args.get("_allow_single")) and not _lead:
         return ("[spawn_subagents] 只给了 %d 个子任务 —— 单个任务没有并行收益，不要派子智能体。\n"
                 "请主智能体**自己直接调用工具**完成这件事。\n"
