@@ -1630,28 +1630,9 @@
     }
   }
 
-  function liveAppend(n) {
-    if (!D.nodesEl) return;
-    var tmp = document.createElement('div');
-    tmp.innerHTML = nodeHtml(n);
-    var el = tmp.firstElementChild;
-    if (!el) return;
-    D.nodesEl.appendChild(el);
-    el.classList.add('ds-live-in');
-    var pl = q('polyline', el);
-    if (pl && pl.getTotalLength) {
-      try {
-        var len = pl.getTotalLength();
-        if (len > 0) {
-          pl.style.strokeDasharray = len + ' ' + len;
-          pl.style.strokeDashoffset = len;
-          void pl.getBoundingClientRect();
-          pl.style.transition = 'stroke-dashoffset 300ms linear';
-          pl.style.strokeDashoffset = '0';
-        }
-      } catch (err) { /* 算不出长度就直接显示 */ }
-    }
-  }
+  /* 旧版单节点 liveAppend(n) 已删除：同作用域下方还有同名 liveAppend(nodes) 吃数组（后声明覆盖前者），
+     留着只会让 aiGenerate 里的 liveAppend(nd) 调到数组版报 nodes.filter is not a function（被流式 try 吞掉 → 逐笔动画不出来）。
+     统一走 liveAppend([node]) 的数组版：去重 + 写回 S.doc.nodes + 逐笔动画。 */
 
   function aiStreamGenerate(prompt, w, h, onEv) {
     return fetch(API + '/ai/generate/stream', {
@@ -1694,9 +1675,8 @@
       if (!ev || !ev.type) return;
       if (ev.type === 'node' && ev.node) {
         var nd = normalizeNode(ev.node);
-        S.doc.nodes.push(nd);
         got++; LV.got = got;
-        liveAppend(nd);
+        liveAppend([nd]);   // 数组版 liveAppend 自己 push 进 S.doc.nodes + 逐笔动画（别再手动 push，会重复）
         if (LV.bar) { var c = q('.ds-rp-count', LV.bar); if (c) c.textContent = '第 ' + got + ' 笔'; }
       } else if (ev.type === 'done') {
         done = true;
@@ -1976,6 +1956,7 @@
     D.root.style.display = 'none';
     renderAll();
     bindGlobalKey();
+    liveAllWatch();   // 全站直播：AI 新建文档/落笔时自动跳转并逐笔显示
   }
 
   window.openDesignStudio = function () {
@@ -2089,7 +2070,7 @@
 
   function liveWatch(id) {
     if (!id || typeof EventSource === 'undefined') return;
-    if (LIVE.es && LIVE.doc === id) return;
+    if (LIVE.es && LIVE.doc === id && LIVE.es.readyState !== 2) return;   // 连接已关（readyState=2）就重建
     liveStop();
     LIVE.doc = id;
     try {
@@ -2100,6 +2081,84 @@
       try { ev = JSON.parse(m.data); } catch (e2) { return; }
       if (ev && ev.type === 'nodes' && ev.nodes && ev.nodes.length) liveAppend(ev.nodes);
     };
+  }
+
+  /* ---------- 全站直播：AI 新建文档 → 画布自动跳过去（空白），然后逐笔长出来 ---------- */
+  var LIVE_ALL = { es: null, jumping: '', created: {}, pending: {}, notified: {} };
+
+  function liveAllWatch() {
+    if (typeof EventSource === 'undefined') return;
+    if (LIVE_ALL.es && LIVE_ALL.es.readyState !== 2) return;   // 连接活着（0 连接中 / 1 已连）就复用；已关（2）就重建
+    if (LIVE_ALL.es) { try { LIVE_ALL.es.close(); } catch (e0) { /* 已关闭 */ } LIVE_ALL.es = null; }
+    try { LIVE_ALL.es = new EventSource(API + '/live'); }
+    catch (e) { LIVE_ALL.es = null; return; }
+    LIVE_ALL.es.onerror = function () {
+      // EventSource 自己会在 0/1 之间重连；只有彻底 CLOSED（2）才需要我们 3 秒后重建
+      if (LIVE_ALL.es && LIVE_ALL.es.readyState === 2) setTimeout(liveAllWatch, 3000);
+    };
+    LIVE_ALL.es.onmessage = function (m) {
+      var ev = null;
+      try { ev = JSON.parse(m.data); } catch (e2) { return; }
+      if (!ev || !ev.type) return;
+      if (ev.type === 'doc_created' && ev.doc_id) {
+        LIVE_ALL.created[ev.doc_id] = 1;
+        liveAllJump(ev.doc_id, ev.name);
+      } else if (ev.type === 'nodes' && ev.doc_id) {
+        if (S.doc && S.doc.id === ev.doc_id) liveAppend(ev.nodes || []);
+        else if (LIVE_ALL.created[ev.doc_id]) {
+          // 跳转在途（apiGetDoc 还没回来）时先把这几笔攒着，setDoc 完再补 —— 不攒就永久漏笔
+          if (LIVE_ALL.jumping === ev.doc_id && ev.nodes && ev.nodes.length) {
+            var _buf = (LIVE_ALL.pending[ev.doc_id] || []).concat(ev.nodes);
+            LIVE_ALL.pending[ev.doc_id] = _buf.length > 500 ? _buf.slice(-500) : _buf;   // 上限 500 笔，防跳转卡死时无限堆积
+          }
+          liveAllJump(ev.doc_id, '');
+        }
+      } else if (ev.type === 'doc_saved' && ev.doc_id) {
+        // 自己刚保存的那一版（version 一致）不用再拉一遍，免得把选中状态冲掉
+        if (S.doc && S.doc.id === ev.doc_id && !S.dirty && ev.version !== S.doc.version) liveAllReload(ev.doc_id);
+      } else if (ev.type === 'doc_deleted' && ev.doc_id) {
+        delete LIVE_ALL.pending[ev.doc_id]; delete LIVE_ALL.created[ev.doc_id]; delete LIVE_ALL.notified[ev.doc_id];
+        if (S.doc && S.doc.id === ev.doc_id) toast('当前文档已被删除', 'warn');
+      }
+    };
+  }
+
+  function liveAllJump(id, name) {
+    if (!id) return;
+    if (S.doc && S.doc.id === id) return;
+    if (LIVE_ALL.jumping === id) return;
+    if (S.dirty) {
+      // 同一份新文档只提醒一次：不然 AI 每落一笔都会再弹一条（67 笔 = 67 条刷屏）
+      if (!LIVE_ALL.notified[id]) { LIVE_ALL.notified[id] = 1; toast('AI 新建了「' + (name || id) + '」，你有未保存的改动，保存后再打开', 'warn'); }
+      return;
+    }
+    LIVE_ALL.jumping = id;
+    // 兜底：15 秒还没跳成（接口卡死/挂了）就清掉缓冲、解除占用 —— 下一个 nodes 事件还能再试一次，也不会无限堆积
+    setTimeout(function () {
+      if (LIVE_ALL.jumping === id) { LIVE_ALL.jumping = ''; delete LIVE_ALL.pending[id]; }
+    }, 15000);
+    apiGetDoc(id).then(function (d) {
+      LIVE_ALL.jumping = '';
+      if (!d) { delete LIVE_ALL.pending[id]; return; }
+      if (S.doc && S.doc.id === d.id) { liveAllFlush(id); return; }
+      setDoc(d, { replay: false });   // 空白画布：不回放，等直播一笔一笔来
+      liveAllFlush(id);                // 补上跳转在途时攒下的那几笔（liveAppend 按 id 去重，不会重复）
+      toast('已自动切到：' + (d.name || d.id));
+    }).catch(function () { LIVE_ALL.jumping = ''; delete LIVE_ALL.pending[id]; });
+  }
+
+  function liveAllFlush(id) {
+    var pnd = LIVE_ALL.pending[id];
+    if (!pnd || !pnd.length) return;
+    delete LIVE_ALL.pending[id];
+    liveAppend(pnd);
+  }
+
+  function liveAllReload(id) {
+    apiGetDoc(id).then(function (d) {
+      if (!d || !S.doc || S.doc.id !== id || S.dirty) return;
+      setDoc(d, { replay: false });
+    }).catch(function () { /* 拉不到就下次再说 */ });
   }
 
   function drawIn(el) {
@@ -2123,6 +2182,8 @@
     el.style.opacity = '1';
   }
 
+  var _liveToastAt = 0;
+
   function liveAppend(nodes) {
     if (!S.doc || !D.nodesEl) return;
     var have = {};
@@ -2133,9 +2194,14 @@
     S.doc.nodes = (S.doc.nodes || []).concat(fresh);
     D.nodesEl.insertAdjacentHTML('beforeend', fresh.map(nodeHtml).join(''));
     var els = qa('.ds-node', D.nodesEl).slice(-fresh.length);
-    els.forEach(function (el) { drawIn(el); });
+    els.forEach(function (el) { el.classList.add('ds-live-in'); drawIn(el); });
     renderStatus();
-    toast('直播落笔 +' + fresh.length + ' 笔（共 ' + S.doc.nodes.length + '）');
+    // toast 节流：逐笔 0.09s 一笔时不能每笔都弹（67 笔会刷屏 7 秒），最多 1.2 秒一条
+    var _now = Date.now();
+    if (_now - _liveToastAt > 1200) {
+      _liveToastAt = _now;
+      toast('直播落笔 +' + fresh.length + ' 笔（共 ' + S.doc.nodes.length + '）');
+    }
   }
 
   function startReplay() {

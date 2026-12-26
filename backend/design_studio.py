@@ -278,6 +278,9 @@ def design_create_doc(body: dict = Body(default=None)):
     doc["version"] = 1
     _write_doc(doc)
     _snapshot(doc)
+    # 全站直播：设计台前端收到后立刻跳转到这份新文档（空白画布），再看它一笔一笔长出来
+    live_pub_all({"type": "doc_created", "doc_id": doc["id"], "name": doc.get("name") or "",
+                  "width": doc.get("width"), "height": doc.get("height")})
     return _ok(doc=doc, id=doc["id"], version=doc["version"])
 
 
@@ -306,6 +309,9 @@ def design_save_doc(doc_id: str, body: dict = Body(default=None)):
     new["created"] = old.get("created") or new["created"]
     _write_doc(new)
     _snapshot(new)
+    # 整份保存也要直播：别的窗口 / AI 用 PUT 改了这份文档，正在看它的浏览器立刻刷新
+    live_pub_all({"type": "doc_saved", "doc_id": new["id"], "version": new.get("version")})
+    _live_pub(new["id"], {"type": "doc_saved", "doc_id": new["id"], "version": new.get("version")})
     return _ok(doc=new, id=new["id"], version=new["version"])
 
 
@@ -328,6 +334,7 @@ def design_delete_doc(doc_id: str):
             os.rmdir(hd)
         except OSError:  # noqa: BLE001
             pass
+    live_pub_all({"type": "doc_deleted", "doc_id": did})
     return _ok(deleted=did)
 
 
@@ -354,6 +361,7 @@ def design_batch_nodes(doc_id: str, body: dict = Body(default=None)):
     _write_doc(doc)
     _snapshot(doc)
     _live_pub(doc_id, {"type": "nodes", "nodes": added})  # 直播：正在看这份文档的浏览器立刻收到
+    live_pub_all({"type": "nodes", "doc_id": doc_id, "nodes": added})  # 全站频道：没开着这份文档也能自动跳过来
     return _ok(doc=doc, added=added, count=len(added), version=doc["version"])
 
 
@@ -972,8 +980,20 @@ import queue as _queue
 import threading as _threading
 
 _LIVE_SUBS = {}
+_LIVE_ALL = []          # 全站直播订阅：新建文档 / 任意文档落笔都推 → 设计台自动跳转并直播
 _LIVE_LOCK = _threading.Lock()
 _DRAW_LOCK = _threading.Lock()
+
+
+def live_pub_all(ev):
+    """把事件推给所有全站订阅者（没有订阅者就静默跳过）。"""
+    with _LIVE_LOCK:
+        subs = list(_LIVE_ALL)
+    for q in subs:
+        try:
+            q.put_nowait(ev)
+        except _queue.Full:
+            continue
 
 
 def _live_pub(doc_id, ev):
@@ -1013,6 +1033,37 @@ def design_live_stream(doc_id: str):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def design_live_all():
+    """SSE（全站频道）：新建文档 / 任意文档落笔 / 文档被替换 都推给设计台前端。
+
+    事件：{"type":"doc_created","doc_id":..,"name":..,"width":..,"height":..}
+          {"type":"nodes","doc_id":..,"nodes":[...]}
+          {"type":"doc_saved","doc_id":..,"version":..}
+          {"type":"doc_deleted","doc_id":..}
+    """
+    from fastapi.responses import StreamingResponse
+
+    def gen():
+        q = _queue.Queue(maxsize=2000)
+        with _LIVE_LOCK:
+            _LIVE_ALL.append(q)
+        try:
+            yield _sse_line({"type": "hello", "scope": "all"})
+            while True:
+                try:
+                    ev = q.get(timeout=12)
+                    yield _sse_line(ev)
+                except _queue.Empty:
+                    yield ": ping\n\n"
+        finally:
+            with _LIVE_LOCK:
+                if q in _LIVE_ALL:
+                    _LIVE_ALL.remove(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 def design_draw_live(doc_id: str, body: dict = Body(default=None)):
     """直播落笔：一次调用给全部节点，服务端按 pace 秒/笔逐笔写入并广播（前端就一笔一笔画出来）。"""
     doc = _load_doc(doc_id)
@@ -1044,6 +1095,7 @@ def design_draw_live(doc_id: str, body: dict = Body(default=None)):
                 d["updated"] = _now()
                 _write_doc(d)
                 _live_pub(doc_id, {"type": "nodes", "nodes": [node]})
+                live_pub_all({"type": "nodes", "doc_id": doc_id, "nodes": [node]})
                 if pace > 0:
                     time.sleep(pace)
             d = _load_doc(doc_id)
@@ -1078,6 +1130,7 @@ def register(app):
     app.add_api_route("/api/design/docs/{doc_id}", design_delete_doc, methods=["DELETE"])
     app.add_api_route("/api/design/docs/{doc_id}/nodes/batch", design_batch_nodes, methods=["POST"])
     app.add_api_route("/api/design/docs/{doc_id}/live", design_live_stream, methods=["GET"])
+    app.add_api_route("/api/design/live", design_live_all, methods=["GET"])
     app.add_api_route("/api/design/docs/{doc_id}/draw", design_draw_live, methods=["POST"])
     app.add_api_route("/api/design/docs/{doc_id}/export/svg", design_export_svg, methods=["GET"])
     app.add_api_route("/api/design/docs/{doc_id}/export/code", design_export_code, methods=["GET"])
