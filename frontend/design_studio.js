@@ -1437,7 +1437,7 @@
   }
 
   /* ================================================================ 文档操作 */
-  function setDoc(doc) {
+  function setDoc(doc, opts) {
     S.doc = doc || blankDoc();
     S.sel = [];
     S.undo = [];
@@ -1446,6 +1446,11 @@
     S.clip = S.clip || null;
     renderAll();
     zoomFit();
+    // 打开文档后：① 订阅实时落笔（别人/AI 正在画就能直播看到）② 自动一笔一笔勾勒，不直接甩成品
+    if (S.doc && S.doc.id) liveWatch(S.doc.id);
+    if ((!opts || opts.replay !== false) && (S.doc.nodes || []).length) {
+      setTimeout(function () { startReplay(); }, 120);
+    }
   }
 
   function doNewDoc() {
@@ -2074,6 +2079,65 @@
     RP.bar = bar;
   }
 
+  /* ---------- 直播：订阅文档的实时落笔（SSE），收到一笔就画一笔 ---------- */
+  var LIVE = { es: null, doc: '' };
+
+  function liveStop() {
+    if (LIVE.es) { try { LIVE.es.close(); } catch (e) { /* 已关闭 */ } }
+    LIVE.es = null; LIVE.doc = '';
+  }
+
+  function liveWatch(id) {
+    if (!id || typeof EventSource === 'undefined') return;
+    if (LIVE.es && LIVE.doc === id) return;
+    liveStop();
+    LIVE.doc = id;
+    try {
+      LIVE.es = new EventSource(API + '/docs/' + encodeURIComponent(id) + '/live');
+    } catch (e) { LIVE.es = null; return; }
+    LIVE.es.onmessage = function (m) {
+      var ev = null;
+      try { ev = JSON.parse(m.data); } catch (e2) { return; }
+      if (ev && ev.type === 'nodes' && ev.nodes && ev.nodes.length) liveAppend(ev.nodes);
+    };
+  }
+
+  function drawIn(el) {
+    var pl = q('polyline', el) || q('line', el);
+    if (pl && pl.getTotalLength) {
+      try {
+        var len = pl.getTotalLength();
+        if (len > 0) {
+          pl.style.strokeDasharray = len + ' ' + len;
+          pl.style.strokeDashoffset = len;
+          void pl.getBoundingClientRect();
+          pl.style.transition = 'stroke-dashoffset 320ms linear';
+          pl.style.strokeDashoffset = '0';
+          return;
+        }
+      } catch (err) { /* 算不出长度就直接显示 */ }
+    }
+    el.style.opacity = '0';
+    void el.getBoundingClientRect();
+    el.style.transition = 'opacity 240ms ease';
+    el.style.opacity = '1';
+  }
+
+  function liveAppend(nodes) {
+    if (!S.doc || !D.nodesEl) return;
+    var have = {};
+    (S.doc.nodes || []).forEach(function (n) { have[n.id] = 1; });
+    var fresh = (nodes || []).filter(function (n) { return n && n.id && !have[n.id]; });
+    if (!fresh.length) return;
+    if (RP.on) rpStop();
+    S.doc.nodes = (S.doc.nodes || []).concat(fresh);
+    D.nodesEl.insertAdjacentHTML('beforeend', fresh.map(nodeHtml).join(''));
+    var els = qa('.ds-node', D.nodesEl).slice(-fresh.length);
+    els.forEach(function (el) { drawIn(el); });
+    renderStatus();
+    toast('直播落笔 +' + fresh.length + ' 笔（共 ' + S.doc.nodes.length + '）');
+  }
+
   function startReplay() {
     rpStop();
     var els = qa('.ds-node', D.nodesEl);
@@ -2116,8 +2180,11 @@
 
   // 深链：地址带 #design 时自动打开设计台（方便直接分享/收藏入口）
   function openFromHash() {
-    if ((window.location.hash || '').toLowerCase().indexOf('#design') === 0) {
+    var h = window.location.hash || '';
+    if (h.toLowerCase().indexOf('#design') === 0) {
       window.openDesignStudio();
+      var m = /[?&]doc=([^&]+)/.exec(h);
+      if (m) openDocById(decodeURIComponent(m[1]));
     }
   }
   if (document.readyState === 'loading') {
