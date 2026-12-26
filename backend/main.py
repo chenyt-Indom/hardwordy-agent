@@ -1444,6 +1444,56 @@ def _looks_unfinished(text: str) -> bool:
     return False
 
 
+# ★★ 2026-12-26（用户要求）：收尾闸②——「有未完成项不许收工」的信号表。
+#   背景：16:22 那一轮模型答复完却没有真正收工（还留着没收尾的事，后面又跑了 6 轮工具），
+#   用户看到的像"没结束"；这一闸专门拦住「话里还留着没做完的事」却要走 break 的情况。
+#   ---- 未完成信号（可枚举，只认这两类**明确**信号：宁可漏一次，也不误杀正常答复）----
+#   S1 text       ：最终答复里出现 _TODO_SIGNAL_WORDS 之一（明确没做完的表述）
+#   S2 tool_error ：上一轮工具有 [工具执行失败] 的结果，且答复里没提到失败/报错（=报错没交代）
+_TODO_SIGNAL_WORDS = (
+    "待办", "待完成", "未完成", "还没做", "还没跑", "尚未",
+    "下一步", "接下来我", "我接下来", "接下来还要", "接下来继续",
+    "还需要", "还需", "有待", "TODO", "todo",
+    "稍后再", "稍后补", "后面再补", "随后补", "再补一下",
+)
+# 答复里出现这些词 = 模型已经**交代过**工具失败，不算「报错未解决」
+_TODO_ERROR_ACK_WORDS = (
+    "失败", "报错", "出错", "错误", "无法", "没能", "抱歉", "没成功",
+)
+
+
+def _todo_pending_signals(text: str, last_round_err: int = 0) -> list:
+    """返回「未完成项」信号列表（空列表 = 可以收工）。
+
+    信号一 ``text:词A,词B`` ：最终答复里出现 _TODO_SIGNAL_WORDS 的未完成表述；
+    信号二 ``tool_error:N``  ：上一轮工具有 N 个 [工具执行失败]，且答复没交代过失败。
+    """
+    s = str(text or "")
+    out = []
+    hits = [w for w in _TODO_SIGNAL_WORDS if w in s]
+    if hits:
+        out.append("text:" + ",".join(hits[:3]))
+    n_err = int(last_round_err or 0)
+    if n_err > 0 and not any(w in s for w in _TODO_ERROR_ACK_WORDS):
+        out.append("tool_error:%d" % n_err)
+    return out
+
+
+def _todo_gate_should_fire(gate_done: bool, round_no: int, max_rounds: int,
+                           text: str, last_round_err: int = 0):
+    """收尾闸②的判定：返回 (是否拦住这一轮收工, 信号列表)。
+
+    三个条件**全部**满足才拦（缺一放行）：
+      ① 还没拦过（整次生成只拦一次：_todo_gate_done，防死循环）
+      ② 后面还有轮次可用：round_no + 1 < max_rounds
+      ③ 命中至少一个「未完成」信号（见 _todo_pending_signals）
+    """
+    if gate_done or int(round_no) + 1 >= int(max_rounds):
+        return False, []
+    sig = _todo_pending_signals(text, last_round_err)
+    return (bool(sig), sig)
+
+
 def _est_tokens(text) -> int:
     """粗略估算 token 数：中文约 1.2 字/token，其余约 3.5 字符/token。
 
@@ -2115,6 +2165,35 @@ def _chat_finished() -> None:
     global _chat_busy
     with _busy_lock:
         _chat_busy -= 1
+
+
+# ★★ 2026-12-26（用户要求）：收尾闸①——重启前等本轮收尾。
+#   16:22:14 那次「立即重启」把 16:20 那轮**正在等模型返回**的回复掐断了，
+#   用户看到的就是「问完没有结束、还要手动终止」。
+#   所以点重启时若还有聊天在跑（_chat_busy > 0），先等它收尾：最多等 RESTART_GATE_WAIT_S 秒，
+#   每 RESTART_GATE_POLL_S 秒看一眼；超时就不重启（端点返回 error，让用户稍等几秒再点）。
+#   阈值的唯一来源就是下面这两个常量（测试里直接改它们，不必真等 120 秒）。
+RESTART_GATE_WAIT_S = 120.0    # 重启前最多等多少秒
+RESTART_GATE_POLL_S = 0.5      # 每多久看一次 _chat_busy
+
+
+def _wait_chat_idle_for_restart(timeout_s: float = None,
+                                poll_s: float = None):
+    """收尾闸①：等 _chat_busy 归零。返回 (是否已空闲, 已等秒数, 当前 _chat_busy)。
+
+    只读全局计数（_chat_started / _chat_finished 维护），不改任何状态。
+    调用方是 /api/selfdev/apply_restart（sync def，跑在 FastAPI 线程池里），
+    用 time.sleep 等，不卡事件循环。timeout_s / poll_s 不给就用上面两个常量。
+    """
+    if timeout_s is None:
+        timeout_s = RESTART_GATE_WAIT_S
+    if poll_s is None:
+        poll_s = RESTART_GATE_POLL_S
+    waited = 0.0
+    while _chat_busy > 0 and waited < timeout_s:
+        time.sleep(poll_s)
+        waited += poll_s
+    return (_chat_busy <= 0, waited, _chat_busy)
 
 
 def _settle_after_turn() -> None:
@@ -10193,6 +10272,9 @@ async def chat(req: ChatRequest,
         # ★ 2026-12-25（用户要求）：主智能体单独完成路径的终检状态
         _gate_products: list = []    # 本轮产出（工具名, 结果摘要）
         _final_gate_done = False     # 终检只跑一次，避免死循环
+        # ★★ 2026-12-26（用户要求）：收尾闸②——「有未完成项不许收工」的一次性开关 + 上一轮工具失败计数
+        _todo_gate_done = False      # 催办闸只拦一次，避免死循环
+        _last_round_err = 0          # 上一轮工具里 [工具执行失败] 的个数（每轮跑工具前清零）
         for _round in range(_max_rounds):
             # ★★ 每轮开头先看有没有被终止。用户点终止时后台可能正卡在工具里，
             #   工具一跑完就会走到这里；不检查的话它还会再调一次模型、再跑一轮工具。
@@ -10869,9 +10951,36 @@ async def chat(req: ChatRequest,
                             "请立刻用工具把问题改掉（改文件 / 重新生成），改完再回答用户。"
                             % (_gi or "终检未通过"))})
                         continue
+                # ★★ 2026-12-26（用户要求）：收尾闸②——「有未完成项不许收工」。
+                #   16:22 那轮：模型答复完却还留着没做完的事（后面又跑了 6 轮工具）。
+                #   在 break 之前判一次：首次命中「未完成」信号 → 不 break，催办一轮；
+                #   整次生成只拦一次（_todo_gate_done），信号表见 _todo_pending_signals。
+                _fire, _todo_sig = _todo_gate_should_fire(
+                    _todo_gate_done, _round, _max_rounds,
+                    round_msg["content"], _last_round_err)
+                if _fire:
+                    _todo_gate_done = True       # 一次性：下一轮就算还命中也不再拦（防死循环）
+                    logger.warning("[todo-gate] 第 %d 轮要收工但命中未完成信号 %s → 不 break，催办一轮",
+                                   _round, _todo_sig)
+                    if len(final_text) > _round_text0:
+                        final_text = final_text[:_round_text0]
+                        yield json.dumps({"message": {"content_reset": True}},
+                                         ensure_ascii=False) + "\n"
+                    yield json.dumps({"note": (
+                        "还有没做完的事（%s），我先接着做完再交差。" % "、".join(_todo_sig))},
+                        ensure_ascii=False) + "\n"
+                    working.append({"role": "user", "content": (
+                        "（系统提示）收尾闸：你刚才的答复里还有**未完成项**（%s）。"
+                        "现在**不许收工**——立刻调用工具把它们做完再回答用户；"
+                        "如果其实已经全部做完，就把「已完成 + 证据（文件/命令输出）」说清楚，"
+                        "不要留下「待办 / 下一步 / 还需要 / 我接下来」这类没收尾的表述。"
+                        % "、".join(_todo_sig))})
+                    continue
                 break  # 本轮无工具调用，得到最终答复
 
             # ---------- 执行工具（Agent loop）----------
+            # ★★ 2026-12-26：新一轮工具开始 → 清掉上一轮留下的失败计数（收尾闸②的信号 S2 用）
+            _last_round_err = 0
             # 1) 把 assistant 的 tool_calls 加入工作序列
             #    文本协议下**不能**带 tool_calls 字段 —— 它本来就没按原生格式调用，
             #    塞进去会让对话模板对不上（那是原生通道的结构）。
@@ -11063,6 +11172,9 @@ async def chat(req: ChatRequest,
             _round_cards = []
             for _idx, name, result, ev in sorted(gathered, key=lambda x: x[0]):
                 used_tools.add(name)
+                # ★★ 2026-12-26：本轮有工具执行失败 → 计数（收尾闸②的信号 S2：报错没交代就不许收工）
+                if str(result).startswith("[工具执行失败]"):
+                    _last_round_err += 1
                 # ★ 2026-12-25：记下本轮产出（给「主智能体单独完成」的终检闸门用）
                 if (name in _MAIN_GATE_PRODUCT_TOOLS
                         or name in _MAIN_GATE_WRITE_TOOLS
@@ -12121,6 +12233,17 @@ def selfdev_apply_restart(body: dict = None):
     if not v.get("ok"):
         return {"ok": False, "error": v.get("error") or v.get("msg")
                 or ("导入自检没通过：%s" % str(v)[:200])}
+    # ★★ 2026-12-26（用户要求）：收尾闸①——重启前等本轮收尾（见 _wait_chat_idle_for_restart）。
+    #   还有回复在跑（_chat_busy > 0）就先等它收尾：最多 120 秒，每 0.5 秒看一次；
+    #   超时**不重启**（先别清 pending），让用户稍等几秒再点 —— 免得又掐断半截回复。
+    #   ⚠️ 本端点 sync def → 跑在 FastAPI 线程池里，time.sleep 不会卡事件循环。
+    _idle, _waited, _busy = _wait_chat_idle_for_restart()
+    if not _idle:
+        logger.warning("[restart-gate] 等了 %.1f 秒，_chat_busy=%d 还没归零 → 不重启",
+                       _waited, _busy)
+        return {"ok": False,
+                "error": "还有一轮回复正在收尾（_chat_busy=%d），请稍等几秒再点重启" % _busy}
+    logger.info("[restart-gate] 重启前等本轮收尾：等了 %.1f 秒（_chat_busy 已归零）", _waited)
     _pend.clear()
     return selfdev.restart()
 
