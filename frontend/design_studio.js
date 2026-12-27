@@ -2038,10 +2038,15 @@
     toast('已新建空白文档（记得点「保存」）');
   }
 
+  function syncHash(id) {   // 地址栏跟着当前文档走（刷新/收藏还在这份文档上），用 replaceState 不触发 hashchange
+    try { window.history.replaceState(null, '', '#design?doc=' + encodeURIComponent(id)); } catch (e) { /* 忽略：老浏览器没有 replaceState */ }
+  }
+
   function openDocById(id) {
     apiGetDoc(id).then(function (d) {
       if (!d) { toast('没找到这份文档', 'warn'); return; }
       setDoc(d);
+      syncHash(d.id);
       toast('已打开：' + (d.name || d.id));
     }).catch(function (e) { toast('打开失败：' + e.message, 'warn'); });
   }
@@ -2688,7 +2693,10 @@
     LIVE.es.onmessage = function (m) {
       var ev = null;
       try { ev = JSON.parse(m.data); } catch (e2) { return; }
-      if (ev && ev.type === 'nodes' && ev.nodes && ev.nodes.length) liveAppend(ev.nodes);
+      if (!ev || !ev.type) return;
+      if (ev.type === 'nodes' && ev.nodes && ev.nodes.length) liveAppend(ev.nodes);
+      else if (ev.type === 'patch') livePatch(ev);
+      else if (ev.type === 'doc_saved' && S.doc && ev.version && ev.version !== S.doc.version && !S.dirty) liveAllReload(S.doc.id);
     };
   }
 
@@ -2722,9 +2730,17 @@
           }
           liveAllJump(ev.doc_id, '');
         }
+      } else if (ev.type === 'patch' && ev.doc_id) {
+        // 有人（AI / 另一个窗口）在改这份文档：正在看就就地打补丁，没在看就跳过去
+        if (S.doc && S.doc.id === ev.doc_id) livePatch(ev);
+        else liveAllJump(ev.doc_id, '');
       } else if (ev.type === 'doc_saved' && ev.doc_id) {
         // 自己刚保存的那一版（version 一致）不用再拉一遍，免得把选中状态冲掉
-        if (S.doc && S.doc.id === ev.doc_id && !S.dirty && ev.version !== S.doc.version) liveAllReload(ev.doc_id);
+        if (S.doc && S.doc.id === ev.doc_id) {
+          if (!S.dirty && ev.version !== S.doc.version) liveAllReload(ev.doc_id);
+        } else if (ev.src === 'disk') {
+          liveAllJump(ev.doc_id, '');   // 外部直接写盘（脚本改 JSON）也在改这份文档 → 直接跳过去
+        }
       } else if (ev.type === 'doc_deleted' && ev.doc_id) {
         delete LIVE_ALL.pending[ev.doc_id]; delete LIVE_ALL.created[ev.doc_id]; delete LIVE_ALL.notified[ev.doc_id];
         if (S.doc && S.doc.id === ev.doc_id) toast('当前文档已被删除', 'warn');
@@ -2751,6 +2767,7 @@
       if (!d) { delete LIVE_ALL.pending[id]; return; }
       if (S.doc && S.doc.id === d.id) { liveAllFlush(id); return; }
       setDoc(d, { replay: false });   // 空白画布：不回放，等直播一笔一笔来
+      syncHash(d.id);                 // 地址栏也切过去，刷新后还停在这份正在画的文档上
       liveAllFlush(id);                // 补上跳转在途时攒下的那几笔（liveAppend 按 id 去重，不会重复）
       toast('已自动切到：' + (d.name || d.id));
     }).catch(function () { LIVE_ALL.jumping = ''; delete LIVE_ALL.pending[id]; });
@@ -2793,6 +2810,31 @@
 
   var _liveToastAt = 0;
 
+  /* 收到 patch 增量：删 / 改 / 加就地打到画布上，不重载整份文档 */
+  function livePatch(ev) {
+    if (!S.doc || !D.nodesEl) return;
+    if (ev.version && S.doc.version === ev.version) return;   // 同一版会从「全站 + 本档」两条 SSE 各来一次，只应用一次
+    if (ev.big) { liveAllReload(S.doc.id); return; }        // 一次改太多就整份拉一遍
+    var added = ev.added || [], updated = ev.updated || [], deleted = ev.deleted || [];
+    if (!added.length && !updated.length && !deleted.length) return;
+    var _have = {};
+    (S.doc.nodes || []).forEach(function (n) { _have[n.id] = 1; });
+    added = added.filter(function (n) { return n && n.id && !_have[n.id]; });
+    if (RP.on) rpStop();
+    var ds = {}, us = {};
+    deleted.forEach(function (id) { ds[id] = 1; });
+    updated.forEach(function (n) { if (n && n.id) us[n.id] = n; });
+    var out = [];
+    (S.doc.nodes || []).forEach(function (n) {
+      if (ds[n.id]) return;
+      out.push(us[n.id] || n);
+    });
+    added.forEach(function (n) { if (n && n.id) out.push(n); });
+    S.doc.nodes = out;
+    if (ev.version) S.doc.version = ev.version;
+    if (typeof renderNodes === 'function') renderNodes();
+  }
+
   function liveAppend(nodes) {
     if (!S.doc || !D.nodesEl) return;
     var have = {};
@@ -2800,6 +2842,11 @@
     var fresh = (nodes || []).filter(function (n) { return n && n.id && !have[n.id]; });
     if (!fresh.length) return;
     if (RP.on) rpStop();
+    if (D.bulk && typeof renderNodes === 'function') {   // 大文档走 canvas 快渲染：加进节点表后整幅重画（比 DOM 追加快得多）
+      S.doc.nodes = (S.doc.nodes || []).concat(fresh);
+      renderNodes();
+      return;
+    }
     S.doc.nodes = (S.doc.nodes || []).concat(fresh);
     D.nodesEl.insertAdjacentHTML('beforeend', fresh.map(nodeHtml).join(''));
     var els = qa('.ds-node', D.nodesEl).slice(-fresh.length);

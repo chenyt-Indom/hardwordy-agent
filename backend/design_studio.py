@@ -250,6 +250,7 @@ def _load_doc(doc_id):
 
 def _write_doc(doc):
     _atomic_write(_doc_path(doc["id"]), json.dumps(doc, ensure_ascii=False, indent=1))
+    live_note_write(doc.get("id"))   # 自己写的盘先记签名，落盘监视线程不会重复播一遍
 
 
 def _prune_history(doc_id):
@@ -1451,6 +1452,80 @@ def _live_pub(doc_id, ev):
             continue  # 订阅者队列满了就丢这一条，不拖累其他订阅者
 
 
+# ---------------------------------------------------------------------------
+# 落盘监视：任何写盘路径（API / 脚本直写 JSON / 外部工具）都会触发直播
+# ---------------------------------------------------------------------------
+_LIVE_SEEN = {}          # doc_id -> (mtime_ns, size)
+_LIVE_WATCH_LOCK = _threading.Lock()
+_LIVE_WATCH_STARTED = [False]
+
+
+def _doc_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _doc_version(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return (json.load(f) or {}).get("version")
+    except Exception:
+        return None
+
+
+def live_note_write(doc_id):
+    """API 自己刚写完盘 → 记下签名，监视线程就不会把它当外部改动再播一次。"""
+    sig = _doc_sig(_doc_path(doc_id))
+    if sig:
+        _LIVE_SEEN[str(doc_id)] = sig
+
+
+def _live_scan_once():
+    if not os.path.isdir(DOCS_DIR):
+        return
+    for fn in os.listdir(DOCS_DIR):
+        if not fn.endswith(".json"):
+            continue
+        did = fn[:-5]
+        path = os.path.join(DOCS_DIR, fn)
+        sig = _doc_sig(path)
+        if not sig or _LIVE_SEEN.get(did) == sig:
+            continue
+        _LIVE_SEEN[did] = sig
+        ev = {"type": "doc_saved", "doc_id": did, "version": _doc_version(path), "src": "disk"}
+        live_pub_all(ev)
+        _live_pub(did, ev)
+
+
+def _live_watch_loop():
+    while True:
+        try:
+            _live_scan_once()
+        except Exception:
+            time.sleep(0.5)
+            continue
+        time.sleep(0.5)
+
+
+def live_watch_start():
+    with _LIVE_WATCH_LOCK:
+        if _LIVE_WATCH_STARTED[0]:
+            return
+        _LIVE_WATCH_STARTED[0] = True
+    if os.path.isdir(DOCS_DIR):
+        for fn in os.listdir(DOCS_DIR):
+            if fn.endswith(".json"):
+                _LIVE_SEEN[fn[:-5]] = _doc_sig(os.path.join(DOCS_DIR, fn))
+    t = _threading.Thread(target=_live_watch_loop, name="design-live-watch", daemon=True)
+    t.start()
+
+
+live_watch_start()      # 模块加载即开始盯盘（daemon 线程）
+
+
 def design_live_stream(doc_id: str):
     """SSE：订阅一份文档的实时落笔事件。事件 {"type":"nodes","nodes":[...]}。"""
     from fastapi.responses import StreamingResponse
@@ -1580,6 +1655,7 @@ def design_patch_doc(doc_id: str, body: dict = Body(default=None)):
     if not ops:
         return _err("ops 不能为空（支持 delete / erase / update / add）")
     nodes = list(doc.get("nodes") or [])
+    _before = {str(n.get("id")): n for n in nodes if isinstance(n, dict)}
     stat = {"deleted": 0, "updated": 0, "added": 0}
     for op in ops:
         if not isinstance(op, dict):
@@ -1636,6 +1712,17 @@ def design_patch_doc(doc_id: str, body: dict = Body(default=None)):
     doc["version"] = int(doc.get("version") or 1) + 1
     _write_doc(doc)
     _snapshot(doc)
+    # 增量事件：把这次改了哪些节点直接推给前端，前端就地打补丁，不用整份重载
+    _after = {str(n.get("id")): n for n in nodes if isinstance(n, dict)}
+    _added = [n for k, n in _after.items() if k not in _before]
+    _upd = [n for k, n in _after.items() if k in _before and n != _before.get(k)]
+    _del = [k for k in _before if k not in _after]
+    _big = len(_added) > 200
+    ev = {"type": "patch", "doc_id": doc["id"], "version": doc.get("version"),
+          "added": ([] if _big else _added), "updated": ([] if _big else _upd),
+          "deleted": _del, "big": _big}
+    live_pub_all(ev)
+    _live_pub(doc["id"], ev)
     live_pub_all({"type": "doc_saved", "doc_id": doc["id"], "version": doc.get("version")})
     _live_pub(doc["id"], {"type": "doc_saved", "doc_id": doc["id"], "version": doc.get("version")})
     return _ok(doc=doc, stats=stat, version=doc["version"], count=len(nodes))
