@@ -743,7 +743,38 @@
     if (!D.nodesEl) return;
     if (typeof RP !== 'undefined' && RP.on) rpStop();
     var d = cur();
-    var html = (d.nodes || []).map(nodeHtml).join('');
+    var all = d.nodes || [];
+    // 大文档（笔触很多）快速渲染：LINE 节点画到一张 canvas 上，其余节点照常走 DOM
+    if (all.length > 4000) {
+      var rest = all.filter(function (n) { return n.type !== 'LINE'; });
+      var lines = all.filter(function (n) { return n.type === 'LINE' && !n.hidden; });
+      D.nodesEl.innerHTML = rest.map(nodeHtml).join('') +
+        '<canvas id="dsBulkCanvas" style="position:absolute;left:0;top:0;pointer-events:none"></canvas>';
+      var cv = document.getElementById('dsBulkCanvas');
+      if (cv) {
+        var bw = Math.max(1, Math.round(d.width)), bh = Math.max(1, Math.round(d.height));
+        cv.width = bw; cv.height = bh; cv.style.width = bw + 'px'; cv.style.height = bh + 'px';
+        var ctx = cv.getContext('2d');
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        for (var i = 0; i < lines.length; i++) {
+          var n = lines[i];
+          var pts = (n.points && n.points.length >= 2) ? n.points : [[n.x, n.y], [n.x + n.w, n.y + n.h]];
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (var j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
+          ctx.strokeStyle = n.stroke || '#33302B';
+          ctx.globalAlpha = (n.strokeOpacity != null ? +n.strokeOpacity : 1) * (n.opacity != null ? +n.opacity : 1);
+          ctx.lineWidth = Math.max(0.4, +(n.strokeWidth || 1));
+          ctx.setLineDash(n.dash ? String(n.dash).split(/[ ,]+/).map(Number) : []);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1; ctx.setLineDash([]);
+      }
+      applyWorld();
+      applyNodeStyleFilters();
+      return;
+    }
+    var html = all.map(nodeHtml).join('');
     D.nodesEl.innerHTML = html;
     applyWorld();
     applyNodeStyleFilters();
@@ -802,7 +833,12 @@
       return;
     }
     var rows = [];
-    for (var i = ns.length - 1; i >= 0; i--) {
+    var cap = 200;
+    var stop = Math.max(0, ns.length - cap);
+    if (ns.length > cap) {
+      rows.push('<div class="ds-layer-empty">共 ' + ns.length + ' 个节点，只列出最后 ' + cap + ' 个</div>');
+    }
+    for (var i = ns.length - 1; i >= stop; i--) {
       var n = ns[i];
       var sel = S.sel.indexOf(n.id) >= 0;
       var cls = 'ds-layer' + (sel ? ' ds-layer-sel' : '') + (n.hidden ? ' ds-layer-hidden' : '');
