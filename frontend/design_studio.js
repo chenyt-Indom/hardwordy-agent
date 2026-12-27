@@ -2683,6 +2683,7 @@
   }
 
   function liveWatch(id) {
+    if (/[?&]nosse=1/.test(location.hash)) return;   // 调试/截图：URL 带 nosse=1 时不建 SSE 长连接
     if (!id || typeof EventSource === 'undefined') return;
     if (LIVE.es && LIVE.doc === id && LIVE.es.readyState !== 2) return;   // 连接已关（readyState=2）就重建
     liveStop();
@@ -2690,6 +2691,13 @@
     try {
       LIVE.es = new EventSource(API + '/docs/' + encodeURIComponent(id) + '/live');
     } catch (e) { LIVE.es = null; return; }
+    var es1 = LIVE.es;
+    es1.onerror = function () {
+      if (es1.readyState === 2) {            // 彻底断开 → 3 秒后按当前文档重建
+        if (LIVE.es === es1) LIVE.es = null;
+        setTimeout(function () { if (LIVE.doc === id) liveWatch(id); }, 3000);
+      }
+    };
     LIVE.es.onmessage = function (m) {
       var ev = null;
       try { ev = JSON.parse(m.data); } catch (e2) { return; }
@@ -2704,14 +2712,19 @@
   var LIVE_ALL = { es: null, jumping: '', created: {}, pending: {}, notified: {} };
 
   function liveAllWatch() {
+    if (/[?&]nosse=1/.test(location.hash)) return;   // 调试/截图：URL 带 nosse=1 时不建 SSE 长连接
     if (typeof EventSource === 'undefined') return;
     if (LIVE_ALL.es && LIVE_ALL.es.readyState !== 2) return;   // 连接活着（0 连接中 / 1 已连）就复用；已关（2）就重建
     if (LIVE_ALL.es) { try { LIVE_ALL.es.close(); } catch (e0) { /* 已关闭 */ } LIVE_ALL.es = null; }
     try { LIVE_ALL.es = new EventSource(API + '/live'); }
     catch (e) { LIVE_ALL.es = null; return; }
-    LIVE_ALL.es.onerror = function () {
+    var es0 = LIVE_ALL.es;
+    es0.onerror = function () {
       // EventSource 自己会在 0/1 之间重连；只有彻底 CLOSED（2）才需要我们 3 秒后重建
-      if (LIVE_ALL.es && LIVE_ALL.es.readyState === 2) setTimeout(liveAllWatch, 3000);
+      if (es0.readyState === 2) {
+        if (LIVE_ALL.es === es0) LIVE_ALL.es = null;   // 先置空：定时器触发时不再拿着旧对象重复 close/新建
+        setTimeout(liveAllWatch, 3000);
+      }
     };
     LIVE_ALL.es.onmessage = function (m) {
       var ev = null;

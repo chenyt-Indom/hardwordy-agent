@@ -199,6 +199,68 @@ def norm_node(n, i=0):
     }
 
 
+def _strokes_path(doc_id):
+    """被位图盖住的笔触存在 assets/<doc_id>_strokes.json（文档瘦身用）。"""
+    return os.path.join(ASSETS_DIR, _safe_id(doc_id) + "_strokes.json")
+
+
+def _load_strokes(doc_id):
+    """读回瘦身时存下的 LINE 笔触；没有就返回 []。"""
+    pth = _strokes_path(doc_id)
+    if not os.path.exists(pth):
+        return []
+    try:
+        raw = json.loads(open(pth, encoding="utf-8").read())
+    except (OSError, ValueError):
+        return []
+    if isinstance(raw, dict):
+        ns = raw.get("nodes")
+        return ns if isinstance(ns, list) else []
+    return raw if isinstance(raw, list) else []
+
+
+def _slim_covered_lines(doc):
+    """文档末尾有覆盖全画布的湿墨位图时，把它盖住的 LINE 笔触挪到 assets/<id>_strokes.json，
+    文档里只留纸底 + 位图（46MB → 2MB 量级）。笔触不丢：重渲染时 _ink_wet_png 会回读。"""
+    nodes = doc.get("nodes") or []
+    if len(nodes) < 600:
+        return doc
+    W = float(doc.get("width") or 0)
+    H = float(doc.get("height") or 0)
+    if W <= 0 or H <= 0:
+        return doc
+    img_i = -1
+    for i in range(len(nodes) - 1, -1, -1):
+        n = nodes[i]
+        if not isinstance(n, dict) or n.get("type") != "IMAGE":
+            continue
+        if "_ink_wet" not in str(n.get("src") or ""):
+            continue
+        try:
+            x = float(n.get("x") or 0)
+            y = float(n.get("y") or 0)
+            w = float(n.get("w") or 0)
+            h = float(n.get("h") or 0)
+        except (TypeError, ValueError):
+            continue
+        if w >= W * 0.95 and h >= H * 0.95 and x <= W * 0.05 and y <= H * 0.05:
+            img_i = i
+            break
+    if img_i < 0:
+        return doc
+    covered = [n for n in nodes[:img_i] if isinstance(n, dict) and n.get("type") == "LINE"]
+    if len(covered) < 500:
+        return doc
+    pth = _strokes_path(doc.get("id"))
+    try:
+        if not os.path.exists(pth):
+            _atomic_write(pth, json.dumps({"id": doc.get("id"), "width": W, "height": H, "nodes": covered}, ensure_ascii=False))
+    except OSError:
+        return doc
+    doc["nodes"] = [n for i, n in enumerate(nodes) if i >= img_i or not (isinstance(n, dict) and n.get("type") == "LINE")]
+    return doc
+
+
 def norm_doc(d, prev=None):
     d = d if isinstance(d, dict) else {}
     prev = prev if isinstance(prev, dict) else {}
@@ -212,7 +274,7 @@ def norm_doc(d, prev=None):
     _ss_raw = d.get("styleStrength")
     if _ss_raw in (None, ""):
         _ss_raw = prev.get("styleStrength")
-    return {
+    _out = {
         "id": doc_id,
         "name": str(d.get("name") or prev.get("name") or "未命名设计")[:80],
         "width": max(16.0, _clip(d.get("width", prev.get("width", 800)), 16, 20000, 800)),
@@ -225,6 +287,11 @@ def norm_doc(d, prev=None):
         "updated": now,
         "version": max(1, int(_num(d.get("version", prev.get("version", 1)), 1))),
     }
+    try:
+        _out = _slim_covered_lines(_out)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return _out
 
 
 # ---------------------------------------------------------------------------
@@ -1765,5 +1832,146 @@ def register(app):
     app.add_api_route("/api/design/ai/palette", ai_palette, methods=["POST"])
     app.add_api_route("/api/design/ai/auto-layout", ai_auto_layout, methods=["POST"])
     app.add_api_route("/api/design/templates", design_templates, methods=["GET"])
+    app.add_api_route("/api/design/docs/{doc_id}/ink_render", design_ink_render, methods=["POST"])
+    app.add_api_route("/api/design/asset/{name}", design_asset, methods=["GET"])
     app._design_studio_registered = True
     return app
+
+
+
+# ---------------------------------------------------------------------------
+# 水墨湿渲染（ink wet render）—— 位图节点
+#   POST /api/design/docs/{doc_id}/ink_render  body {strength, hide_lines}
+#        → 把文档的 LINE 笔触栅格化成墨度图 → 渗化 / 边缘积墨 / 纸纹颗粒 / 飞白
+#        → 存 PNG（data/design_studio/assets/）→ 插一个 IMAGE 节点（最上层）
+#   GET  /api/design/asset/{name}   → 取渲染出的位图
+# ---------------------------------------------------------------------------
+ASSETS_DIR = os.path.join(DATA_DIR, "assets")
+
+
+def _ink_wet_png(doc, strength=1.0):
+    """doc → PNG bytes（湿墨渲染）。strength 0.4~1.8 控制渗化范围。"""
+    import numpy as _np
+    import cv2 as _cv2
+
+    W = max(1, int(doc.get("width") or 900))
+    H = max(1, int(doc.get("height") or 600))
+    acc = _np.zeros((H, W), _np.float32)
+    _src_nodes = doc.get("nodes") or []
+    if not any(isinstance(n, dict) and n.get("type") == "LINE" for n in _src_nodes):
+        _src_nodes = _load_strokes(doc.get("id"))   # 文档已瘦身：笔触回读 assets/<id>_strokes.json
+    for n in _src_nodes:
+        if not isinstance(n, dict) or n.get("type") != "LINE":
+            continue
+        pts = n.get("points") or []
+        if len(pts) < 2:
+            continue
+        a = float(n.get("strokeOpacity") or 1.0) * float(n.get("opacity") or 1.0)
+        if a <= 0:
+            continue
+        w = float(n.get("strokeWidth") or 1.0)
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        x0 = max(0, int(min(xs) - w - 2))
+        x1 = min(W, int(max(xs) + w + 3))
+        y0 = max(0, int(min(ys) - w - 2))
+        y1 = min(H, int(max(ys) + w + 3))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        m = _np.zeros((y1 - y0, x1 - x0), _np.uint8)
+        arr = _np.array([[p[0] - x0, p[1] - y0] for p in pts], _np.int32).reshape(-1, 1, 2)
+        _cv2.polylines(m, [arr], False, 255, thickness=max(1, int(round(w))), lineType=_cv2.LINE_AA)
+        al = m.astype(_np.float32) / 255.0 * a
+        roi = acc[y0:y1, x0:x1]
+        roi[:] = 1.0 - (1.0 - roi) * (1.0 - al)
+
+    s = max(0.4, min(1.8, float(strength or 1.0)))
+    rng = _np.random.default_rng(7)
+    # 1 融线 + 多尺度渗化（水晕）
+    D1 = _cv2.GaussianBlur(acc, (0, 0), 1.4 * s)
+    D2 = D1.copy()
+    for sig, k in ((4, 0.85), (12, 0.55), (28, 0.30)):
+        D2 = _np.maximum(D2, _cv2.GaussianBlur(acc, (0, 0), sig * s) * k)
+    # 2 墨阶拉开
+    D3 = _np.clip((D2 - 0.10) * 1.35, 0, 1) ** 0.85
+    # 3 边缘积墨（水渍边）
+    edge = D3 - _cv2.GaussianBlur(D3, (0, 0), 2.5)
+    D4 = _np.clip(D3 + 0.7 * _np.clip(edge, 0, None), 0, 1)
+    # 4 纸纹颗粒
+    n1 = _cv2.GaussianBlur(rng.random((H, W)).astype(_np.float32), (0, 0), 1.2)
+    n2 = _cv2.GaussianBlur(rng.random((H, W)).astype(_np.float32), (0, 0), 6)
+    F = _np.clip(0.5 + 0.25 * ((n1 - n1.mean()) / (n1.std() + 1e-6) * 0.5
+                               + (n2 - n2.mean()) / (n2.std() + 1e-6) * 0.5), 0, 1)
+    D5 = D4 * (0.86 + 0.26 * F)
+    # 5 飞白
+    streak = _cv2.GaussianBlur(rng.random((H, W)).astype(_np.float32), (0, 0), 0.8)
+    streak = _np.clip((streak - streak.mean()) / (streak.std() + 1e-6) * 0.5 + 0.5, 0, 1)
+    D5 = _np.clip(D5 - 0.22 * streak * _np.clip(D5 - 0.45, 0, 1), 0, 0.90)
+    # 6 上色（纸 #F6F2E7 + 墨 #1B1D20）
+    paper = _np.array([0xF6, 0xF2, 0xE7], _np.float32)
+    ink = _np.array([0x1B, 0x1D, 0x20], _np.float32)
+    tex = (0.97 + 0.05 * F)[..., None]
+    out = paper[None, None, :] * tex * (1 - D5[..., None]) + ink[None, None, :] * D5[..., None]
+    img = _np.clip(out, 0, 255).astype(_np.uint8)
+    ok, buf = _cv2.imencode(".png", _cv2.cvtColor(img, _cv2.COLOR_RGB2BGR))
+    return buf.tobytes() if ok else b""
+
+
+def design_ink_render(doc_id: str, body: dict = Body(default=None)):
+    """把文档笔触做湿墨渲染，插一个 IMAGE 位图节点（最上层）；hide_lines=true 时把原 LINE 隐藏。"""
+    doc = _load_doc(doc_id)
+    if not doc:
+        return _err("文档不存在：%s" % doc_id, 404)
+    b = body or {}
+    strength = float(b.get("strength") or 1.0)
+    hide_lines = bool(b.get("hide_lines"))
+    png = _ink_wet_png(doc, strength)
+    if not png:
+        return _err("水墨渲染失败（文档里没有可渲染的 LINE 笔触）", 400)
+    os.makedirs(ASSETS_DIR, exist_ok=True)
+    name = "%s_ink_wet.png" % doc_id
+    with open(os.path.join(ASSETS_DIR, name), "wb") as f:
+        f.write(png)
+    nodes = list(doc.get("nodes") or [])
+    if hide_lines:
+        for n in nodes:
+            if isinstance(n, dict) and n.get("type") == "LINE":
+                n["hidden"] = True
+    exist = None
+    for n in nodes:
+        if isinstance(n, dict) and str(n.get("id") or "").startswith("inkwet_"):
+            exist = n
+            break
+    if exist is not None:
+        exist["src"] = "/api/design/asset/%s" % name
+        exist["w"] = doc.get("width") or 900
+        exist["h"] = doc.get("height") or 600
+        exist["hidden"] = False
+        nid = exist.get("id")
+    else:
+        nid = "inkwet_%s" % uuid.uuid4().hex[:8]
+        nodes.append(norm_node({
+            "id": nid, "type": "IMAGE", "name": "水墨 · 湿渲染",
+            "x": 0, "y": 0, "w": doc.get("width") or 900, "h": doc.get("height") or 600,
+            "src": "/api/design/asset/%s" % name,
+        }))
+    doc["nodes"] = nodes
+    doc["version"] = int(doc.get("version") or 1) + 1
+    _write_doc(doc)
+    _snapshot(doc)
+    ev = {"type": "doc_saved", "doc_id": doc["id"], "version": doc.get("version")}
+    live_pub_all(ev)
+    _live_pub(doc["id"], ev)
+    return _ok(version=doc["version"], node_id=nid, url="/api/design/asset/%s" % name,
+               asset=name, count=len(nodes), hidden_lines=hide_lines)
+
+
+def design_asset(name: str):
+    """取湿墨渲染产出的位图（只允许 assets 目录内的文件名）。"""
+    fn = os.path.basename(str(name or ""))
+    p = os.path.join(ASSETS_DIR, fn)
+    if not fn or not os.path.isfile(p):
+        return _err("资源不存在：%s" % fn, 404)
+    with open(p, "rb") as f:
+        data = f.read()
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
