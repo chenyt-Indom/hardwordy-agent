@@ -2515,8 +2515,12 @@
   function loadInitialDoc() {
     apiListDocs().then(function (docs) {
       S.docs = docs || [];
+      // 2026-12-27 修竞态：深链已打开某份文档时，列表第一份别再抢着 setDoc ——
+      // 之前它晚 4 秒回来，把画布重建了一遍，renderNodes 里的 rpStop() 直接把正在跑的回放掐断（显示 1/1 笔就没了）
+      if (S.doc) return;
       if (S.docs.length) {
         return apiGetDoc(S.docs[0].id).then(function (d) {
+          if (S.doc) return;   // 请求期间可能已被深链打开
           if (d) setDoc(d);
           else if (!S.doc) setDoc(demoDoc());
         });
