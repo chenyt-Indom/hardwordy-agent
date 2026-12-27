@@ -739,6 +739,24 @@
     if (D.docname && document.activeElement !== D.docname) D.docname.value = d.name || '';
   }
 
+  // 大文档快渲染：单条 LINE 画到 canvas（回放也走这里 → 一笔一笔画）
+  function bulkOne(ctx, n) {
+    var pts = (n.points && n.points.length >= 2) ? n.points : [[n.x, n.y], [n.x + n.w, n.y + n.h]];
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (var j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
+    ctx.strokeStyle = n.stroke || '#33302B';
+    ctx.globalAlpha = (n.strokeOpacity != null ? +n.strokeOpacity : 1) * (n.opacity != null ? +n.opacity : 1);
+    ctx.lineWidth = Math.max(0.4, +(n.strokeWidth || 1));
+    ctx.setLineDash(n.dash ? String(n.dash).split(/[ ,]+/).map(Number) : []);
+    ctx.stroke();
+  }
+
+  function bulkDrawRange(ctx, lines, from, to) {
+    for (var i = from; i < to; i++) bulkOne(ctx, lines[i]);
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+  }
+
   function renderNodes() {
     if (!D.nodesEl) return;
     if (typeof RP !== 'undefined' && RP.on) rpStop();
@@ -756,24 +774,14 @@
         cv.width = bw; cv.height = bh; cv.style.width = bw + 'px'; cv.style.height = bh + 'px';
         var ctx = cv.getContext('2d');
         ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-        for (var i = 0; i < lines.length; i++) {
-          var n = lines[i];
-          var pts = (n.points && n.points.length >= 2) ? n.points : [[n.x, n.y], [n.x + n.w, n.y + n.h]];
-          ctx.beginPath();
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (var j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
-          ctx.strokeStyle = n.stroke || '#33302B';
-          ctx.globalAlpha = (n.strokeOpacity != null ? +n.strokeOpacity : 1) * (n.opacity != null ? +n.opacity : 1);
-          ctx.lineWidth = Math.max(0.4, +(n.strokeWidth || 1));
-          ctx.setLineDash(n.dash ? String(n.dash).split(/[ ,]+/).map(Number) : []);
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1; ctx.setLineDash([]);
+        D.bulk = { ctx: ctx, cv: cv, lines: lines };
+        bulkDrawRange(ctx, lines, 0, lines.length);
       }
       applyWorld();
       applyNodeStyleFilters();
       return;
     }
+    D.bulk = null;   // 小文档走 DOM，清掉上一张大文档留下的 canvas 引用
     var html = all.map(nodeHtml).join('');
     D.nodesEl.innerHTML = html;
     applyWorld();
@@ -2570,6 +2578,7 @@
   function rpStop() {
     if (RP.timer) { clearTimeout(RP.timer); RP.timer = 0; }
     RP.on = false; RP.paused = false;
+    if (RP.canvas) { RP.canvas = false; if (D.bulk) bulkDrawRange(D.bulk.ctx, D.bulk.lines, 0, D.bulk.lines.length); }
     if (RP.bar && RP.bar.parentNode) RP.bar.parentNode.removeChild(RP.bar);
     RP.bar = null;
     rpClearEls();
@@ -2609,8 +2618,19 @@
     if (!RP.on || RP.paused) return;
     if (RP.idx >= RP.total) {
       RP.paused = true; RP.on = false;
+      if (RP.canvas) RP.canvas = false;
       rpClearEls();          // 回放完毕：清掉描边动画的内联 dasharray，恢复原本线型（虚线/点线等）
       rpSyncBar();
+      return;
+    }
+    if (RP.canvas && D.bulk) {
+      // canvas 模式：每帧画一批（1× 约 12 秒画完整张 5.6 万笔）
+      var step = Math.max(1, Math.ceil(RP.total / 1440 * RP.speed));
+      var to = Math.min(RP.total, RP.idx + step);
+      bulkDrawRange(D.bulk.ctx, D.bulk.lines, RP.idx, to);
+      RP.idx = to;
+      rpSyncBar();
+      RP.timer = setTimeout(rpStep, 16);
       return;
     }
     rpShow(RP.els[RP.idx]);
@@ -2791,6 +2811,19 @@
 
   function startReplay() {
     rpStop();
+    // 大文档（LINE 走 canvas 快渲染，DOM 里没有 .ds-node）→ 回放直接在 canvas 上一笔一笔画
+    if (D.bulk && D.bulk.lines && D.bulk.lines.length) {
+      RP.canvas = true;
+      RP.els = [];
+      RP.total = D.bulk.lines.length; RP.idx = 0;
+      RP.on = true; RP.paused = false; RP.speed = 1;
+      D.bulk.ctx.clearRect(0, 0, D.bulk.cv.width, D.bulk.cv.height);
+      rpBuildBar();
+      rpSyncBar();
+      rpStep();
+      return;
+    }
+    RP.canvas = false;
     var els = qa('.ds-node', D.nodesEl);
     if (!els.length) { toast('这张稿还没有可回放的节点'); return; }
     RP.els = els; RP.total = els.length; RP.idx = 0;
