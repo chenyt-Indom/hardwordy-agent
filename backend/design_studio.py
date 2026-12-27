@@ -1530,19 +1530,24 @@ def design_draw_live(doc_id: str, body: dict = Body(default=None)):
 
     def run():
         with _DRAW_LOCK:
+            d = _load_doc(doc_id)
+            if not d:
+                return
+            dirty = 0
             for n in incoming:
-                d = _load_doc(doc_id)
-                if not d:
-                    break
                 node = norm_node(n, len(d["nodes"]))
-                d["nodes"] = list(d["nodes"]) + [node]
+                d["nodes"].append(node)
                 d["updated"] = _now()
-                _write_doc(d)
                 _live_pub(doc_id, {"type": "nodes", "nodes": [node]})
                 live_pub_all({"type": "nodes", "doc_id": doc_id, "nodes": [node]})
+                dirty += 1
+                if dirty >= 20:
+                    _write_doc(d)
+                    dirty = 0
                 if pace > 0:
                     time.sleep(pace)
-            d = _load_doc(doc_id)
+            if dirty:
+                _write_doc(d)
             if d:
                 _snapshot(d)
 

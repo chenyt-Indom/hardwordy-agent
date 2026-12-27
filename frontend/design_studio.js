@@ -694,6 +694,7 @@
     if (n.type === 'POLYGON') return polySvg(n);
     if (n.type === 'TEXT') return '<div class="ds-text-inner">' + esc(n.text || '') + '</div>';
     if (n.type === 'LINE') return lineSvg(n);
+    if (n.type === 'IMAGE') return '<img class="ds-img-inner" src="' + esc(n.src || '') + '" alt="" draggable="false">';
     if (n.type === 'FRAME') return '<div class="ds-frame-inner"></div>';
     if (n.type === 'GROUP') return '<div class="ds-group-inner"></div>';
     return '';
@@ -1877,7 +1878,9 @@
     zoomFit();
     // 打开文档后：① 订阅实时落笔（别人/AI 正在画就能直播看到）② 自动一笔一笔勾勒，不直接甩成品
     if (S.doc && S.doc.id) liveWatch(S.doc.id);
-    if ((!opts || opts.replay !== false) && (S.doc.nodes || []).length) {
+    // 2026-12-27 用户要求：打开文档默认直接显示成品（一口气画完），不再自动慢速回放；
+    // 想看重播就点工具条的「▶ 回放」按钮（opts.replay === true 才自动回放）
+    if (opts && opts.replay === true && (S.doc.nodes || []).length) {
       setTimeout(function () { startReplay(); }, 120);
     }
   }
@@ -2130,7 +2133,7 @@
         renderAll();
         zoomFit();
         toast('已生成 ' + ns.length + ' 个元素（可 Ctrl+Z 撤销）');
-        startReplay();  // 生成完自动回放：一笔一笔画出来
+        // 2026-12-27 用户要求「一口气画完」：生成完直接显示成品，不再自动慢速回放（想重播点「▶ 回放」）
       }).catch(function (e) {
         toast('生成失败：' + e.message, 'warn');
       });

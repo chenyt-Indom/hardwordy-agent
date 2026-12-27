@@ -256,6 +256,7 @@
 .ds-node.ds-node-line { overflow: visible; }
 .ds-node.ds-node-line svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .ds-node.ds-node-vector svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.ds-img-inner { display: block; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
 .ds-node.ds-node-frame { overflow: hidden; }
 .ds-node.ds-node-frame > .ds-frame-inner { position: absolute; inset: 0; pointer-events: none; }
 .ds-node.ds-node-group { overflow: visible; }
