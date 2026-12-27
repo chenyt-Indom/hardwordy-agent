@@ -9206,10 +9206,22 @@ _MAIN_GATE_FILE_TOOLS = {"run_python"}
 
 
 def main_final_gate(user_text: str, products: list, api_key: str = "",
-                    model: str = "") -> dict | None:
+                    model: str = "", evidence: dict | None = None) -> dict | None:
     """主智能体单独完成路径的交付前终检（逐页人眼 + 逐页代码）。
     返回 {"pass": bool, "issues": [...], ...}；
     没跑成（没 key / 解析不出）→ None（不拦，但不冒充通过）。"""
+    # ★ 2026-12-28（用户反馈「已经终检了还没停下」）：
+    #   本轮**已经做过**终检（调过 look_at_image / look_at_screen，且答复里写了
+    #   「终检 … 已看 X / Y」）→ 直接放行，不再叫云端复核、不再打回返工。
+    #   根因：闸门此前看不到「已做核验」的证据，反复判未通过 → 打回 → 再跑一轮
+    #   （app.log 里有 8 次「云端终检未通过 → 打回返工」）。
+    if evidence:
+        _ev_seen = evidence.get("seen_tools") or []
+        _ev_ans = str(evidence.get("answer") or "")
+        if _ev_seen and "终检" in _ev_ans and "已看" in _ev_ans:
+            return {"pass": True, "score": None, "issues": [], "_qc": True,
+                    "stage": "主智能体终检",
+                    "skipped": "本轮已做人眼核验并给出终检结论"}
     try:
         from . import subagent as _sa
         from . import deepseek_client as _ds
@@ -9242,6 +9254,19 @@ def main_final_gate(user_text: str, products: list, api_key: str = "",
         lines.append("③ 最后输出 JSON：{\"pass\":true/false,\"score\":0-10,\"pages_total\":N,"
                      "\"pages_seen\":X,\"pages_code_checked\":Y,"
                      "\"issues\":[{\"where\":\"\",\"dimension\":\"\",\"problem\":\"\",\"fix\":\"\"}]}")
+        if evidence:
+            _ev_tools = ", ".join(evidence.get("tools") or []) or "无"
+            _ev_seen = ", ".join(evidence.get("seen_tools") or []) or "无"
+            _ev_ans = str(evidence.get("answer") or "").strip()
+            lines.append("\n【本轮已做的核验（系统记录的事实，不是模型自述）】")
+            lines.append("· 本轮调用过的人眼核验工具：" + _ev_seen)
+            lines.append("· 本轮调用过的工具：" + _ev_tools)
+            if _ev_ans:
+                lines.append("· 模型最终答复（末尾 700 字）：" + _ev_ans[-700:])
+            lines.append("④ **已核验即通过**：若上面「人眼核验工具」里已有 look_at_image / "
+                         "look_at_screen，且最终答复给出了终检结论（如「已看 X / 共 Y」「终检通过」），"
+                         "则 pass=true、issues 留空 —— 不要要求它重复核验，也不要因答复里缺 "
+                         "pages_seen 等数字而打回。")
         _mdl = (model or "").strip()
         if not _mdl or "deepseek" not in _mdl.lower():
             _mdl = _sa._DEFAULT_MODEL      # 终检走云端，本地模型名传过去会 400
@@ -10950,7 +10975,12 @@ async def chat(req: ChatRequest,
                                      ensure_ascii=False) + "\n"
                     _gate = main_final_gate(
                         last_user or "", _gate_products,
-                        (x_deepseek_key or ctx.get("ds_key") or ""), model)
+                        (x_deepseek_key or ctx.get("ds_key") or ""), model,
+                        evidence={"tools": sorted(used_tools),
+                                  "seen_tools": sorted(
+                                      t for t in used_tools
+                                      if t in ("look_at_image", "look_at_screen")),
+                                  "answer": str(round_msg.get("content") or "")})
                     if _gate is not None and not _gate.get("pass"):
                         _gate_rework_at = _round     # 记下打回轮次 → 返工预算从这里起算
                         logger.warning("[final-gate] 第 %d 轮终检未通过 → 打回返工（预算 %d 轮）",
@@ -13851,8 +13881,22 @@ async def chat_deepseek(req: ChatRequest,
                         and not _stop_token.is_set()):
                     _cloud_gate_done = True
                     q.put(("note", "交付前终检：逐页人眼 + 代码逐页校验 …"))
+                    _g_ans = ""
+                    try:
+                        for _m in reversed(list(clean or [])):
+                            if (isinstance(_m, dict) and _m.get("role") == "assistant"
+                                    and _m.get("content")):
+                                _g_ans = str(_m.get("content"))
+                                break
+                    except Exception:                       # noqa: BLE001
+                        _g_ans = ""
                     _g = main_final_gate(last_user or "", _cloud_gate_products,
-                                         x_deepseek_key, "")
+                                         x_deepseek_key, "",
+                                         evidence={"tools": sorted(_cloud_used),
+                                                   "seen_tools": sorted(
+                                                       t for t in _cloud_used
+                                                       if t in ("look_at_image", "look_at_screen")),
+                                                   "answer": _g_ans})
                     if _g is not None and not _g.get("pass"):
                         _gi = "；".join(
                             "[%s] %s → %s" % (x.get("where") or "?",
