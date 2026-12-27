@@ -145,6 +145,8 @@
       toolBtn('text', 'T', '文本', '文本（T）— 在画布上点一下'),
       toolBtn('ellipse', '◯', '椭圆', '椭圆（E）— 拖出'),
       toolBtn('line', '／', '线条', '线条（L）— 拖出'),
+      toolBtn('erase', '⌫', '橡皮', '橡皮擦（X）— 拖过要擦掉的笔触'),
+      toolBtn('erasebox', '▢', '框擦', '框选擦除（B）— 拖一个框，框里的笔触全擦掉'),
     toolBtn('polygon', '⬠', '多边形', '多边形（P）— 拖出六边形'),
       toolBtn('frame', '▣', '画框', '画框（F）— 拖出')
     ].join('');
@@ -1127,9 +1129,10 @@
   function deleteSel() {
     if (!S.sel.length) { toast('先选中要删除的对象', 'warn'); return; }
     pushUndo();
+    var ids = S.sel.slice();
     S.doc.nodes = (S.doc.nodes || []).filter(function (n) { return S.sel.indexOf(n.id) < 0; });
     S.sel = [];
-    markDirty(); renderAll(); toast('已删除');
+    patchSync([{ op: 'delete', ids: ids }], '已删除');
   }
 
   function duplicateSel() {
@@ -1283,6 +1286,8 @@
       e.preventDefault();
       return;
     }
+    if (S.tool === 'erase') { startErase(e); e.preventDefault(); return; }
+    if (S.tool === 'erasebox') { startEraseBox(e); e.preventDefault(); return; }
     if (S.tool !== 'select' && !nodeEl) {
       startDraw(e);
       e.preventDefault();
@@ -1330,6 +1335,55 @@
     D.drawPrev.style.display = 'block';
   }
 
+  function startErase(e) {
+    var p = docPt(e);
+    S.drag = { kind: 'erase', trail: [[p.x, p.y]], snap: JSON.stringify(S.doc), moved: false };
+    D.drawPrev.style.display = 'block';
+  }
+
+  function startEraseBox(e) {
+    var p = docPt(e);
+    S.drag = { kind: 'erasebox', sx: p.x, sy: p.y, snap: JSON.stringify(S.doc), moved: false };
+    D.drawPrev.style.display = 'block';
+  }
+
+  function eraseBoxUp(g, p) {
+    var x0 = Math.min(g.sx, p.x), x1 = Math.max(g.sx, p.x);
+    var y0 = Math.min(g.sy, p.y), y1 = Math.max(g.sy, p.y);
+    if (x1 - x0 < 3 && y1 - y0 < 3) { toast('框太小了 — 拖一个框圈住要擦的笔触', 'warn'); return; }
+    var hit = [];
+    (cur().nodes || []).forEach(function (n) {
+      if (n.hidden || n.type !== 'LINE') return;   // 只擦笔触，不碰底纸/图片
+      var nx0 = Math.min(n.x, n.x + n.w), nx1 = Math.max(n.x, n.x + n.w);
+      var ny0 = Math.min(n.y, n.y + n.h), ny1 = Math.max(n.y, n.y + n.h);
+      if (nx1 >= x0 && nx0 <= x1 && ny1 >= y0 && ny0 <= y1) hit.push(n.id);
+    });
+    if (!hit.length) { toast('框里没有笔触（框选要擦掉的笔触）', 'warn'); return; }
+    pushUndo(g.snap);
+    S.doc.nodes = (S.doc.nodes || []).filter(function (n) { return hit.indexOf(n.id) < 0; });
+    S.sel = S.sel.filter(function (id) { return hit.indexOf(id) < 0; });
+    patchSync([{ op: 'erase', box: [x0, y0, x1, y1], pad: 0, types: ['LINE'] }],
+      '已框擦 ' + hit.length + ' 个笔触（Ctrl+Z 可撤销）');
+  }
+
+  function eraseUp(g) {
+    var R = 9, trail = g.trail || [], hit = [];
+    (cur().nodes || []).forEach(function (n) {
+      if (n.hidden) return;
+      var nx0 = Math.min(n.x, n.x + n.w), nx1 = Math.max(n.x, n.x + n.w);
+      var ny0 = Math.min(n.y, n.y + n.h), ny1 = Math.max(n.y, n.y + n.h);
+      for (var i = 0; i < trail.length; i++) {
+        var tp = trail[i];
+        if (tp[0] + R >= nx0 && tp[0] - R <= nx1 && tp[1] + R >= ny0 && tp[1] - R <= ny1) { hit.push(n.id); break; }
+      }
+    });
+    if (!hit.length) { toast('橡皮没碰到东西（拖过要擦的笔触）', 'warn'); return; }
+    pushUndo(g.snap);
+    S.doc.nodes = (S.doc.nodes || []).filter(function (n) { return hit.indexOf(n.id) < 0; });
+    S.sel = S.sel.filter(function (id) { return hit.indexOf(id) < 0; });
+    patchSync([{ op: 'delete', ids: hit }], '已擦除 ' + hit.length + ' 个笔触（Ctrl+Z 可撤销）');
+  }
+
   function onMove(e) {
     if (S.marquee) {
       var p = docPt(e);
@@ -1351,6 +1405,17 @@
       applyWorld();
       renderArtboard();
       renderSelBoxes();
+      return;
+    }
+    if (g.kind === 'erase') {
+      var pe = docPt(e);
+      g.trail.push([pe.x, pe.y]);
+      var sp2 = stagePt(pe.x - 9, pe.y - 9);
+      D.drawPrev.style.left = rnd(sp2.x) + 'px';
+      D.drawPrev.style.top = rnd(sp2.y) + 'px';
+      D.drawPrev.style.width = rnd(18 * S.zoom) + 'px';
+      D.drawPrev.style.height = rnd(18 * S.zoom) + 'px';
+      g.moved = true;
       return;
     }
     var dx = (e.clientX - g.sx) / S.zoom;
@@ -1405,6 +1470,16 @@
       return;
     }
 
+    if (g.kind === 'erasebox') {
+      var q3 = docPt(e);
+      var sp4 = stagePt(Math.min(g.sx, q3.x), Math.min(g.sy, q3.y));
+      D.drawPrev.style.left = rnd(sp4.x) + 'px';
+      D.drawPrev.style.top = rnd(sp4.y) + 'px';
+      D.drawPrev.style.width = rnd(Math.abs(q3.x - g.sx) * S.zoom) + 'px';
+      D.drawPrev.style.height = rnd(Math.abs(q3.y - g.sy) * S.zoom) + 'px';
+      return;
+    }
+
     if (g.kind === 'draw') {
       var q2 = docPt(e);
       var x = Math.min(g.sx, q2.x), y = Math.min(g.sy, q2.y);
@@ -1443,7 +1518,10 @@
     if (!S.drag) return;
     var g = S.drag;
     S.drag = null;
+    g.cx = g.cy = g.cw = g.ch = null;   // 清掉拖动中间态，别留在 drag 对象里
     if (g.kind === 'pan') { applyWorld(); return; }
+    if (g.kind === 'erase') { eraseUp(g); return; }
+    if (g.kind === 'erasebox') { eraseBoxUp(g, docPt(e)); return; }
     clearGuides();
     D.drawPrev.style.display = 'none';
     if (g.kind === 'draw') {
@@ -1631,6 +1709,30 @@
     return jfetch('/docs/' + encodeURIComponent(doc.id), { method: 'PUT', body: doc })
       .then(function (j) { return j.doc || doc; })
       .catch(function () { S.online = false; return lsPut(doc); });
+  }
+  function apiPatch(id, ops) {
+    return jfetch('/docs/' + encodeURIComponent(id) + '/patch', { method: 'POST', body: { ops: ops } });
+  }
+  // 局部修补统一出口：本地已改完 → 走 /patch 落服务端（记版本 + 广播），失败退回「本地已改，保存后生效」
+  function patchSync(ops, msg) {
+    var d = cur();
+    if (!d || !d.id || !S.online) { markDirty(); renderAll(); toast(msg); return; }
+    var pre = S.dirty ? apiSaveDoc(S.doc) : Promise.resolve();
+    pre.then(function () { return apiPatch(d.id, ops); })
+      .then(function (j) {
+        if (j && j.doc) {
+          var keep = S.sel.slice();
+          S.doc = j.doc;
+          S.sel = keep.filter(function (id) { return !!nodeById(id); });
+        }
+        S.dirty = false;
+        renderAll();
+        toast(msg + ' · v' + (S.doc.version || 1));
+      })
+      .catch(function () {
+        markDirty(); renderAll();
+        toast(msg + '（已改在本地，点保存后生效）', 'warn');
+      });
   }
   function apiDeleteDoc(id) {
     return jfetch('/docs/' + encodeURIComponent(id), { method: 'DELETE' })
@@ -2317,7 +2419,7 @@
       else if (e.key === 'ArrowDown') { e.preventDefault(); nudge(0, step); }
       return;
     }
-    var map = { v: 'select', r: 'rect', t: 'text', e: 'ellipse', l: 'line', p: 'polygon', f: 'frame' };
+    var map = { v: 'select', r: 'rect', t: 'text', e: 'ellipse', l: 'line', p: 'polygon', f: 'frame', x: 'erase', b: 'erasebox' };
     var kk = String(e.key || '').toLowerCase();
     if (map[kk] && !e.shiftKey) setTool(map[kk]);
   }

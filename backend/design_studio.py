@@ -174,7 +174,7 @@ def norm_node(n, i=0):
         "h": h,
         "fill": str(n.get("fill") or "transparent"),
         "stroke": str(n.get("stroke") or ""),
-        "strokeWidth": max(0.0, _clip(n.get("strokeWidth", 0), 0, 40, 0)),
+        "strokeWidth": max(0.0, _clip(n.get("strokeWidth", 1 if str(n.get("type") or "").upper() == "LINE" else 0), 0, 40, 0)),
         "radius": max(0.0, _clip(n.get("radius", 0), 0, 400, 0)),
         "opacity": _clip(n.get("opacity", 1), 0, 1, 1),
         "lineStyle": str(n.get("lineStyle") or ""),
@@ -1556,6 +1556,92 @@ def design_draw_live(doc_id: str, body: dict = Body(default=None)):
 
 
 # ---------------------------------------------------------------------------
+# 6.5) 局部修补（多轮修改不重来）：删 / 改 / 加 / 按区域擦
+# ---------------------------------------------------------------------------
+def _bbox_of(n):
+    x, y = _num(n.get("x")), _num(n.get("y"))
+    w, h = _num(n.get("w")), _num(n.get("h"))
+    return min(x, x + w), min(y, y + h), max(x, x + w), max(y, y + h)
+
+
+def _hit_box(n, box, pad=0.0):
+    x0, y0, x1, y1 = _bbox_of(n)
+    bx0, by0, bx1, by1 = box
+    return (x1 >= bx0 - pad) and (x0 <= bx1 + pad) and (y1 >= by0 - pad) and (y0 <= by1 + pad)
+
+
+def design_patch_doc(doc_id: str, body: dict = Body(default=None)):
+    """局部修补：一次请求里做 删 / 改 / 加 / 按区域擦，不用重来整份文档。"""
+    doc = _load_doc(doc_id)
+    if not doc:
+        return _err("文档不存在：%s" % doc_id, 404)
+    b = body if isinstance(body, dict) else {}
+    ops = b.get("ops") if isinstance(b.get("ops"), list) else []
+    if not ops:
+        return _err("ops 不能为空（支持 delete / erase / update / add）")
+    nodes = list(doc.get("nodes") or [])
+    stat = {"deleted": 0, "updated": 0, "added": 0}
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        kind = str(op.get("op") or "").strip().lower()
+        if kind in ("delete", "del", "remove"):
+            ids = op.get("ids") or ([op.get("id")] if op.get("id") else [])
+            ids = set(str(i) for i in ids if i)
+            if ids:
+                before = len(nodes)
+                nodes = [n for n in nodes if str(n.get("id")) not in ids]
+                stat["deleted"] += before - len(nodes)
+        elif kind in ("erase", "erase_box", "clear"):
+            bx = op.get("box")
+            if not isinstance(bx, (list, tuple)) or len(bx) < 4:
+                x = _num(op.get("x")); y = _num(op.get("y"))
+                w = _num(op.get("w")); h = _num(op.get("h"))
+                bx = [x, y, x + w, y + h]
+            box = (_num(bx[0]), _num(bx[1]), _num(bx[2]), _num(bx[3]))
+            if box[0] > box[2]:
+                box = (box[2], box[1], box[0], box[3])
+            if box[1] > box[3]:
+                box = (box[0], box[3], box[2], box[1])
+            pad = _num(op.get("pad"), 0.0)
+            types = op.get("types")
+            tset = set(str(x).upper() for x in types) if isinstance(types, list) and types else None
+            keep = []
+            gone = 0
+            for n in nodes:
+                if (tset is None) or (str(n.get("type") or "").upper() in tset):
+                    if _hit_box(n, box, pad):
+                        gone += 1
+                        continue
+                keep.append(n)
+            nodes = keep
+            stat["deleted"] += gone
+        elif kind in ("update", "modify", "set"):
+            ids = op.get("ids") or ([op.get("id")] if op.get("id") else [])
+            patch = op.get("set") if isinstance(op.get("set"), dict) else (op.get("patch") if isinstance(op.get("patch"), dict) else {})
+            ids = set(str(i) for i in ids if i)
+            if ids and patch:
+                for i, n in enumerate(nodes):
+                    if str(n.get("id")) in ids:
+                        merged = dict(n)
+                        merged.update(patch)
+                        nodes[i] = norm_node(merged, i)
+                        stat["updated"] += 1
+        elif kind in ("add", "append"):
+            inc = op.get("nodes") if isinstance(op.get("nodes"), list) else ([op.get("node")] if isinstance(op.get("node"), dict) else [])
+            for n in inc:
+                nodes.append(norm_node(n, len(nodes)))
+                stat["added"] += 1
+    doc["nodes"] = nodes
+    doc["version"] = int(doc.get("version") or 1) + 1
+    _write_doc(doc)
+    _snapshot(doc)
+    live_pub_all({"type": "doc_saved", "doc_id": doc["id"], "version": doc.get("version")})
+    _live_pub(doc["id"], {"type": "doc_saved", "doc_id": doc["id"], "version": doc.get("version")})
+    return _ok(doc=doc, stats=stat, version=doc["version"], count=len(nodes))
+
+
+# ---------------------------------------------------------------------------
 # 7) 路由注册
 # ---------------------------------------------------------------------------
 def _already_registered(app):
@@ -1578,6 +1664,7 @@ def register(app):
     app.add_api_route("/api/design/docs/{doc_id}", design_save_doc, methods=["POST"])
     app.add_api_route("/api/design/docs/{doc_id}", design_delete_doc, methods=["DELETE"])
     app.add_api_route("/api/design/docs/{doc_id}/nodes/batch", design_batch_nodes, methods=["POST"])
+    app.add_api_route("/api/design/docs/{doc_id}/patch", design_patch_doc, methods=["POST"])
     app.add_api_route("/api/design/docs/{doc_id}/live", design_live_stream, methods=["GET"])
     app.add_api_route("/api/design/live", design_live_all, methods=["GET"])
     app.add_api_route("/api/design/docs/{doc_id}/draw", design_draw_live, methods=["POST"])
