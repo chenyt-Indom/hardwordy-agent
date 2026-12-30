@@ -65,6 +65,33 @@ for _d in (DATA_DIR, TASKS_DIR, SHOTS_DIR):
     except Exception as _e_mk:
         DPI_ERR += " | mkdir:" + repr(_e_mk)[:80]
 
+
+# ---------------- 屏幕自动化总开关（前端开关 · 2026-12-31） ----------------
+# 默认 OFF：前端打开开关才允许跑；任务结束 / 用户点停止 → 自动关回 OFF，
+# 保证「没在跑」和「用户点了终止」时绝不会再继续执行任何一步。
+_SWITCH = {"on": False}
+
+
+def switch_on():
+    return bool(_SWITCH.get("on"))
+
+
+def set_switch(flag):
+    """打开/关闭总开关；关掉时如果任务在跑 → 立刻 stop（松开全部按键/鼠标）。"""
+    flag = bool(flag)
+    _SWITCH["on"] = flag
+    if not flag:
+        try:
+            if ENGINE.state in ("running", "paused"):
+                ENGINE.stop()
+        except Exception as _e_sw:
+            quiet_note(_e_sw)
+    try:
+        ENGINE.log("⏻ 总开关：%s" % ("开" if flag else "关"))
+    except Exception as _e_sw2:
+        quiet_note(_e_sw2)
+    return flag
+
 QUIET = []
 
 
@@ -612,6 +639,7 @@ class Engine(object):
                 "preflight_ok": bool(self.last_preflight and self.last_preflight.get("ok")),
                 "preflight": self.last_preflight,
                 "log": list(self.logs)[-60:],
+                "enabled": switch_on(),
             }
 
     # ---- 启停 ----
@@ -619,6 +647,8 @@ class Engine(object):
         with self.lock:
             if self.state in ("running", "paused"):
                 raise RuntimeError("已有任务在跑（%s），先 stop" % self.name)
+            if not switch_on():
+                raise RuntimeError("屏幕自动化总开关是关的 —— 先在前端「屏幕自动化」把开关打开再运行")
             if isinstance(task, str):
                 task = json.loads(task)
             if not isinstance(task, list):
@@ -656,6 +686,7 @@ class Engine(object):
     def stop(self):
         self.stop_evt.set()
         self.pause_evt.clear()
+        _SWITCH["on"] = False        # 用户点了停止 → 总开关自动关回 OFF
         try:
             release_all()          # ★ 立刻松开按键/鼠标（不等线程收尾）
         except Exception as _e_ra:
@@ -710,7 +741,8 @@ class Engine(object):
                 self.state = "done"
             try:
                 release_all()      # ★ 任务结束立刻停止控制：松开全部按键 / 鼠标
-                self.log("✓ 已松开按键与鼠标，控制结束")
+                _SWITCH["on"] = False   # ★ 任务结束 → 总开关自动关回 OFF，不会再继续跑
+                self.log("✓ 已松开按键与鼠标，控制结束（总开关已自动关闭）")
             except Exception as _e_ra:
                 quiet_note(_e_ra)
 
@@ -1016,6 +1048,25 @@ def register(app):
     @app.get("/api/mouseauto/status")
     def _ma_status():
         return ENGINE.status()
+
+    @app.get("/api/mouseauto/enabled")
+    def _ma_enabled():
+        return {"ok": True, "enabled": switch_on()}
+
+    @app.post("/api/mouseauto/enabled")
+    async def _ma_set_enabled(request: Request):
+        try:
+            p = await request.json()
+        except Exception as _e_en:
+            quiet_note(_e_en)
+            p = {}
+        if not isinstance(p, dict):
+            p = {}
+        val = p.get("enabled", p.get("on"))
+        if isinstance(val, str):
+            val = val.strip().lower() not in ("", "0", "false", "no", "off")
+        set_switch(bool(val))
+        return {"ok": True, "enabled": switch_on(), "state": ENGINE.state}
 
     @app.get("/api/mouseauto/schema")
     def _ma_schema():

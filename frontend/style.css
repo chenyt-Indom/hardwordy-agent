@@ -8231,3 +8231,6 @@ html[data-theme="light"] .iter-site:hover {
 .ma-btn.ma-go:hover{background:#458c68}
 .ma-stat{font-size:12px;color:#5b6b62;line-height:1.5}
 .ma-stat.ma-err{color:#b4544a}
+.ma-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:#2f4a3c;cursor:pointer;user-select:none;padding:1px 0}
+.ma-switch input{width:34px;height:18px;margin:0;accent-color:#4f9c74;cursor:pointer}
+.ma-switch span{line-height:1.4}

@@ -31,7 +31,7 @@ C_WARN = "#B4690E"
 
 W, H = 430, 250
 
-STATE = {"live": {}, "ma": {}, "ok": False}
+STATE = {"live": {}, "ma": {}, "ok": False, "seen_run": False, "closing": False}
 
 
 def http_get(path, timeout=0.8):
@@ -177,6 +177,19 @@ def main():
         try:
             live = STATE["live"] or {}
             ma = STATE["ma"] or {}
+            # ★ 任务结束 / 被终止 → 悬浮窗自动消失（2026-12-31）
+            _st = str(ma.get("state") or "idle")
+            if _st in ("running", "paused"):
+                STATE["seen_run"] = True
+            elif STATE.get("seen_run") and _st in ("done", "stopped", "error", "idle"):
+                if not STATE.get("closing"):
+                    STATE["closing"] = True
+                    try:
+                        foot.configure(text="任务已结束，窗口自动关闭…")
+                    except Exception:                          # noqa: BLE001
+                        pass
+                    root.after(1200, on_close)
+                return
             active = bool(live.get("active"))
             thinking = live.get("thinking") or ""
             content = live.get("content") or ""

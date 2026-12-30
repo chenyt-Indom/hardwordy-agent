@@ -23,7 +23,7 @@
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  var DATA = { status: null, timer: 0, running: false };
+  var DATA = { status: null, timer: 0, running: false, enabled: false };
 
   var DEFAULT_STEPS = '[\n  {"op":"click","x":100,"y":200},\n  {"op":"type","text":"你好"},\n  {"op":"key","keys":"enter"}\n]';
 
@@ -41,6 +41,9 @@
       '    <button id="maShot" class="ma-btn">📷 截图</button>',
       '    <button id="maOverlay" class="ma-btn">🪟 悬浮窗</button>',
       '  </div>',
+      '  <label class="ma-switch" title="打开后才允许运行；任务结束或点停止会自动关回">',
+      '    <input type="checkbox" id="maEnable"><span id="maSwTx">总开关：关</span>',
+      '  </label>',
       '  <div class="ma-stat" id="maStat">空闲 · 屏幕 2560×1600</div>',
       '</div>'
     ].join("");
@@ -57,6 +60,8 @@
     if (pb) pb.onclick = doShot;
     var ob = $("maOverlay");
     if (ob) ob.onclick = doOverlay;
+    var sw = $("maEnable");
+    if (sw) sw.onchange = function () { doSwitch(sw.checked); };
     return true;
   }
 
@@ -82,9 +87,42 @@
     }
   }
 
+  function setSw(on) {
+    on = !!on;
+    DATA.enabled = on;
+    var sw = $("maEnable");
+    if (sw) sw.checked = on;
+    var tx = $("maSwTx");
+    if (tx) tx.textContent = "总开关：" + (on ? "开" : "关");
+  }
+
+  function doSwitch(on) {
+    setSw(on);
+    api("/api/mouseauto/enabled", { enabled: !!on }).then(function (r) {
+      if (r && r.ok) {
+        setSw(!!r.enabled);
+        if (r.enabled) {
+          setStat("总开关已打开 —— 可以运行了");
+        } else {
+          DATA.running = false;
+          pollStop();
+          setStat("总开关已关闭 —— 正在跑的任务已停止，不会再执行");
+        }
+      } else {
+        setStat("开关失败：" + ((r && r.error) || "未知"), "ma-err");
+      }
+    }).catch(function (e) {
+      setStat("开关请求失败：" + ((e && e.message) || e), "ma-err");
+    });
+  }
+
   function doRun() {
     var steps = parseSteps();
     if (!steps) return;
+    if (!DATA.enabled) {
+      setStat("总开关是关的 —— 先把上面「总开关」打开再运行", "ma-err");
+      return;
+    }
     setStat("启动中…");
     api("/api/mouseauto/run", { steps: steps, loop: 1 }).then(function (r) {
       if (r && r.ok) {
@@ -103,7 +141,8 @@
     api("/api/mouseauto/stop", {}).then(function () {
       DATA.running = false;
       pollStop();
-      setStat("已停止");
+      setSw(false);
+      setStat("已停止 · 总开关已自动关回");
     }).catch(function (e) {
       setStat("停止失败：" + ((e && e.message) || e), "ma-err");
     });
@@ -140,6 +179,7 @@
     api("/api/mouseauto/status").then(function (s) {
       if (!s) return;
       DATA.status = s;
+      if (typeof s.enabled !== "undefined") setSw(!!s.enabled);
       var st = String(s.state || "idle");
       if (st === "running" || st === "paused") {
         setStat(st + " · 第 " + (s.step_i || 0) + "/" + (s.step_total || 0) + " 步 · " +
