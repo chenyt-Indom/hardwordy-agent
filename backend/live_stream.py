@@ -143,7 +143,7 @@ def task_busy() -> bool:
 
 
 def task_stop_all() -> int:
-    """用户点「终止」→ 杀掉所有登记在册的脚本进程。"""
+    """用户点「终止」→ 杀掉所有在跑的脚本进程（含代码卡片 / 工作区里跑的）。"""
     with TASK["lock"]:
         ps = list(TASK["procs"])
         TASK["procs"] = []
@@ -155,6 +155,37 @@ def task_stop_all() -> int:
                 k += 1
         except Exception:                                # noqa: BLE001
             pass
+    # ★ 2026-12-31（用户报：点了终止鼠标还在动）：代码卡片 / 工作区跑的脚本登记在
+    #   workspace._RUNS 里，不在 TASK 名单 → 这里一并停掉
+    try:
+        from . import workspace as _ws_stop
+        n = len(_ws_stop._RUNS)
+        _ws_stop.kill_all_runs()
+        k += n
+    except Exception:                                    # noqa: BLE001
+        pass
+    # ★ 兜底：扫一遍还活着的 snippet.py（本应用用临时目录 mm_run_ / mm_card_ 起的），
+    #   上次遗留下来没人管的僵尸脚本也能被「终止」清掉
+    try:
+        import os as _os
+        import psutil as _ps
+        _me = _os.getpid()
+        _par = _os.getppid()
+        for _p in _ps.process_iter(["pid", "cmdline", "cwd"]):
+            try:
+                if _p.pid in (_me, _par):
+                    continue
+                _cl = _p.info.get("cmdline") or []
+                if not any("snippet.py" in str(x) for x in _cl):
+                    continue
+                _cwd = str(_p.info.get("cwd") or "")
+                if ("mm_run_" in _cwd) or ("mm_card_" in _cwd):
+                    _p.kill()
+                    k += 1
+            except Exception:                            # noqa: BLE001
+                continue
+    except Exception:                                    # noqa: BLE001
+        pass
     return k
 
 

@@ -582,6 +582,11 @@ def start_run(rel: str, proj: str = "", run_id: str = "",
         except Exception:
             logger.debug("silent-except", exc_info=True)      # 喂不进去不影响启动，用户还可以在运行中输入
     _RUNS[run_id] = proc
+    try:                      # ★ 2026-12-31：登记给「终止」——点聊天框的 ■ 终止要能杀掉它
+        from . import live_stream as _ls_w
+        _ls_w.task_reg_proc(proc)
+    except Exception:                            # noqa: BLE001
+        pass
     return {"ok": True, "proc": proc, "rel": safe_rel(rel), "risky": risky}
 
 
@@ -630,6 +635,11 @@ def start_run_code(code: str, run_id: str = "", stdin_text: str = "") -> dict:
     except Exception as e:
         shutil.rmtree(d, ignore_errors=True)
         return {"ok": False, "error": "启动失败：%s" % e}
+    try:                      # ★ 2026-12-31：登记给「终止」——代码卡片跑的脚本也要能被 ■ 终止 杀掉
+        from . import live_stream as _ls_w
+        _ls_w.task_reg_proc(proc)
+    except Exception:                            # noqa: BLE001
+        pass
     if run_id:
         _RUNS[run_id] = proc
         _RUN_DIRS[run_id] = d
