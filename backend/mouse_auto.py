@@ -81,10 +81,8 @@ def set_switch(flag):
     flag = bool(flag)
     _SWITCH["on"] = flag
     if not flag:
-        try:
-            _MOUSE_SW["on"] = False      # 总开关一关，鼠标控制按钮也跟着关
-        except Exception as _e_sw0:
-            quiet_note(_e_sw0)
+        # ★ 2026-12-31（用户要求）：总开关只管「能不能跑」，不再联动关掉「鼠标控制」按钮 ——
+        #   两个开关各自记住最后状态，否则关一次总开关就把用户手动开的鼠标控制也清掉了。
         try:
             if ENGINE.state in ("running", "paused"):
                 ENGINE.stop()
@@ -94,6 +92,7 @@ def set_switch(flag):
         ENGINE.log("⏻ 总开关：%s" % ("开" if flag else "关"))
     except Exception as _e_sw2:
         quiet_note(_e_sw2)
+    _save_switches()          # ★ 记住最后状态：写进 config.json，重启后照样保持
     return flag
 
 
@@ -125,7 +124,35 @@ def set_mouse(flag):
         ENGINE.log("🖱 鼠标控制：%s" % ("开" if flag else "关"))
     except Exception as _e_ms2:
         quiet_note(_e_ms2)
+    _save_switches()          # ★ 记住最后状态：写进 config.json，重启后照样保持
     return flag
+
+
+# ---------------- 开关状态持久化（2026-12-31 老板要求：记住最后状态并保持） ----------------
+def _save_switches():
+    """把两枚开关的状态写进 config.json，重启后照样保持。"""
+    try:
+        from . import config as _cfg_mod
+        _c = _cfg_mod.load_config()
+        _c["mouse_switch_enabled"] = bool(_SWITCH.get("on"))
+        _c["mouse_control_enabled"] = bool(_MOUSE_SW.get("on"))
+        _cfg_mod.save_config(_c)
+    except Exception as _e_ss:
+        quiet_note(_e_ss)
+
+
+def _load_switches():
+    """启动时从 config.json 恢复上次的开关状态。"""
+    try:
+        from . import config as _cfg_mod
+        _c = _cfg_mod.load_config()
+        _SWITCH["on"] = bool(_c.get("mouse_switch_enabled", False))
+        _MOUSE_SW["on"] = bool(_c.get("mouse_control_enabled", False))
+    except Exception as _e_ls:
+        quiet_note(_e_ls)
+
+
+_load_switches()
 
 
 def _op_of(st):
@@ -951,8 +978,7 @@ class Engine(object):
         self.keep = False            # 停止 = 会话也一起收工
         self.stop_evt.set()
         self.pause_evt.clear()
-        _SWITCH["on"] = False        # 用户点了停止 → 总开关自动关回 OFF
-        _MOUSE_SW["on"] = False      # 鼠标控制按钮也一起关回
+        # ★ 开关状态保持不动（2026-12-31 老板要求：记住最后状态并保持，不因停止而关）
         try:
             release_all()          # ★ 立刻松开按键/鼠标（不等线程收尾）
         except Exception as _e_ra:
@@ -1006,15 +1032,14 @@ class Engine(object):
             self.keep = False
             self.stop_evt.set()
             self.pause_evt.clear()
-            _SWITCH["on"] = False
-            _MOUSE_SW["on"] = False
+            # 开关状态保持不动（记住最后状态）
             if not (self.thread and self.thread.is_alive()):
                 self.state = "stopped"      # 线程早已退出（队列空）→ 这里补上状态
         try:
             release_all()
         except Exception as _e_rc:
             quiet_note(_e_rc)
-        self.log("■ 会话结束（已松开按键/鼠标，总开关已关）")
+        self.log("■ 会话结束（已松开按键/鼠标，开关状态保持不变）")
         return True
 
     # ---- 主循环 ----
@@ -1059,10 +1084,9 @@ class Engine(object):
                     self.state = "done"
                 try:
                     release_all()      # ★ 任务结束立刻停止控制：松开全部按键 / 鼠标
-                    _SWITCH["on"] = False   # ★ 任务结束 → 总开关自动关回 OFF，不会再继续跑
-                    _MOUSE_SW["on"] = False  # 鼠标控制按钮也一起关回
+                    # ★ 开关状态保持不动（记住最后状态并保持）
                     self.keep = False
-                    self.log("✓ 已松开按键与鼠标，控制结束（总开关已自动关闭）")
+                    self.log("✓ 已松开按键与鼠标，控制结束（开关状态保持不变）")
                 except Exception as _e_ra:
                     quiet_note(_e_ra)
 

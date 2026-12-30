@@ -374,7 +374,8 @@ def _run_cloud(cfg: dict, model: str, key: str, prompt: str,
             temperature=min(1.3, max(0.0, float(cfg.get("temperature") or 0.6))),
             top_p=min(1.0, max(0.01, float(cfg.get("top_p") or 0.95))),
             max_tokens=max(4096, int(cfg.get("max_tokens") or 8192)),
-            max_rounds=max(1, min(int(cfg.get("max_tool_rounds") or 30), 200))):
+            # ★ 2026-12-31：max_tool_rounds=0 → 不限制（原来兜底 30、封顶 200）
+            max_rounds=(min(int(cfg.get("max_tool_rounds") or 0), 200) or 10 ** 9)):
         if kind == "content":
             acc.append(val)
     return "".join(acc)

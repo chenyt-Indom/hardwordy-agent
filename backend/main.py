@@ -6146,12 +6146,14 @@ def model_unload():
 #   现在默认放到 60 轮，同时加一道**时间预算**（max_tool_seconds，默认 20 分钟）——
 #   光靠轮次防死循环不可靠：一轮可能很快，也可能很慢。
 MAX_TOOL_ROUNDS = 500
+# ★ 2026-12-31（用户要求）：轮次上限**取消** —— config.max_tool_rounds 填 0（或负数）＝不限制。
 
 # ★★ 2026-12-26（用户要求）：终检打回后的「返工预算」。
 #   终检没过会打回一轮，返工时模型可能连着跑几十轮工具、一直不出最终答复
 #   （12-26 17:0x 实测：答复已经显示，返工又跑了 46 轮 → 用户看到"迟迟不结束"）。
 #   给返工一个上限：超过这么多轮就强制收尾。
-GATE_REWORK_MAX_ROUNDS = 10
+# ★ 2026-12-31（用户要求「工具轮次 10 次太少，放到最多 100 次」）：返工预算 10 → 100。
+GATE_REWORK_MAX_ROUNDS = 0   # ★ 2026-12-31 用户要求「去掉轮次限制」→ 0 = 不限（原来 10→100→取消）
 
 # Ollama 解析"模型写出来的工具调用"失败时，会把 Go 的 JSON 错误塞进流里。
 # ⚠️ 用户看到的是一句英文，比如
@@ -10267,15 +10269,19 @@ async def chat(req: ChatRequest,
         # 「回答被截断在半句」的自动续写次数（最多 2 次，见下面的 [continue] 段）
         _cont_used = 0
         # 轮次/时间预算（用户要求把调度次数放宽到最多）
+        # ★ 2026-12-31（用户要求）：轮次 / 时间上限都取消 —— 配 0 或负数 = 不限制。
         try:
-            _max_rounds = int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS)
+            _max_rounds = int(cfg.get("max_tool_rounds") or 0)
         except Exception:
-            _max_rounds = MAX_TOOL_ROUNDS
-        _max_rounds = max(1, min(_max_rounds, MAX_TOOL_ROUNDS_HARD_CAP))
+            _max_rounds = 0
+        if _max_rounds > 0:
+            _max_rounds = max(1, min(_max_rounds, MAX_TOOL_ROUNDS_HARD_CAP))
+        else:
+            _max_rounds = 10 ** 9
         try:
-            _budget_s = float(cfg.get("max_tool_seconds") or 3600)
+            _budget_s = float(cfg.get("max_tool_seconds") or 0)
         except Exception:
-            _budget_s = 3600.0
+            _budget_s = 0.0
         _t_start = time.time()
         gen_params = dict(cfg)
 
@@ -10326,7 +10332,8 @@ async def chat(req: ChatRequest,
                 break
             # ★★ 2026-12-26（用户要求）：终检打回后的返工预算——最多再跑 GATE_REWORK_MAX_ROUNDS 轮。
             #   超了就强制收尾，不再让它在后台一轮轮跑工具（用户看到的是"答复出来了却迟迟不结束"）。
-            if _gate_rework_at is not None and (_round - _gate_rework_at) >= GATE_REWORK_MAX_ROUNDS:
+            if (GATE_REWORK_MAX_ROUNDS > 0 and _gate_rework_at is not None
+                    and (_round - _gate_rework_at) >= GATE_REWORK_MAX_ROUNDS):
                 logger.warning("[final-gate] 返工 %d 轮仍没收尾 → 强制结束本轮",
                                _round - _gate_rework_at)
                 yield json.dumps({"note": (
@@ -10361,7 +10368,7 @@ async def chat(req: ChatRequest,
                 logger.debug("老板中途指令注入失败", exc_info=True)
             # ★ 时间预算：轮次管不住"一轮很慢"的情况（读大文件、跑长脚本），
             #   所以再加一道墙钟上限。超了就收尾，但**不做静默退出**。
-            if _round > 0 and (time.time() - _t_start) > _budget_s:
+            if _budget_s > 0 and _round > 0 and (time.time() - _t_start) > _budget_s:
                 logger.warning("[rounds] 超过时间预算 %.0f 秒（第 %d 轮），转入收尾",
                                _budget_s, _round)
                 yield json.dumps({"note": (
@@ -13864,8 +13871,10 @@ async def chat_deepseek(req: ChatRequest,
                                        (perf.get(with_detect=False) or {}).get("max_tokens", 0)),
                         system_prompt=sys_prompt,
                         # 轮次上限跟主通道用同一份配置（用户要求放到最多）
+                        # ★ 2026-12-31：max_tool_rounds=0 → 传 0 给 client，client 侧当作不限制
                         max_rounds=(max(1, int(rounds)) if rounds else
-                                    max(1, min(int(cfg.get("max_tool_rounds") or MAX_TOOL_ROUNDS), MAX_TOOL_ROUNDS_HARD_CAP))),
+                                    (min(int(cfg.get("max_tool_rounds") or 0), MAX_TOOL_ROUNDS_HARD_CAP)
+                                     or 10 ** 9)),
                         # ★ 「光嘴上说说」兜底：要文件/图片却只写正文时退回一轮
                         guard=_ds_guard_factory(last_user),
                         # ★ 2026-11-23：每轮开头 / 每收到一片都查这个令牌，
@@ -20412,9 +20421,9 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
         # 时间预算（2026-11-15）：只放宽轮次不够 —— 一轮可能几秒也可能几分钟。
         # 和单人模式用同一个配置项，默认 60 分钟（★ 2026-12-25 放宽），到点就收尾而不是无限跑。
         try:
-            _budget_s = float(cfg.get("max_tool_seconds") or 3600)
+            _budget_s = float(cfg.get("max_tool_seconds") or 0)   # ★ 0 = 不限时
         except Exception:
-            _budget_s = 3600.0
+            _budget_s = 0.0
 
         def _exec_tool(name: str, args: dict) -> str:
             """原生工具调用的统一执行入口（云端 / 本地共用）。
@@ -20550,9 +20559,9 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
                     tool_executor=_exec_tool,
                     # ★ 2026-11-15：原来写死 12 轮，做大型项目必然半路被掐断
                     #   （实测一个 4 文件小项目就用了 10 轮）。和单人模式对齐。
-                    max_rounds=max(1, min(MAX_TOOL_ROUNDS_HARD_CAP,
-                                          int(cfg.get("max_tool_rounds")
-                                              or MAX_TOOL_ROUNDS))),
+                    # ★ 2026-12-31：max_tool_rounds=0 → 不限制
+                    max_rounds=(min(int(cfg.get("max_tool_rounds") or 0),
+                                    MAX_TOOL_ROUNDS_HARD_CAP) or 10 ** 9),
                     # ★ 2026-11-15：采样参数改成**和单人 /api/chat 完全同一套**。
                     #   原来这里写死 temperature=0.3 + thinking=True：
                     #     · 0.3 让模型的思考变得干巴、像在念清单 ——
@@ -20594,9 +20603,9 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
             if images:
                 _work[-1]["images"] = images      # Ollama 的多模态字段
             # 本地模型原来只给 6 轮（写两三个文件就到顶了），和单人对齐
-            _round_cap = max(1, min(MAX_TOOL_ROUNDS_HARD_CAP,
-                                    int(cfg.get("max_tool_rounds")
-                                        or MAX_TOOL_ROUNDS)))
+            # ★ 2026-12-31：max_tool_rounds=0 → 不限制
+            _round_cap = (min(int(cfg.get("max_tool_rounds") or 0),
+                              MAX_TOOL_ROUNDS_HARD_CAP) or 10 ** 9)
             for _rnd in range(_round_cap):
                 if ev.is_set():
                     cancelled = True

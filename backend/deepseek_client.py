@@ -745,6 +745,14 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
     if not model:
         model = "deepseek-flash"
 
+    # ★ 2026-12-31（用户要求「把轮次上限去掉」）：max_rounds <= 0 或 None = 不限制。
+    try:
+        max_rounds = int(max_rounds or 0)
+    except Exception:                                       # noqa: BLE001
+        max_rounds = 0
+    if max_rounds <= 0:
+        max_rounds = 10 ** 9
+
     conf = next((m for m in MODELS if m["id"] == model), None)
     wire_model = (conf or {}).get("wire_model") or model
     if thinking is None:
