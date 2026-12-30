@@ -208,6 +208,22 @@ def _auto_overlay():
         quiet_note(_e_ao2)
 
 
+_TOUCH_LAST = {"t": 0.0}
+
+
+def _touch_auto():
+    """★ 2026-12-31：任何鼠标动作 → 悬浮窗一定要弹出来（幂等 + 2 秒节流）"""
+    try:
+        import time as _t
+        now = _t.time()
+        if now - _TOUCH_LAST["t"] < 2.0:
+            return
+        _TOUCH_LAST["t"] = now
+        _auto_overlay()
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
 # ---------------------------------------------------------------- 按键表
 VK = {
     "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10,
@@ -312,6 +328,7 @@ def screen_size():
 
 # ---------------------------------------------------------------- 底层动作
 def set_pos(x, y, tries=4):
+    _touch_auto()
     """把鼠标挪到 (x,y)，并**回读校验**；偏差大就重试，最后兜底绝对坐标移动。
 
     返回 (ok, 实际x, 实际y, 最大误差px)
@@ -350,6 +367,7 @@ def set_pos(x, y, tries=4):
 
 
 def move_mouse(x, y, duration=0.0):
+    _touch_auto()
     d = float(duration or 0)
     if d > 0.01:
         x0, y0 = win32api.GetCursorPos()
@@ -363,6 +381,7 @@ def move_mouse(x, y, duration=0.0):
 
 
 def click_mouse(x=None, y=None, button="left", clicks=1, interval=0.08):
+    _touch_auto()
     if x is not None and y is not None:
         move_mouse(x, y)
     down, up = BTN.get(str(button).lower(), BTN["left"])
@@ -377,6 +396,7 @@ def click_mouse(x=None, y=None, button="left", clicks=1, interval=0.08):
 
 
 def drag_mouse(x1, y1, x2, y2, duration=0.5, button="left"):
+    _touch_auto()
     move_mouse(x1, y1)
     down, up = BTN.get(str(button).lower(), BTN["left"])
     _send_flag(down)
@@ -392,12 +412,14 @@ def drag_mouse(x1, y1, x2, y2, duration=0.5, button="left"):
 
 
 def scroll_mouse(amount, x=None, y=None):
+    _touch_auto()
     if x is not None and y is not None:
         move_mouse(x, y)
     user32.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, int(amount) * 120, 0)
 
 
 def press_key(combo):
+    _touch_auto()
     if isinstance(combo, (list, tuple)):        # keys 也接受 ["ctrl", "s"] 这种写法
         combo = "+".join(str(_k) for _k in combo)
     parts = [p for p in str(combo).replace(" ", "").split("+") if p]
@@ -467,6 +489,7 @@ def set_clipboard(text):
 
 
 def type_text(text):
+    _touch_auto()
     """输入文本：优先剪贴板粘贴（支持中文），失败则退化成逐字符按键（仅 ASCII）。"""
     s = str(text)
     if not s:

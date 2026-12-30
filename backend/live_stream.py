@@ -143,6 +143,35 @@ def task_busy() -> bool:
         return TASK["n"] > 0
 
 
+# ---------------------------------------------- 自动化会话标记（脚本操作鼠标时弹悬浮窗）
+# ★ 2026-12-31（用户要求）：调用鼠标 / 屏幕自动化 → 悬浮窗一定要弹出来；
+#   任务结束 / 手动终止 → 立刻收起消失。
+#   抖音脚本是直接 ctypes 操作鼠标（不走 mouse_auto 引擎），所以另开一个标记：
+#   脚本开头 auto_begin()（顺带拉起悬浮窗）、结尾 auto_end()（悬浮窗立刻关）。
+AUTO = {"active": False, "name": "", "ts": 0.0}
+
+
+def auto_begin(name: str = "屏幕自动化") -> dict:
+    AUTO["active"] = True
+    AUTO["name"] = name
+    AUTO["ts"] = time.time()
+    try:
+        start_overlay(auto=True)
+    except Exception:                                    # noqa: BLE001
+        pass
+    return {"ok": True, "name": name}
+
+
+def auto_end() -> None:
+    AUTO["active"] = False
+    AUTO["name"] = ""
+    AUTO["ts"] = 0.0
+
+
+def auto_active() -> bool:
+    return bool(AUTO.get("active"))
+
+
 def task_stop_all() -> int:
     """用户点「终止」→ 杀掉所有在跑的脚本进程（含代码卡片 / 工作区里跑的）。"""
     with TASK["lock"]:
@@ -187,6 +216,7 @@ def task_stop_all() -> int:
                 continue
     except Exception:                                    # noqa: BLE001
         pass
+    auto_end()      # ★ 终止 → 自动化会话结束，悬浮窗立刻收起
     return k
 
 
@@ -203,6 +233,8 @@ def snapshot() -> dict:
             "src": BUF["src"],
             "overlay": overlay_status(),
             "busy": task_busy(),
+            "auto_active": bool(AUTO.get("active")),
+            "auto_name": AUTO.get("name") or "",
             "port": PORT,
         }
 
@@ -325,5 +357,17 @@ def register(app) -> None:
     @app.post("/api/overlay/stop")
     def overlay_stop_route():
         return stop_overlay()
+
+    # ★ 2026-12-31（用户要求）：脚本调用鼠标时「悬浮窗一定要弹出来」。
+    #   脚本跑在独立进程里，拿不到后端内存里的 AUTO 标记 → 走 HTTP 通知后端
+    @app.post("/api/live/auto_begin")
+    def live_auto_begin_route(payload: dict = None):
+        name = (payload or {}).get("name") or "屏幕自动化"
+        return auto_begin(name)
+
+    @app.post("/api/live/auto_end")
+    def live_auto_end_route():
+        auto_end()
+        return {"ok": True}
 
     return True

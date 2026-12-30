@@ -183,11 +183,12 @@ def main():
             _st = str(ma.get("state") or "idle")
             # ★ 2026-12-31 修：只有「鼠标控制 / 屏幕自动化」在跑才显示；
             #   脚本任务（live.busy）不算 —— 否则没调鼠标也一直弹、还一闪一闪
-            _run_now = _st in ("running", "paused")
+            _auto = bool(live.get("auto_active"))
+            _run_now = (_st in ("running", "paused")) or _auto
             # ★ 自动模式（任务一开始由引擎弹出）：任务极短、轮询没赶上 running 时，4 秒后也自动关
             if (STATE.get("auto") and not STATE.get("seen_run") and not STATE.get("closing")
-                    and not _run_now
-                    and (time.time() - STATE.get("born", 0)) > 4.0):
+                    and not _run_now and not _auto
+                    and (time.time() - STATE.get("born", 0)) > 10.0):
                 STATE["closing"] = True
                 try:
                     foot.configure(text="任务已结束，窗口自动关闭…")
@@ -204,7 +205,7 @@ def main():
                         foot.configure(text="任务已结束，窗口自动关闭…")
                     except Exception:                          # noqa: BLE001
                         pass
-                    root.after(1200, on_close)
+                    root.after(0, on_close)      # ★ 任务结束 / 被终止 → 立刻收起
                 return
             active = bool(live.get("active"))
             thinking = live.get("thinking") or ""
