@@ -652,6 +652,10 @@
       <button class="icon-btn sb-float-logo" id="sbFloat" title="打开侧栏" aria-label="打开侧栏">◉</button>
       <h2>智能体对话<span id="uiVer" title="当前界面版本（用来确认是否加载了最新前端）"
             style="font-size:11px;font-weight:400;opacity:.45;margin-left:8px;"></span></h2>
+      <!-- 🖱 屏幕自动化（2026-12-31 用户要求）：5 个按钮合并成 2 个（鼠标控制 / 运行·停止），
+           放在主界面正上方的标题栏里（一直可见，不像顶栏那样会被折叠）。
+           按钮由 mouse_auto.js 渲染进这个 span。 -->
+      <span class="ma-topbar" id="maTopbar"></span>
       <!-- 主题切换（2026-11-08）：深色 ⇄ 浅色，点一下立刻切，选择存 localStorage。
            图标由 app.js 的 applyTheme() 更新（深色显示 ☀️＝点它变亮，浅色显示 🌙＝点它变暗）。 -->
       <button class="theme-btn" id="themeBtn" title="切换深色 / 浅色主题">🌙</button>

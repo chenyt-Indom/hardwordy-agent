@@ -120,7 +120,7 @@ def snapshot() -> dict:
 
 
 # ------------------------------------------------------------------ 悬浮窗进程
-def start_overlay() -> dict:
+def start_overlay(auto: bool = False) -> dict:
     st = overlay_status()
     if st["running"]:
         return {"ok": True, "pid": st["pid"], "already": True}
@@ -132,7 +132,8 @@ def start_overlay() -> dict:
         flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0)
     py = os.path.join(ROOT_DIR, "backend", "overlay.py")
     try:
-        p = subprocess.Popen([sys.executable, py], cwd=ROOT_DIR, env=env,
+        p = subprocess.Popen([sys.executable, py] + (["--auto"] if auto else []),
+                             cwd=ROOT_DIR, env=env,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              creationflags=flags)
     except Exception as e:                                  # noqa: BLE001

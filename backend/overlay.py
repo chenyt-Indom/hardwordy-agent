@@ -12,6 +12,7 @@
 """
 import json
 import os
+import sys
 import threading
 import time
 import urllib.request
@@ -31,7 +32,8 @@ C_WARN = "#B4690E"
 
 W, H = 430, 250
 
-STATE = {"live": {}, "ma": {}, "ok": False, "seen_run": False, "closing": False}
+STATE = {"live": {}, "ma": {}, "ok": False, "seen_run": False, "closing": False,
+         "born": time.time(), "auto": ("--auto" in sys.argv)}
 
 
 def http_get(path, timeout=0.8):
@@ -179,6 +181,17 @@ def main():
             ma = STATE["ma"] or {}
             # ★ 任务结束 / 被终止 → 悬浮窗自动消失（2026-12-31）
             _st = str(ma.get("state") or "idle")
+            # ★ 自动模式（任务一开始由引擎弹出）：任务极短、轮询没赶上 running 时，4 秒后也自动关
+            if (STATE.get("auto") and not STATE.get("seen_run") and not STATE.get("closing")
+                    and _st not in ("running", "paused")
+                    and (time.time() - STATE.get("born", 0)) > 4.0):
+                STATE["closing"] = True
+                try:
+                    foot.configure(text="任务已结束，窗口自动关闭…")
+                except Exception:                           # noqa: BLE001
+                    pass
+                root.after(200, on_close)
+                return
             if _st in ("running", "paused"):
                 STATE["seen_run"] = True
             elif STATE.get("seen_run") and _st in ("done", "stopped", "error", "idle"):

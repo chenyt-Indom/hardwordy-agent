@@ -8232,6 +8232,15 @@ html[data-theme="light"] .iter-site:hover {
 .ma-btn.ma-on{color:#fff;background:#4f9c74;border-color:#4f9c74}
 .ma-btn.ma-on:hover{background:#458c68}
 .ma-stat{font-size:12px;color:#5b6b62;line-height:1.5}
+/* 🖱 屏幕自动化：主界面正上方的两个按钮（2026-12-31 用户要求：5 个合并成 2 个） */
+.ma-topbar{display:inline-flex;gap:8px;align-items:center}
+.ma-topbtn{cursor:pointer;font-size:12px;color:#2f4a3c;background:#fff;border:1px solid #cfe3d7;border-radius:8px;padding:5px 12px;line-height:1.25;white-space:nowrap}
+.ma-topbtn:hover{background:#eef6f1;border-color:#a9d2bd}
+.ma-topbtn.ma-on,.ma-topbtn.ma-go{color:#fff;background:#4f9c74;border-color:#4f9c74}
+.ma-topbtn.ma-on:hover,.ma-topbtn.ma-go:hover{background:#458c68}
+.ma-topbtn.ma-stop{color:#fff;background:#b4544a;border-color:#b4544a}
+.ma-topbtn.ma-stop:hover{background:#a04a41}
+.ma-hint{font-size:11px;color:#8a9a91;line-height:1.5}
 .ma-stat.ma-err{color:#b4544a}
 .ma-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:#2f4a3c;cursor:pointer;user-select:none;padding:1px 0}
 .ma-switch input{width:34px;height:18px;margin:0;accent-color:#4f9c74;cursor:pointer}
