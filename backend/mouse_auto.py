@@ -311,24 +311,39 @@ def press_key(combo):
         time.sleep(0.01)
 
 
-def release_all():
-    """★ 任务结束 / 急停时立刻松开一切：所有按下的键 + 三个鼠标键。
+def is_down(vk):
+    """这个键 / 鼠标键此刻是不是真的还按着（GetAsyncKeyState 的 0x8000 位）。"""
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(int(vk)) & 0x8000)
+    except Exception as _e_dn:
+        quiet_note(_e_dn)
+        return False
 
-    场景：中途 stop 或异常时可能卡在 keydown 与 keyup 之间（或拖拽按下未抬起），
-    不松开就会出现「鼠标粘住 / 一直按着某个键」的残留。
-    用户要求：任务结束立刻停止控制。
+
+def release_all():
+    """★ 任务结束 / 急停时立刻松开一切：**只松开真的还按着的**键 + 鼠标键。
+
+    2026-12-31 实测踩坑：以前无条件发 LEFTUP/RIGHTUP/MIDDLEUP —— 光标停在网页上时，
+    单独一个 RIGHTUP 就足以让 Chrome / 网页弹出右键菜单（「在新标签页中打开链接」
+    「清屏 / 赞 / 评论」那种），用户看到的就是「每次点完都蹦出右键菜单」。单独的
+    LEFTUP 同理也可能被当成一次点击。改成先查 GetAsyncKeyState，只有真的按着才发 UP。
     """
     n = 0
     try:
         for vk in range(0x08, 0xFF):
+            if not is_down(vk):
+                continue
             win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
             n += 1
     except Exception as _e_rk:
         quiet_note(_e_rk)
     try:
-        for up in (win32con.MOUSEEVENTF_LEFTUP, win32con.MOUSEEVENTF_RIGHTUP,
-                   win32con.MOUSEEVENTF_MIDDLEUP):
-            win32api.mouse_event(up, 0, 0, 0, 0)
+        for vk, up in ((0x01, win32con.MOUSEEVENTF_LEFTUP),
+                       (0x02, win32con.MOUSEEVENTF_RIGHTUP),
+                       (0x04, win32con.MOUSEEVENTF_MIDDLEUP)):
+            if is_down(vk):
+                win32api.mouse_event(up, 0, 0, 0, 0)
+                n += 1
     except Exception as _e_rm:
         quiet_note(_e_rm)
     return n
@@ -982,6 +997,19 @@ class Engine(object):
         if op in MOUSE_OPS and not mouse_on():
             raise RuntimeError("「鼠标控制」按钮是关的 —— 先把它打开再动鼠标（步骤 op=%s）" % op)
 
+        # ★ 右键防误触：右键会弹出上下文菜单（浏览器「在新标签页中打开链接」/ 抖音「清屏·赞·评论」），
+        #   一弹就把页面顶掉。默认一律拦下，真要右键必须显式写 "allow_right": true。
+        if op in ("right_click", "rclick"):
+            if not st.get("allow_right"):
+                self.log("⚠ 已拦截 right_click：右键会弹上下文菜单（确实要右键请写 \"allow_right\": true）")
+                return True
+        elif op in ("click", "left_click", "lclick", "dblclick", "double_click", "drag"):
+            _btn = str(st.get("button", "left") or "left").strip().lower()
+            if _btn in ("right", "r", "右键") and not st.get("allow_right"):
+                st = dict(st)
+                st["button"] = "left"
+                self.log("⚠ 步骤写了 button=right → 已改成左键（防误触右键菜单；确实要右键请加 \"allow_right\": true）")
+
         if op in ("click", "left_click", "lclick"):
             click_mouse(st.get("x"), st.get("y"), st.get("button", "left"),
                         int(st.get("clicks", 1) or 1), float(st.get("interval", 0.08) or 0.08))
@@ -1201,7 +1229,7 @@ def load_task(name):
 
 # ---------------------------------------------------------------- 动作文档（给前端/模型看）
 SCHEMA_TEXT = """鼠标自动化 · 步骤写法（JSON 数组，每项一个动作）
-  {"op":"click","x":100,"y":200}                  点击（可加 "clicks":2 / "button":"right"）
+  {"op":"click","x":100,"y":200}                  点击（可加 "clicks":2；右键默认禁用，要右键必须加 "allow_right":true）
   {"op":"move","x":100,"y":200,"duration":0.3}    平滑移动
   {"op":"drag","x1":100,"y1":100,"x2":500,"y2":300,"duration":0.5}
   {"op":"scroll","amount":-3,"x":100,"y":200}     滚轮（负数向下）
