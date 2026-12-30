@@ -108,14 +108,15 @@ TASK = {"n": 0, "procs": [], "lock": threading.Lock()}
 
 
 def task_begin(tag: str = "") -> int:
-    """脚本/自动化开始 → 计数 +1，并自动弹出悬浮窗。"""
+    """脚本/自动化开始 → 计数 +1。
+
+    ★ 2026-12-31 修：这里不再拉起悬浮窗 —— 悬浮窗只在「鼠标控制 / 屏幕自动化」
+    真正在跑时弹出（由 mouse_auto._auto_overlay 负责），否则每次 run_python
+    都会弹一个窗口、来回开关闪个不停。
+    """
     with TASK["lock"]:
         TASK["n"] += 1
         n = TASK["n"]
-    try:
-        start_overlay(auto=True)
-    except Exception:                                    # noqa: BLE001
-        pass
     return n
 
 
@@ -207,7 +208,16 @@ def snapshot() -> dict:
 
 
 # ------------------------------------------------------------------ 悬浮窗进程
+_OV_START_LOCK = threading.Lock()
+
+
 def start_overlay(auto: bool = False) -> dict:
+    """串行化：并发调用只起一个窗口（防重复弹窗/闪烁）。"""
+    with _OV_START_LOCK:
+        return _start_overlay_impl(auto)
+
+
+def _start_overlay_impl(auto: bool = False) -> dict:
     st = overlay_status()
     if st["running"]:
         return {"ok": True, "pid": st["pid"], "already": True}

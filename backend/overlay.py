@@ -181,9 +181,9 @@ def main():
             ma = STATE["ma"] or {}
             # ★ 任务结束 / 被终止 → 悬浮窗自动消失（2026-12-31）
             _st = str(ma.get("state") or "idle")
-            # ★ 脚本/自动化也在跑（live.busy）→ 同样算「任务进行中」（2026-12-31 修）
-            _busy = bool(live.get("busy"))
-            _run_now = _st in ("running", "paused") or _busy
+            # ★ 2026-12-31 修：只有「鼠标控制 / 屏幕自动化」在跑才显示；
+            #   脚本任务（live.busy）不算 —— 否则没调鼠标也一直弹、还一闪一闪
+            _run_now = _st in ("running", "paused")
             # ★ 自动模式（任务一开始由引擎弹出）：任务极短、轮询没赶上 running 时，4 秒后也自动关
             if (STATE.get("auto") and not STATE.get("seen_run") and not STATE.get("closing")
                     and not _run_now
