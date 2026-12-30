@@ -8332,6 +8332,16 @@ def _make_ui_channel(loop, live_ui, timeout: float = 300.0):
             # 勾了"本次任务不再询问" → 直接批准，不弹框、不阻塞
             _AUTO_OK["hits"] += 1
             return True
+        # 【脚本申请】开关（2026-12-31 用户要求）：关掉 → 不弹窗，直接批准执行脚本。
+        # 只对 kind == "python"（跑脚本/代码）生效；git_push 这类对外发布仍然要问。
+        try:
+            if ((payload or {}).get("kind") == "python"
+                    and config.load_config().get("script_ask_enabled") is False):
+                _AUTO_OK["hits"] += 1
+                logger.info("[confirm] 「脚本申请」是关的 → 不弹窗，直接批准执行脚本")
+                return True
+        except Exception:
+            logger.debug("silent-except", exc_info=True)
         item = _request("confirm", payload)
         return bool(item and item.get("allow"))
 

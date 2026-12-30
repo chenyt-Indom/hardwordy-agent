@@ -3987,6 +3987,8 @@
       auto_memorize: $('.pill[data-cfg="auto_memorize"]').classList.contains("on"),
       code_auto_route: $('.pill[data-cfg="code_auto_route"]').classList.contains("on"),
       code_exec_enabled: $('.pill[data-cfg="code_exec_enabled"]').classList.contains("on"),
+      // 【脚本申请】2026-12-31：开着=跑脚本前弹窗问，关掉=不弹窗直接执行
+      script_ask_enabled: $('.pill[data-cfg="script_ask_enabled"]').classList.contains("on"),
       // ⚠️ 带上询问方式：否则用户改完模式、再点任意开关时，
       //    保存的 body 里没有 ask_mode —— 后端只 merge 传了的键，本身不会丢，
       //    但两处状态容易不同步（这里显式带上，前端为准）。
@@ -4042,6 +4044,12 @@
       // 开启"本地算代码"是**有风险的操作**，必须明确说清而不是默默打开
       if (key === "code_exec_enabled" && p.classList.contains("on")) {
         showToast("已开启：模型写的 Python 会在你电脑上真实执行（临时目录 + 时限，会拦截删除/联网类操作）", "warn");
+      }
+      // 【脚本申请】2026-12-31 用户要求：开着 = 跑脚本前先弹窗问；关掉 = 不弹窗直接执行
+      if (key === "script_ask_enabled") {
+        const _sa = p.classList.contains("on");
+        showToast(_sa ? "已开启「脚本申请」：跑脚本前会先弹窗问你"
+                      : "已关闭「脚本申请」：跑脚本不再弹窗，直接执行", _sa ? "ok" : "warn");
       }
       // 【协同】三态开关不在这里：pill 已去掉 data-cfg，改由 #collabPill 自己的 onclick
       //   （setCollabState 那一段）处理，避免和这套布尔逻辑重复触发。
@@ -9192,6 +9200,8 @@
         `<div class="confirm-reason">${escapeHtml(ui.reason || "模型请求执行一段有风险的代码")}</div>` +
         '<pre class="confirm-code"><code></code></pre>' +
         '<div class="confirm-tip">批准后会在本机真实执行（临时目录、有运行时限）。不确定就别点允许。</div>' +
+        // 2026-12-31：总开关位置（弹窗里那个勾只对本轮有效）
+        '<div class="confirm-tip">想以后都不弹：⚙ 设置 → 💬 对话能力 → 关掉「脚本申请」。</div>' +
         // 「本次任务不再询问」：只对这一轮对话生效（后端每轮清零），不是永久授权
         '<label class="confirm-remember"><input type="checkbox" id="cfRemember">' +
         '<span>本次任务不再询问（本轮剩余操作自动确认）</span></label>' +
