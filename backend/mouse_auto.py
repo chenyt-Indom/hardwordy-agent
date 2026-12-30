@@ -389,63 +389,76 @@ def activate_window(title):
 
 # ---------------------------------------------------------------- 坐标自检
 def click_probe(timeout=6.0):
-    """在自建的置顶小窗上实测「点击 + 拖动」是否真的生效。
+    """在独立子进程的置顶小窗上实测「点击 + 拖动」是否真的生效。
 
+    ★ 为什么必须是子进程：Tk/Tcl 不是线程安全的。老版本在后台线程里
+      tk.Tk() + mainloop()，2026-12-31 两次把主进程崩掉（Windows 事件日志
+      pythonw.exe / tcl86t.dll / 0x80000003 = Tcl panic）。现在 Tk 跑在子进程
+      自己的主线程里，主进程完全不碰 Tk，不会再闪退。
     返回 {"ok":bool, "click":bool, "drag":bool, "center":[x,y], "err":str}
     """
-    import tkinter as tk
+    import subprocess
+    import sys as _sys
 
     got = {"click": None, "drag": None, "center": None}
     ready = threading.Event()
-    stop_ev = threading.Event()
     state = {"err": ""}
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_probe_win.py")
+    flags = 0
+    if os.name == "nt":
+        flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0)
+    try:
+        proc = subprocess.Popen(
+            [_sys.executable, script, str(timeout)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", creationflags=flags)
+    except Exception as _e_sp:
+        quiet_note(_e_sp)
+        return {"ok": False, "click": False, "drag": False, "center": [],
+                "err": "自检进程起不来"}
 
-    def ui_thread():
+    def reader():
         try:
-            root = tk.Tk()
-            root.geometry("300x180+420+380")
-            root.attributes("-topmost", True)
-            root.title("hardwordy 坐标自检")
-            c = tk.Canvas(root, bg="white")
-            c.pack(fill="both", expand=True)
-            c.bind("<Button-1>", lambda e: got.__setitem__("click", (e.x_root, e.y_root)))
-            c.bind("<B1-Motion>", lambda e: got.__setitem__("drag", (e.x_root, e.y_root)))
-            root.update_idletasks()
-            got["center"] = [root.winfo_rootx() + 150, root.winfo_rooty() + 90]
-            ready.set()
-            root.after(int(timeout * 1000), root.destroy)
+            for line in proc.stdout:
+                line = (line or "").strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception as _e_j:
+                    quiet_note(_e_j)
+                    continue
+                ev = d.get("ev")
+                if ev == "ready":
+                    got["center"] = d.get("center")
+                    ready.set()
+                elif ev == "click":
+                    got["click"] = d.get("pos")
+                elif ev == "drag":
+                    got["drag"] = d.get("pos")
+        except Exception as _e_r:
+            state["err"] = repr(_e_r)[:200]
 
-            def _watch_stop():
-                if stop_ev.is_set():
-                    try:
-                        root.destroy()
-                    except Exception as _e_rs:
-                        quiet_note(_e_rs)
-                    return
-                root.after(40, _watch_stop)
-
-            root.after(40, _watch_stop)
-            root.mainloop()
-        except Exception as _e_ui:
-            state["err"] = repr(_e_ui)[:200]
-            ready.set()
-
-    th = threading.Thread(target=ui_thread, daemon=True)
+    th = threading.Thread(target=reader, daemon=True)
     th.start()
 
     def _close_ui():
-        stop_ev.set()
         try:
-            th.join(1.2)
-        except Exception as _e_j:
-            quiet_note(_e_j)
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+        except Exception as _e_c:
+            quiet_note(_e_c)
+
     if not ready.wait(timeout):
-        stop_ev.set()   # ★ 超时也要置位：ui_thread 晚到建出的窗会被 _watch_stop 40ms 内关掉（否则置顶残留最长 timeout 秒）
-        return {"ok": False, "click": False, "drag": False, "center": [], "err": "自检窗口没起来"}
+        _close_ui()
+        return {"ok": False, "click": False, "drag": False, "center": [],
+                "err": "自检窗口没起来"}
     time.sleep(0.45)
     if state["err"]:
         _close_ui()
-        return {"ok": False, "click": False, "drag": False, "center": [], "err": state["err"]}
+        return {"ok": False, "click": False, "drag": False, "center": [],
+                "err": state["err"]}
 
     cx, cy = got["center"]
     ok, ax, ay, err = set_pos(cx, cy)
