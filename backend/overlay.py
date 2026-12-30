@@ -181,9 +181,12 @@ def main():
             ma = STATE["ma"] or {}
             # ★ 任务结束 / 被终止 → 悬浮窗自动消失（2026-12-31）
             _st = str(ma.get("state") or "idle")
+            # ★ 脚本/自动化也在跑（live.busy）→ 同样算「任务进行中」（2026-12-31 修）
+            _busy = bool(live.get("busy"))
+            _run_now = _st in ("running", "paused") or _busy
             # ★ 自动模式（任务一开始由引擎弹出）：任务极短、轮询没赶上 running 时，4 秒后也自动关
             if (STATE.get("auto") and not STATE.get("seen_run") and not STATE.get("closing")
-                    and _st not in ("running", "paused")
+                    and not _run_now
                     and (time.time() - STATE.get("born", 0)) > 4.0):
                 STATE["closing"] = True
                 try:
@@ -192,7 +195,7 @@ def main():
                     pass
                 root.after(200, on_close)
                 return
-            if _st in ("running", "paused"):
+            if _run_now:
                 STATE["seen_run"] = True
             elif STATE.get("seen_run") and _st in ("done", "stopped", "error", "idle"):
                 if not STATE.get("closing"):

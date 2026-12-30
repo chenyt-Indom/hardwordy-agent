@@ -15700,7 +15700,19 @@ def code_run(req: CodeRunRequest):
     用户点"运行"这个动作本身就是批准，所以这里不再二次弹窗。
     走的是和模型同一个沙箱（临时目录、超时、拿不到应用数据目录）。
     """
-    r = tools.run_code(req.code, allow_risky=True)
+    try:                      # ★ 代码卡片「▶ 运行」= 任务进行中 → 悬浮窗自动弹出（2026-12-31）
+        from . import live_stream as _ls_cr
+        _ls_cr.task_begin("script")
+    except Exception:                                    # noqa: BLE001
+        _ls_cr = None
+    try:
+        r = tools.run_code(req.code, allow_risky=True)
+    finally:
+        if _ls_cr is not None:
+            try:
+                _ls_cr.task_end()
+            except Exception:                            # noqa: BLE001
+                pass
     r.pop("needs_confirm", None)
     return {"ok": True, **r}
 
@@ -15793,6 +15805,19 @@ def chat_stop(body: dict | None = None):
     """
     session = str(((body or {}).get("session_id")) or "").strip()
     killed = _stop_streams(session)
+    # ★ 2026-12-31（用户报）：点「终止」后鼠标还在动 → 终止要连屏幕自动化一起停：
+    #   ① 鼠标自动化引擎停（松开按键、总开关关回）② 在跑的脚本进程杀掉 ③ 悬浮窗随之消失
+    try:
+        from . import mouse_auto as _ma_stop
+        if str(getattr(_ma_stop.ENGINE, "state", "")) in ("running", "paused"):
+            _ma_stop.ENGINE.stop()
+    except Exception:                                    # noqa: BLE001
+        pass
+    try:
+        from . import live_stream as _ls_stop
+        _ls_stop.task_stop_all()
+    except Exception:                                    # noqa: BLE001
+        pass
     # ★ 2026-11-23：除了掐上游连接，还必须**置位终止令牌** —— 工具跑在线程池里，
     #   断连接管不到它；令牌置位后，工具一结束就不再继续下一轮、不再调模型。
     flagged = _request_stop(session)

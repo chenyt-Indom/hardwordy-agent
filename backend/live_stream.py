@@ -103,6 +103,61 @@ def overlay_status() -> dict:
     return {"running": alive, "pid": (p.pid if alive else 0)}
 
 
+# ------------------------------------------------ 运行中任务登记（脚本 / 自动化）
+TASK = {"n": 0, "procs": [], "lock": threading.Lock()}
+
+
+def task_begin(tag: str = "") -> int:
+    """脚本/自动化开始 → 计数 +1，并自动弹出悬浮窗。"""
+    with TASK["lock"]:
+        TASK["n"] += 1
+        n = TASK["n"]
+    try:
+        start_overlay(auto=True)
+    except Exception:                                    # noqa: BLE001
+        pass
+    return n
+
+
+def task_end() -> int:
+    with TASK["lock"]:
+        TASK["n"] = max(0, TASK["n"] - 1)
+        TASK["procs"] = [p for p in TASK["procs"] if p.poll() is None]
+        return TASK["n"]
+
+
+def task_reg_proc(p) -> None:
+    with TASK["lock"]:
+        TASK["procs"].append(p)
+
+
+def task_unreg_proc(p) -> None:
+    with TASK["lock"]:
+        if p in TASK["procs"]:
+            TASK["procs"].remove(p)
+
+
+def task_busy() -> bool:
+    with TASK["lock"]:
+        return TASK["n"] > 0
+
+
+def task_stop_all() -> int:
+    """用户点「终止」→ 杀掉所有登记在册的脚本进程。"""
+    with TASK["lock"]:
+        ps = list(TASK["procs"])
+        TASK["procs"] = []
+    k = 0
+    for p in ps:
+        try:
+            if p.poll() is None:
+                p.kill()
+                k += 1
+        except Exception:                                # noqa: BLE001
+            pass
+    return k
+
+
 def snapshot() -> dict:
     with LOCK:
         return {
@@ -115,6 +170,7 @@ def snapshot() -> dict:
             "seq": BUF["seq"],
             "src": BUF["src"],
             "overlay": overlay_status(),
+            "busy": task_busy(),
             "port": PORT,
         }
 

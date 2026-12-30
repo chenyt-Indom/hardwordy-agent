@@ -7466,6 +7466,14 @@ def run_code(code: str, allow_risky: bool = False, stdin_text: str = "",
                           creationflags=_NOWIN,
                           stdout=_sp.PIPE, stderr=_sp.PIPE,
                           text=True, encoding="utf-8", errors="replace")
+            try:                      # ★ 登记进程：用户点「终止」时要能杀掉它（2026-12-31）
+                try:
+                    from . import live_stream as _ls_task
+                except Exception:                        # noqa: BLE001
+                    import live_stream as _ls_task
+                _ls_task.task_reg_proc(p)
+            except Exception:                            # noqa: BLE001
+                pass
         except Exception as exc:
             return {"needs_confirm": False, "risky": risky, "out": "", "rc": -1,
                     "seconds": round(time.time() - t0, 2), "persistent": "",
@@ -9778,8 +9786,27 @@ def _do_run_python(arguments, ui_events=None, context=None):
     # `EOFError` / `ValueError: invalid literal for int(): ''`，
     # 模型会误以为自己的代码写错了（实测就是这么绕了好几轮的）。
     _stdin = str(a.get("stdin") or "")
-    r = run_code(code, allow_risky=False, stdin_text=_stdin,
-                 limit=run_limit_for(context))
+    try:                      # ★ 脚本跑起来 = 任务进行中 → 悬浮窗自动弹出（2026-12-31）
+        try:
+            from . import live_stream as _ls_t
+        except Exception:                                # noqa: BLE001
+            import live_stream as _ls_t
+    except Exception:                                    # noqa: BLE001
+        _ls_t = None
+    if _ls_t is not None:
+        try:
+            _ls_t.task_begin("script")
+        except Exception:                                # noqa: BLE001
+            pass
+    try:
+        r = run_code(code, allow_risky=False, stdin_text=_stdin,
+                     limit=run_limit_for(context))
+    finally:
+        if _ls_t is not None:
+            try:
+                _ls_t.task_end()
+            except Exception:                            # noqa: BLE001
+                pass
     if r.get("needs_confirm"):
         ask = (context or {}).get("confirm")
         risk = "、".join(r.get("risky") or [])
@@ -9795,8 +9822,20 @@ def _do_run_python(arguments, ui_events=None, context=None):
                     "先把你要做什么、为什么这么做说清楚，等用户同意再试。\n"
                     "⚠️ **绝对不要编造执行结果或用模拟数据冒充真实输出** ——"
                     "那会让用户以为结果是真的。如实说明「被拒绝了」即可。" % risk)
-        r = run_code(code, allow_risky=True, stdin_text=_stdin,
-                     limit=run_limit_for(context))
+        if _ls_t is not None:
+            try:
+                _ls_t.task_begin("script")
+            except Exception:                            # noqa: BLE001
+                pass
+        try:
+            r = run_code(code, allow_risky=True, stdin_text=_stdin,
+                         limit=run_limit_for(context))
+        finally:
+            if _ls_t is not None:
+                try:
+                    _ls_t.task_end()
+                except Exception:                        # noqa: BLE001
+                    pass
     # 把这次执行的代码与结果推给前端 → 界面渲染成"可直接编辑重跑"的代码卡片
     if isinstance(ui_events, list):
         ui_events.append({"type": "code", "code": code, "stdin": _stdin,

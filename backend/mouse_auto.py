@@ -1530,6 +1530,12 @@ def register(app):
     @app.post("/api/mouseauto/stop")
     async def _ma_stop():
         ENGINE.stop()
+        # ★ 2026-12-31：悬浮窗上的「⏹ 停止操作」也把在跑的脚本一起杀掉
+        try:
+            from . import live_stream as _ls_ms
+            _ls_ms.task_stop_all()
+        except Exception:                                # noqa: BLE001
+            pass
         return {"ok": True, "state": ENGINE.state}
 
     @app.post("/api/mouseauto/pause")
