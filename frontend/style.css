@@ -8206,3 +8206,15 @@ html[data-theme="light"] .iter-site:hover {
 /* ★ 2026-12-30：顶栏顺序按 DOM 走（用户要求：协同/深度问/记忆/知识库/联网 放最左）
    .tq-btn 自带 order:10（侧栏那套「未点名排最后」），在顶栏里会把 待批准/推荐 甩到最后 → 归零 */
 #topBar .tq-btn { order: 0; }
+/* ★ 2026-12-30：磁盘清理面板（cleanup.js）—— 设置抽屉里「🧹 磁盘清理」那一节 */
+.cl-head{font-size:13px;color:#334155;margin-bottom:6px}
+.cl-head small{color:#64748b;font-weight:400}
+.cl-list{display:flex;flex-direction:column;gap:4px;margin:6px 0 10px}
+.cl-row{display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid #e2e8f0;border-radius:8px;cursor:pointer;font-size:12px}
+.cl-row:hover{background:#f8fafc}
+.cl-cb{margin:0;flex:none}
+.cl-nm{flex:1;color:#1e293b}
+.cl-sz{color:#64748b;font-size:11px;white-space:nowrap}
+.cl-btns{display:flex;gap:8px;flex-wrap:wrap}
+.cl-foot{margin-top:8px;font-size:11px;color:#64748b;line-height:1.6}
+.cl-hint{font-size:12px;color:#64748b}

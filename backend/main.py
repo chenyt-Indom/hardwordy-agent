@@ -21418,4 +21418,21 @@ try:
 except Exception as _ds_err:  # 设计台挂载失败不许拖垮主服务，但要把原因打出来
     print("[design_studio] 路由注册失败:", repr(_ds_err))
 
+# ---- 磁盘清理中心 Disk Cleanup（2026-12-30）：/api/cleanup/* ----
+# 老板要求：截图/备份/缓存一直堆在 data/ 会占空间 → 给「一键释放」+「定期清除」。
+try:
+    from . import disk_cleanup as _disk_cleanup
+    _disk_cleanup.register(app)
+except Exception as _dc_err:
+    print("[disk_cleanup] 路由注册失败:", repr(_dc_err))
+
+# ---- 鼠标自动化 Mouse Auto（2026-12-30）：/api/mouseauto/* ----
+# 让程序像人一样操控鼠标/键盘（点击/拖动/滚动/输入/图像识别/循环），
+# 开跑前强制做「坐标自检」（屏幕/截图一致 + 定位回读误差≤2px + 点击拖动实测）。
+try:
+    from . import mouse_auto as _mouse_auto
+    _mouse_auto.register(app)
+except Exception as _ma_err:
+    print("[mouse_auto] 路由注册失败:", repr(_ma_err))
+
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

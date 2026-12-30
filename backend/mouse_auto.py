@@ -1,0 +1,1015 @@
+# -*- coding: utf-8 -*-
+"""鼠标自动化引擎（mouse_auto）—— 让 hardwordy 像人一样操控鼠标/键盘，持续多轮把事干完。
+
+动作原语（steps 里每项一个 dict，op 字段选动作）：
+  move / click / dblclick / rclick / drag / scroll / type / key / wait
+  wait_image（等某张图出现，可选自动点它）/ if_image（看图走分支）
+  loop（循环 N 轮，times=0 无限轮）/ screenshot / open / activate / clipboard
+
+★ 任务开始前强制「坐标自检」preflight（2026-12-30 老板硬要求）：
+  ① 屏幕尺寸 vs 截图尺寸是否一致（DPI 不统一 → 坐标必偏）
+  ② 4 个采样点 SetCursorPos → GetCursorPos 回读误差（>2px 判不合格）
+  ③ 在自建的置顶小窗上实测「点击」和「拖动」是否真的被系统收到
+  任一项不过 → 拒绝开跑，并把原因写进日志。
+
+设计要点：
+  · 纯 win32 API（pywin32）+ ctypes + PIL/cv2 —— 不依赖 pyautogui（本机没装也能跑）
+  · 后台线程执行：可 pause / resume / stop；loop=0 → 一直轮，直到 stop
+  · 安全阀 failsafe：鼠标甩到屏幕左上角(<=2px) 或按 ESC → 立刻停
+  · 录制：轮询鼠标把真人点击录成 steps（录一次 → 回放 N 轮）
+  · 任务存盘：data/mouse_auto/tasks/<name>.json
+  · 路由：/api/mouseauto/*   （register(app) 挂载，风格同 design_studio）
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import threading
+import time
+import traceback
+from collections import deque
+
+# ★ 必须放模块级：本文件开了 from __future__ import annotations，
+#   FastAPI 解析字符串注解 "Request" 只认模块级全局（放 register 里会 422）。
+from fastapi import Request
+
+import ctypes
+import win32api
+import win32con
+import win32clipboard
+import win32gui
+
+# ---------------------------------------------------------------- DPI 统一
+# 不设的话：GetCursorPos/SetCursorPos 用缩放后的逻辑坐标(1707x1067)，
+# 而 ImageGrab 截出来是物理像素(2560x1600) —— 模板匹配出来的坐标会点偏。
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)      # PER_MONITOR_AWARE
+except Exception as _e_dpi:
+    DPI_ERR = repr(_e_dpi)[:120]
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception as _e_dpi2:
+        DPI_ERR += " | " + repr(_e_dpi2)[:120]
+else:
+    DPI_ERR = ""
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(ROOT, "data", "mouse_auto")
+TASKS_DIR = os.path.join(DATA_DIR, "tasks")
+SHOTS_DIR = os.path.join(DATA_DIR, "shots")
+for _d in (DATA_DIR, TASKS_DIR, SHOTS_DIR):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except Exception as _e_mk:
+        DPI_ERR += " | mkdir:" + repr(_e_mk)[:80]
+
+QUIET = []
+
+
+def quiet_note(e):
+    """被忽略的异常留痕（不吞错：写进 QUIET，供排障查看）。"""
+    if len(QUIET) > 200:
+        del QUIET[:100]
+    QUIET.append(repr(e)[:160])
+
+
+# ---------------------------------------------------------------- 按键表
+VK = {
+    "ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10,
+    "win": 0x5B, "lwin": 0x5B, "rwin": 0x5C,
+    "enter": 0x0D, "return": 0x0D, "esc": 0x1B, "escape": 0x1B,
+    "tab": 0x09, "space": 0x20, "backspace": 0x08, "bs": 0x08,
+    "delete": 0x2E, "del": 0x2E, "insert": 0x2D,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "capslock": 0x14, "printscreen": 0x2C, "pause": 0x13,
+    "numlock": 0x90, "scrolllock": 0x91,
+    "`": 0xC0, "-": 0xBD, "=": 0xBB, "[": 0xDB, "]": 0xDD,
+    "\\": 0xDC, ";": 0xBA, "'": 0xDE, ",": 0xBC, ".": 0xBE, "/": 0xBF,
+}
+for _i in range(1, 13):
+    VK["f%d" % _i] = 0x6F + _i          # F1=0x70
+for _i in range(10):
+    VK["num%d" % _i] = 0x60 + _i
+
+BTN = {
+    "left": (win32con.MOUSEEVENTF_LEFTDOWN, win32con.MOUSEEVENTF_LEFTUP),
+    "right": (win32con.MOUSEEVENTF_RIGHTDOWN, win32con.MOUSEEVENTF_RIGHTUP),
+    "middle": (win32con.MOUSEEVENTF_MIDDLEDOWN, win32con.MOUSEEVENTF_MIDDLEUP),
+}
+
+user32 = ctypes.windll.user32
+
+
+def vk_of(name):
+    """按键名 → 虚拟键码（'ctrl' / 'a' / 'f5' 都能认）。"""
+    n = str(name).strip().lower()
+    if n in VK:
+        return VK[n]
+    if len(n) == 1:
+        return ord(n.upper())
+    raise ValueError("不认识的按键：%s" % name)
+
+
+def screen_size():
+    try:
+        return [int(win32api.GetSystemMetrics(0)), int(win32api.GetSystemMetrics(1))]
+    except Exception as _e_ss:
+        quiet_note(_e_ss)
+        return [0, 0]
+
+
+# ---------------------------------------------------------------- 底层动作
+def set_pos(x, y, tries=4):
+    """把鼠标挪到 (x,y)，并**回读校验**；偏差大就重试，最后兜底绝对坐标移动。
+
+    返回 (ok, 实际x, 实际y, 最大误差px)
+    —— 老板要求：每次任务开始前校验坐标，点击/拖动都要靠谱，这里就是那道闸。
+    """
+    sw, sh = screen_size()
+    x = int(round(float(x)))
+    y = int(round(float(y)))
+    if sw > 0:
+        x = max(0, min(sw - 1, x))
+    if sh > 0:
+        y = max(0, min(sh - 1, y))
+    best = 10 ** 6
+    ax, ay = x, y
+    for i in range(max(1, int(tries))):
+        try:
+            win32api.SetCursorPos((x, y))
+        except Exception as _e_sp:
+            quiet_note(_e_sp)
+        time.sleep(0.012)
+        ax, ay = win32api.GetCursorPos()
+        err = max(abs(ax - x), abs(ay - y))
+        if err < best:
+            best = err
+        if err <= 1:
+            return True, ax, ay, err
+        if i == max(1, int(tries)) - 1 and sw > 0 and sh > 0:
+            # 兜底：绝对坐标鼠标事件（DPI 无关，实测误差 <=9px）
+            user32.mouse_event(0x0001 | 0x8000,
+                               int(round(x * 65535.0 / max(1, sw - 1))),
+                               int(round(y * 65535.0 / max(1, sh - 1))), 0, 0)
+            time.sleep(0.02)
+            ax, ay = win32api.GetCursorPos()
+            err = max(abs(ax - x), abs(ay - y))
+            if err < best:
+                best = err
+            if err <= 2:
+                return True, ax, ay, err
+    return False, ax, ay, best
+
+
+def move_mouse(x, y, duration=0.0):
+    d = float(duration or 0)
+    if d > 0.01:
+        x0, y0 = win32api.GetCursorPos()
+        steps = max(2, min(240, int(d * 60)))
+        for i in range(1, steps + 1):
+            t = i / float(steps)
+            set_pos(x0 + (float(x) - x0) * t, y0 + (float(y) - y0) * t, tries=1)
+            time.sleep(d / steps)
+    else:
+        set_pos(x, y)
+
+
+def click_mouse(x=None, y=None, button="left", clicks=1, interval=0.08):
+    if x is not None and y is not None:
+        move_mouse(x, y)
+    down, up = BTN.get(str(button).lower(), BTN["left"])
+    n = max(1, int(clicks or 1))
+    for i in range(n):
+        win32api.mouse_event(down, 0, 0, 0, 0)
+        time.sleep(0.02)
+        win32api.mouse_event(up, 0, 0, 0, 0)
+        if i < n - 1:
+            time.sleep(max(0.0, float(interval or 0)))
+
+
+def drag_mouse(x1, y1, x2, y2, duration=0.5, button="left"):
+    move_mouse(x1, y1)
+    down, up = BTN.get(str(button).lower(), BTN["left"])
+    win32api.mouse_event(down, 0, 0, 0, 0)
+    time.sleep(0.08)
+    x1, y1, x2, y2 = float(x1), float(y1), float(x2), float(y2)
+    steps = max(4, min(120, int(max(0.2, float(duration or 0.5)) * 60)))
+    for i in range(1, steps + 1):
+        t = i / float(steps)
+        set_pos(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, tries=1)
+        time.sleep(max(0.001, float(duration or 0.5) / steps))
+    time.sleep(0.05)
+    win32api.mouse_event(up, 0, 0, 0, 0)
+
+
+def scroll_mouse(amount, x=None, y=None):
+    if x is not None and y is not None:
+        move_mouse(x, y)
+    user32.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, int(amount) * 120, 0)
+
+
+def press_key(combo):
+    parts = [p for p in str(combo).replace(" ", "").split("+") if p]
+    if not parts:
+        return
+    vks = [vk_of(p) for p in parts]
+    for vk in vks:
+        win32api.keybd_event(vk, 0, 0, 0)
+        time.sleep(0.01)
+    for vk in reversed(vks):
+        win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.01)
+
+
+def set_clipboard(text):
+    for _ in range(8):
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardText(str(text), win32con.CF_UNICODETEXT)
+            finally:
+                win32clipboard.CloseClipboard()
+            return True
+        except Exception as _e_cb:
+            quiet_note(_e_cb)
+            time.sleep(0.05)
+    return False
+
+
+def type_text(text):
+    """输入文本：优先剪贴板粘贴（支持中文），失败则退化成逐字符按键（仅 ASCII）。"""
+    s = str(text)
+    if not s:
+        return True
+    if set_clipboard(s):
+        time.sleep(0.06)
+        press_key("ctrl+v")
+        return True
+    for ch in s:
+        if ch == "\n":
+            press_key("enter")
+        elif ch == "\t":
+            press_key("tab")
+        else:
+            try:
+                press_key(ch)
+            except Exception as _e_ch:
+                quiet_note(_e_ch)
+    return False
+
+
+def grab_bgr():
+    from PIL import ImageGrab
+    import numpy as np
+    im = ImageGrab.grab()
+    arr = np.array(im)
+    return arr[:, :, ::-1].copy()
+
+
+def imread_bgr(path):
+    import numpy as np
+    import cv2
+    buf = np.fromfile(path, dtype=np.uint8)
+    return cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+
+def find_image(path, confidence=0.85, region=None):
+    """在屏幕上找一张模板图。返回 (score, cx, cy)；没找到时 cx=None。"""
+    import cv2
+    tpl = imread_bgr(path)
+    if tpl is None:
+        raise FileNotFoundError("模板图读不到：%s" % path)
+    shot = grab_bgr()
+    x0 = y0 = 0
+    if region and len(region) == 4:
+        x0, y0, x1, y1 = [int(v) for v in region]
+        shot = shot[y0:y1, x0:x1]
+    if shot.shape[0] < tpl.shape[0] or shot.shape[1] < tpl.shape[1]:
+        return 0.0, None, None
+    res = cv2.matchTemplate(shot, tpl, cv2.TM_CCOEFF_NORMED)
+    _, maxv, _, maxloc = cv2.minMaxLoc(res)
+    if maxv >= float(confidence):
+        return (float(maxv),
+                int(x0 + maxloc[0] + tpl.shape[1] // 2),
+                int(y0 + maxloc[1] + tpl.shape[0] // 2))
+    return float(maxv), None, None
+
+
+def activate_window(title):
+    """把标题里含 title 的窗口拉到最前。返回实际命中的标题（没找到返回 ''）。"""
+    t = str(title or "").strip().lower()
+    if not t:
+        return ""
+    found = []
+
+    def enum_cb(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            name = win32gui.GetWindowText(hwnd) or ""
+            if t in name.lower():
+                found.append((hwnd, name))
+        except Exception as _e_ew:
+            quiet_note(_e_ew)
+
+    win32gui.EnumWindows(enum_cb, None)
+    if not found:
+        return ""
+    hwnd, name = found[0]
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception as _e_fg:
+        quiet_note(_e_fg)
+        try:
+            win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
+            win32gui.SetForegroundWindow(hwnd)
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        except Exception as _e_fg2:
+            quiet_note(_e_fg2)
+    return name
+
+
+# ---------------------------------------------------------------- 坐标自检
+def click_probe(timeout=6.0):
+    """在自建的置顶小窗上实测「点击 + 拖动」是否真的生效。
+
+    返回 {"ok":bool, "click":bool, "drag":bool, "center":[x,y], "err":str}
+    """
+    import tkinter as tk
+
+    got = {"click": None, "drag": None, "center": None}
+    ready = threading.Event()
+    state = {"err": ""}
+
+    def ui_thread():
+        try:
+            root = tk.Tk()
+            root.geometry("300x180+420+380")
+            root.attributes("-topmost", True)
+            root.title("hardwordy 坐标自检")
+            c = tk.Canvas(root, bg="white")
+            c.pack(fill="both", expand=True)
+            c.bind("<Button-1>", lambda e: got.__setitem__("click", (e.x_root, e.y_root)))
+            c.bind("<B1-Motion>", lambda e: got.__setitem__("drag", (e.x_root, e.y_root)))
+            root.update()
+            got["center"] = [root.winfo_rootx() + 150, root.winfo_rooty() + 90]
+            ready.set()
+            root.after(int(timeout * 1000), root.destroy)
+            root.mainloop()
+        except Exception as _e_ui:
+            state["err"] = repr(_e_ui)[:200]
+            ready.set()
+
+    threading.Thread(target=ui_thread, daemon=True).start()
+    if not ready.wait(timeout):
+        return {"ok": False, "click": False, "drag": False, "center": [], "err": "自检窗口没起来"}
+    time.sleep(0.45)
+    if state["err"]:
+        return {"ok": False, "click": False, "drag": False, "center": [], "err": state["err"]}
+
+    cx, cy = got["center"]
+    ok, ax, ay, err = set_pos(cx, cy)
+    if not ok:
+        return {"ok": False, "click": False, "drag": False, "center": got["center"],
+                "err": "自检点定位失败（误差 %dpx）" % err}
+
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.04)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.25)
+    click_ok = got["click"] is not None
+
+    # 拖动：从 (cx-50, cy) 拖到 (cx+50, cy)
+    set_pos(cx - 50, cy)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.05)
+    for k in range(1, 11):
+        set_pos(cx - 50 + k * 10, cy, tries=1)
+        time.sleep(0.02)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.2)
+    drag_ok = got["drag"] is not None
+
+    return {"ok": bool(click_ok and drag_ok), "click": click_ok, "drag": drag_ok,
+            "center": got["center"], "err": ""}
+
+
+def preflight(click_test=True, samples=None):
+    """任务开始前的坐标自检（老板硬要求）：屏幕/截图一致 + 移动精度 + 点击拖动实测。
+
+    返回 {"ok":bool, "checks":[{name,ok,detail}], "max_err_px":int, ...}
+    """
+    out = {"ok": False, "checks": [], "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "dpi_err": DPI_ERR}
+
+    # ① 屏幕尺寸 vs 截图尺寸
+    dpi_ok = False
+    try:
+        from PIL import ImageGrab
+        sw, sh = screen_size()
+        im = ImageGrab.grab()
+        out["screen"] = [sw, sh]
+        out["shot"] = [im.width, im.height]
+        dpi_ok = (im.width == sw and im.height == sh)
+        d_detail = "屏幕 %dx%d ／ 截图 %dx%d" % (sw, sh, im.width, im.height)
+    except Exception as _e_pf:
+        quiet_note(_e_pf)
+        out["screen"] = screen_size()
+        out["shot"] = [0, 0]
+        d_detail = "截图失败：%r" % (_e_pf,)
+    out["checks"].append({"name": "屏幕/截图尺寸一致（DPI）", "ok": dpi_ok, "detail": d_detail})
+
+    # ② 移动精度（回读误差）
+    orig = None
+    try:
+        orig = win32api.GetCursorPos()
+    except Exception as _e_oc:
+        quiet_note(_e_oc)
+    sw, sh = out["screen"]
+    if not samples:
+        samples = [(sw // 4, sh // 4), (sw // 2, sh // 2),
+                   (sw * 3 // 4, sh * 3 // 4), (sw // 2, sh // 3)]
+    errs = []
+    for (sx, sy) in samples:
+        _ok, _ax, _ay, err = set_pos(sx, sy)
+        errs.append(int(err))
+    max_err = max(errs) if errs else 9999
+    move_ok = max_err <= 2
+    out["max_err_px"] = max_err
+    out["errs"] = errs
+    out["checks"].append({"name": "鼠标定位回读误差 ≤2px", "ok": move_ok,
+                          "detail": "4 点误差 %s px，最大 %d" % (errs, max_err)})
+
+    # ③ 点击 / 拖动实测
+    click_ok = True
+    drag_ok = True
+    if click_test:
+        pr = click_probe()
+        click_ok = bool(pr.get("click"))
+        drag_ok = bool(pr.get("drag"))
+        out["checks"].append({"name": "点击生效（置顶小窗收到 Button-1）", "ok": click_ok,
+                              "detail": pr.get("err") or "命中点 %s" % (pr.get("center"),)})
+        out["checks"].append({"name": "拖动生效（收到 B1-Motion）", "ok": drag_ok,
+                              "detail": pr.get("err") or "拖动轨迹已记录"})
+
+    # 还原鼠标位置
+    if orig:
+        try:
+            win32api.SetCursorPos((int(orig[0]), int(orig[1])))
+        except Exception as _e_rs:
+            quiet_note(_e_rs)
+
+    out["ok"] = bool(dpi_ok and move_ok and click_ok and drag_ok)
+    bad = [c["name"] for c in out["checks"] if not c["ok"]]
+    out["failed"] = bad
+    return out
+
+
+# ---------------------------------------------------------------- 引擎
+class Engine(object):
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.state = "idle"            # idle / running / paused / done / stopped / error
+        self.thread = None
+        self.stop_evt = threading.Event()
+        self.pause_evt = threading.Event()
+        self.logs = deque(maxlen=400)
+        self.task = []
+        self.name = ""
+        self.loop = 1
+        self.interval = 0.0
+        self.loop_i = 0
+        self.step_i = 0
+        self.step_total = 0
+        self.started = 0.0
+        self.ended = 0.0
+        self.err = ""
+        self.last_preflight = None
+        # 录制
+        self.recording = False
+        self.rec_steps = []
+        self._rec_stop = threading.Event()
+        # failsafe 宽限（key 步骤里按 ESC 不算急停）
+        self._ignore_fs = 0.0
+
+    # ---- 日志 ----
+    def log(self, msg):
+        try:
+            self.logs.append({"t": time.strftime("%H:%M:%S"), "msg": str(msg)[:300]})
+        except Exception as _e_lg:
+            quiet_note(_e_lg)
+
+    # ---- 状态 ----
+    def status(self):
+        with self.lock:
+            return {
+                "state": self.state,
+                "name": self.name,
+                "loop": self.loop,
+                "loop_i": self.loop_i,
+                "step_i": self.step_i,
+                "step_total": self.step_total,
+                "elapsed": round(time.time() - self.started, 1) if self.started else 0,
+                "error": self.err,
+                "recording": self.recording,
+                "rec_steps": len(self.rec_steps),
+                "screen": screen_size(),
+                "preflight_ok": bool(self.last_preflight and self.last_preflight.get("ok")),
+                "preflight": self.last_preflight,
+                "log": list(self.logs)[-60:],
+            }
+
+    # ---- 启停 ----
+    def start(self, task, loop=1, interval=0.0, name="", preflight_check=True):
+        with self.lock:
+            if self.state in ("running", "paused"):
+                raise RuntimeError("已有任务在跑（%s），先 stop" % self.name)
+            if isinstance(task, str):
+                task = json.loads(task)
+            if not isinstance(task, list):
+                raise ValueError("task 必须是步骤数组（list）")
+            # ★ 老板硬要求：每次任务开始前先校验坐标 / 点击 / 拖动
+            if preflight_check:
+                pf = preflight(click_test=True)
+                self.last_preflight = pf
+                if not pf["ok"]:
+                    raise RuntimeError("坐标自检未通过，拒绝开跑：%s" % "、".join(pf.get("failed") or []))
+            self.task = task
+            self.loop = int(loop if loop is not None else 1)
+            self.interval = float(interval or 0)
+            self.name = str(name or "")
+            self.stop_evt.clear()
+            self.pause_evt.clear()
+            self.err = ""
+            self.loop_i = 0
+            self.step_i = 0
+            self.step_total = len(task)
+            self.started = time.time()
+            self.ended = 0.0
+            self.state = "running"
+            self.logs.clear()
+            if self.last_preflight:
+                pf = self.last_preflight
+                self.log("✓ 坐标自检通过：屏幕 %s ｜ 最大误差 %dpx ｜ 点击/拖动 正常"
+                         % (pf.get("screen"), pf.get("max_err_px", -1)))
+            self.log("▶ 开始：%s ｜ %d 步 ｜ 轮数 %s"
+                     % (self.name or "(未命名)", len(task), self.loop or "∞"))
+            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread.start()
+            return True
+
+    def stop(self):
+        self.stop_evt.set()
+        self.pause_evt.clear()
+        self.log("■ 收到停止指令")
+        return True
+
+    def pause(self):
+        if self.state == "running":
+            self.pause_evt.set()
+            self.state = "paused"
+            self.log("⏸ 暂停")
+        return self.state
+
+    def resume(self):
+        if self.state == "paused":
+            self.pause_evt.clear()
+            self.state = "running"
+            self.log("▶ 继续")
+        return self.state
+
+    # ---- 主循环 ----
+    def _run(self):
+        try:
+            i = 0
+            while not self.stop_evt.is_set():
+                if self.loop and i >= self.loop:
+                    break
+                self.loop_i = i + 1
+                self.log("—— 第 %d 轮 ——" % (i + 1))
+                ok = self._exec_list(self.task)
+                if not ok:
+                    break
+                i += 1
+                if self.stop_evt.is_set():
+                    break
+                if self.interval > 0 and (not self.loop or i < self.loop):
+                    if not self._sleep(self.interval):
+                        break
+            self.log("✔ 跑完了（共 %d 轮）" % i)
+        except Exception as e:
+            self.err = "%s: %s" % (type(e).__name__, e)
+            self.log("✗ 出错：%s" % self.err)
+            self.logs.append({"t": time.strftime("%H:%M:%S"), "msg": traceback.format_exc()[-300:]})
+        finally:
+            self.ended = time.time()
+            if self.err:
+                self.state = "error"
+            elif self.stop_evt.is_set():
+                self.state = "stopped"
+            else:
+                self.state = "done"
+
+    def _wait_if_paused(self):
+        while self.pause_evt.is_set() and not self.stop_evt.is_set():
+            time.sleep(0.1)
+
+    def _sleep(self, sec):
+        end = time.time() + max(0.0, float(sec))
+        while time.time() < end:
+            if self.stop_evt.is_set():
+                return False
+            self._wait_if_paused()
+            time.sleep(min(0.1, max(0.0, end - time.time())))
+        return True
+
+    def _check_abort(self):
+        if self.stop_evt.is_set():
+            return "stop"
+        try:
+            if time.time() > self._ignore_fs:
+                x, y = win32api.GetCursorPos()
+                if x <= 2 and y <= 2:
+                    return "failsafe：鼠标甩到左上角了"
+                if win32api.GetAsyncKeyState(win32con.VK_ESCAPE) & 0x8000:
+                    return "failsafe：按了 ESC"
+        except Exception as _e_fs:
+            quiet_note(_e_fs)
+        return ""
+
+    def _exec_list(self, steps):
+        for st in (steps or []):
+            if self.stop_evt.is_set():
+                return False
+            self._wait_if_paused()
+            reason = self._check_abort()
+            if reason:
+                self.log("■ 中止：%s" % reason)
+                self.stop_evt.set()
+                return False
+            self.step_i += 1
+            try:
+                r = self._exec_step(st)
+            except Exception as e:
+                self.err = "%s: %s" % (type(e).__name__, e)
+                self.log("✗ 第 %d 步出错：%s" % (self.step_i, self.err))
+                return False
+            if r is False:
+                return False
+        return True
+
+    def _exec_step(self, st):
+        if not isinstance(st, dict):
+            return True
+        op = str(st.get("op") or st.get("action") or st.get("type") or "").strip().lower()
+        if not op:
+            return True
+
+        if op in ("click", "left_click", "lclick"):
+            click_mouse(st.get("x"), st.get("y"), st.get("button", "left"),
+                        int(st.get("clicks", 1) or 1), float(st.get("interval", 0.08) or 0.08))
+        elif op in ("dblclick", "double_click"):
+            click_mouse(st.get("x"), st.get("y"), st.get("button", "left"), 2, 0.08)
+        elif op in ("right_click", "rclick"):
+            click_mouse(st.get("x"), st.get("y"), "right", 1, 0.08)
+        elif op == "move":
+            move_mouse(st.get("x", 0), st.get("y", 0), float(st.get("duration", 0.0) or 0))
+        elif op == "drag":
+            drag_mouse(st.get("x1"), st.get("y1"), st.get("x2"), st.get("y2"),
+                       float(st.get("duration", 0.5) or 0.5), st.get("button", "left"))
+        elif op == "scroll":
+            scroll_mouse(int(st.get("amount", -3) or 0), st.get("x"), st.get("y"))
+        elif op == "type":
+            type_text(st.get("text", ""))
+        elif op == "key":
+            press_key(st.get("keys") or st.get("key") or "")
+            self._ignore_fs = time.time() + 0.3
+        elif op == "wait":
+            if not self._sleep(float(st.get("seconds", 1) or 1)):
+                return False
+        elif op == "wait_image":
+            return self._wait_image(st)
+        elif op == "if_image":
+            return self._if_image(st)
+        elif op == "loop":
+            return self._loop_step(st)
+        elif op == "screenshot":
+            self._screenshot(st.get("path"))
+        elif op == "open":
+            tgt = str(st.get("target") or st.get("path") or "").strip()
+            if tgt:
+                os.startfile(tgt)
+                self.log("打开：%s" % tgt)
+        elif op == "activate":
+            hit = activate_window(st.get("title") or st.get("text") or "")
+            self.log("切窗口 → %s" % (hit or "没找到「%s」" % st.get("title")))
+            if not hit and st.get("required"):
+                return False
+        elif op == "clipboard":
+            set_clipboard(st.get("text", ""))
+        else:
+            self.log("⚠ 不认识的 op：%s（跳过）" % op)
+        return True
+
+    def _wait_image(self, st):
+        path = st.get("image") or st.get("path")
+        timeout = float(st.get("timeout", 10) or 10)
+        conf = float(st.get("confidence", 0.85) or 0.85)
+        t0 = time.time()
+        hit = None
+        while time.time() - t0 < timeout:
+            if self.stop_evt.is_set():
+                return False
+            self._wait_if_paused()
+            try:
+                sc, cx, cy = find_image(path, conf, st.get("region"))
+                if cx is not None:
+                    hit = (cx, cy, sc)
+                    break
+            except Exception as e:
+                self.log("wait_image 出错：%s" % e)
+                break
+            time.sleep(0.25)
+        if hit:
+            self.log("✔ 找到图 %s @(%d,%d) 相似度 %.2f"
+                     % (os.path.basename(str(path)), hit[0], hit[1], hit[2]))
+            if st.get("click"):
+                click_mouse(hit[0], hit[1], st.get("button", "left"), 1, 0.08)
+                self.log("  → 已点击")
+        else:
+            self.log("✗ %.0fs 内没找到图：%s" % (timeout, path))
+            if st.get("required", True) is False:
+                return True
+            return False
+        return True
+
+    def _if_image(self, st):
+        path = st.get("image") or st.get("path")
+        conf = float(st.get("confidence", 0.85) or 0.85)
+        try:
+            sc, cx, cy = find_image(path, conf, st.get("region"))
+        except Exception as e:
+            self.log("if_image 出错：%s" % e)
+            sc, cx, cy = 0.0, None, None
+        hit = cx is not None
+        self.log("if_image %s → %s (%.2f)"
+                 % (os.path.basename(str(path)), "命中" if hit else "未命中", sc or 0))
+        branch = st.get("then") if hit else st.get("else")
+        if branch:
+            return self._exec_list(branch)
+        return True
+
+    def _loop_step(self, st):
+        times = int(st.get("times", 1) or 0)       # 0 = 无限
+        sub = st.get("steps") or []
+        iv = float(st.get("interval", 0) or 0)
+        i = 0
+        while times == 0 or i < times:
+            if self.stop_evt.is_set():
+                return False
+            self._wait_if_paused()
+            if not self._exec_list(sub):
+                return False
+            i += 1
+            if iv > 0 and (times == 0 or i < times):
+                if not self._sleep(iv):
+                    return False
+        self.log("loop ×%s 完成" % (times or "∞"))
+        return True
+
+    # ---- 截图 ----
+    def _screenshot(self, path=None):
+        from PIL import ImageGrab
+        im = ImageGrab.grab()
+        if not path:
+            path = os.path.join(SHOTS_DIR, "shot_%s.png" % time.strftime("%H%M%S"))
+        try:
+            im.save(path, "PNG")
+            self.log("📷 截图 → %s" % path)
+        except Exception as e:
+            self.log("截图保存失败：%s" % e)
+        return path
+
+    # ---- 录制 ----
+    def record_start(self):
+        with self.lock:
+            if self.recording:
+                return True
+            self.rec_steps = []
+            self._rec_stop.clear()
+            self.recording = True
+            self.log("● 开始录制：去点鼠标吧（ESC 或 stop 结束）")
+            threading.Thread(target=self._rec_loop, daemon=True).start()
+            return True
+
+    def _rec_loop(self):
+        prev = False
+        while not self._rec_stop.is_set():
+            try:
+                x, y = win32api.GetCursorPos()
+                down = bool(win32api.GetAsyncKeyState(win32con.VK_LBUTTON) & 0x8000)
+                if down and not prev:
+                    self.rec_steps.append({"op": "click", "x": int(x), "y": int(y), "button": "left"})
+                    self.log("● 录到点击 (%d, %d)" % (x, y))
+                prev = down
+            except Exception as _e_rc:
+                quiet_note(_e_rc)
+            time.sleep(0.02)
+
+    def record_stop(self):
+        self._rec_stop.set()
+        self.recording = False
+        self.log("● 录制结束，共 %d 步" % len(self.rec_steps))
+        return list(self.rec_steps)
+
+
+ENGINE = Engine()
+
+
+# ---------------------------------------------------------------- 任务存盘
+def safe_name(name):
+    s = "".join(ch for ch in str(name or "").strip() if ch.isalnum() or ch in "_-.·（）() ")
+    return s.strip()[:60] or ("task_%s" % time.strftime("%Y%m%d_%H%M%S"))
+
+
+def save_task(name, steps, loop=1, interval=0.0, note=""):
+    nm = safe_name(name)
+    p = os.path.join(TASKS_DIR, nm + ".json")
+    obj = {"name": nm, "steps": steps or [], "loop": int(loop or 1),
+           "interval": float(interval or 0), "note": note or "",
+           "saved": time.strftime("%Y-%m-%d %H:%M:%S")}
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    return nm
+
+
+def list_tasks():
+    out = []
+    try:
+        for fn in sorted(os.listdir(TASKS_DIR)):
+            if fn.endswith(".json"):
+                try:
+                    obj = json.load(open(os.path.join(TASKS_DIR, fn), encoding="utf-8"))
+                    out.append({"name": obj.get("name") or fn[:-5],
+                                "steps": len(obj.get("steps") or []),
+                                "loop": obj.get("loop", 1),
+                                "saved": obj.get("saved", "")})
+                except Exception as _e_lt:
+                    quiet_note(_e_lt)
+    except Exception as _e_ls:
+        quiet_note(_e_ls)
+    return out
+
+
+def load_task(name):
+    nm = safe_name(name)
+    p = os.path.join(TASKS_DIR, nm + ".json")
+    if not os.path.exists(p):
+        return None
+    return json.load(open(p, encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- 动作文档（给前端/模型看）
+SCHEMA_TEXT = """鼠标自动化 · 步骤写法（JSON 数组，每项一个动作）
+  {"op":"click","x":100,"y":200}                  点击（可加 "clicks":2 / "button":"right"）
+  {"op":"move","x":100,"y":200,"duration":0.3}    平滑移动
+  {"op":"drag","x1":100,"y1":100,"x2":500,"y2":300,"duration":0.5}
+  {"op":"scroll","amount":-3,"x":100,"y":200}     滚轮（负数向下）
+  {"op":"type","text":"你好"}                     输入文字（走剪贴板，支持中文）
+  {"op":"key","keys":"ctrl+s"}                    按键 / 组合键
+  {"op":"wait","seconds":1.5}                     等待
+  {"op":"wait_image","image":"D:\\\\x\\\\btn.png","timeout":10,"confidence":0.85,"click":true}
+                                                  等某张图出现在屏幕上（可自动点它）
+  {"op":"if_image","image":"...png","then":[...],"else":[...]}   看图走分支
+  {"op":"loop","times":5,"interval":1,"steps":[...]}            循环（times=0 无限）
+  {"op":"screenshot"}                             截图存 data/mouse_auto/shots/
+  {"op":"open","target":"https://..."}            打开网址或文件
+  {"op":"activate","title":"记事本"}              切到某个窗口
+  {"op":"clipboard","text":"..."}                 写剪贴板
+安全阀：鼠标甩到屏幕左上角，或按 ESC → 立刻停。
+开跑前自动做「坐标自检」（屏幕/截图一致 + 定位误差 ≤2px + 点击拖动实测），不过就拒绝开跑。"""
+
+
+# ---------------------------------------------------------------- 路由
+def register(app):
+    from fastapi.responses import JSONResponse, Response
+
+    @app.get("/api/mouseauto/status")
+    def _ma_status():
+        return ENGINE.status()
+
+    @app.get("/api/mouseauto/schema")
+    def _ma_schema():
+        return {"text": SCHEMA_TEXT, "screen": screen_size(),
+                "tasks_dir": TASKS_DIR, "shots_dir": SHOTS_DIR}
+
+    @app.post("/api/mouseauto/preflight")
+    def _ma_preflight():
+        pf = preflight(click_test=True)
+        ENGINE.last_preflight = pf
+        ENGINE.log("坐标自检：%s ｜ 最大误差 %spx ｜ 失败项 %s"
+                   % ("通过" if pf["ok"] else "未通过", pf.get("max_err_px"), pf.get("failed")))
+        return pf
+
+    @app.post("/api/mouseauto/run")
+    async def _ma_run(request: Request):
+        try:
+            p = await request.json()
+        except Exception:
+            p = {}
+        task = p.get("task") if p.get("task") is not None else p.get("steps")
+        if task is None:
+            return JSONResponse({"ok": False, "error": "缺 task（步骤数组）"}, status_code=400)
+        try:
+            ENGINE.start(task, loop=p.get("loop", 1), interval=p.get("interval", 0.0),
+                         name=p.get("name", ""),
+                         preflight_check=bool(p.get("preflight", True)))
+            return {"ok": True, "state": ENGINE.state, "preflight": ENGINE.last_preflight}
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": str(e),
+                                 "preflight": ENGINE.last_preflight}, status_code=400)
+
+    @app.post("/api/mouseauto/stop")
+    async def _ma_stop():
+        ENGINE.stop()
+        return {"ok": True, "state": ENGINE.state}
+
+    @app.post("/api/mouseauto/pause")
+    async def _ma_pause():
+        return {"ok": True, "state": ENGINE.pause()}
+
+    @app.post("/api/mouseauto/resume")
+    async def _ma_resume():
+        return {"ok": True, "state": ENGINE.resume()}
+
+    @app.post("/api/mouseauto/record/start")
+    async def _ma_rec_start():
+        ENGINE.record_start()
+        return {"ok": True, "recording": True}
+
+    @app.post("/api/mouseauto/record/stop")
+    async def _ma_rec_stop():
+        steps = ENGINE.record_stop()
+        return {"ok": True, "steps": steps, "count": len(steps)}
+
+    @app.get("/api/mouseauto/screen.png")
+    def _ma_screen(w: int = 1280):
+        from PIL import ImageGrab
+        im = ImageGrab.grab()
+        try:
+            w = max(320, min(2560, int(w)))
+            if im.width > w:
+                im = im.resize((w, int(im.height * w / im.width)))
+        except Exception as _e_rz:
+            quiet_note(_e_rz)
+        b = io.BytesIO()
+        im.save(b, "PNG")
+        return Response(content=b.getvalue(), media_type="image/png",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/mouseauto/screenshot")
+    async def _ma_shot(request: Request):
+        try:
+            p = await request.json()
+        except Exception:
+            p = {}
+        path = ENGINE._screenshot(p.get("path"))
+        return {"ok": True, "path": path}
+
+    @app.get("/api/mouseauto/tasks")
+    def _ma_tasks():
+        return {"ok": True, "tasks": list_tasks()}
+
+    @app.post("/api/mouseauto/tasks/save")
+    async def _ma_task_save(request: Request):
+        try:
+            p = await request.json()
+        except Exception:
+            p = {}
+        if p.get("steps") is None:
+            return JSONResponse({"ok": False, "error": "缺 steps"}, status_code=400)
+        nm = save_task(p.get("name") or "", p.get("steps"), p.get("loop", 1),
+                       p.get("interval", 0.0), p.get("note", ""))
+        return {"ok": True, "name": nm}
+
+    @app.get("/api/mouseauto/tasks/{name}")
+    def _ma_task_get(name: str):
+        obj = load_task(name)
+        if not obj:
+            return JSONResponse({"ok": False, "error": "没有这个任务"}, status_code=404)
+        return {"ok": True, "task": obj}
+
+    @app.post("/api/mouseauto/tasks/{name}/delete")
+    def _ma_task_del(name: str):
+        nm = safe_name(name)
+        p = os.path.join(TASKS_DIR, nm + ".json")
+        if os.path.exists(p):
+            os.remove(p)
+            return {"ok": True}
+        return JSONResponse({"ok": False, "error": "没有这个任务"}, status_code=404)
