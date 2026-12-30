@@ -8229,6 +8229,8 @@ html[data-theme="light"] .iter-site:hover {
 .ma-btn:hover{background:#e2f0e8;border-color:#a9d2bd}
 .ma-btn.ma-go{color:#fff;background:#4f9c74;border-color:#4f9c74}
 .ma-btn.ma-go:hover{background:#458c68}
+.ma-btn.ma-on{color:#fff;background:#4f9c74;border-color:#4f9c74}
+.ma-btn.ma-on:hover{background:#458c68}
 .ma-stat{font-size:12px;color:#5b6b62;line-height:1.5}
 .ma-stat.ma-err{color:#b4544a}
 .ma-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:#2f4a3c;cursor:pointer;user-select:none;padding:1px 0}

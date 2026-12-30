@@ -82,6 +82,10 @@ def set_switch(flag):
     _SWITCH["on"] = flag
     if not flag:
         try:
+            _MOUSE_SW["on"] = False      # 总开关一关，鼠标控制按钮也跟着关
+        except Exception as _e_sw0:
+            quiet_note(_e_sw0)
+        try:
             if ENGINE.state in ("running", "paused"):
                 ENGINE.stop()
         except Exception as _e_sw:
@@ -91,6 +95,60 @@ def set_switch(flag):
     except Exception as _e_sw2:
         quiet_note(_e_sw2)
     return flag
+
+
+# ---------------- 鼠标控制开关（按钮 · 2026-12-31 老板要求） ----------------
+# 和总开关一样是一枚按钮：关着时任何「动鼠标 / 敲键盘」的步骤一律不执行
+# （click / move / drag / scroll / type / key / dblclick / right_click），
+# 只读步骤（screenshot / wait / wait_image）不受影响。
+# 默认 OFF：要真动鼠标，先点这枚按钮把它打开。
+_MOUSE_SW = {"on": False}
+MOUSE_OPS = ("click", "left_click", "lclick", "dblclick", "double_click",
+             "right_click", "rclick", "move", "drag", "scroll", "type", "key")
+
+
+def mouse_on():
+    return bool(_MOUSE_SW.get("on"))
+
+
+def set_mouse(flag):
+    """打开/关闭「鼠标控制」按钮；关掉时如果任务在跑 → 立刻 stop。"""
+    flag = bool(flag)
+    _MOUSE_SW["on"] = flag
+    if not flag:
+        try:
+            if ENGINE.state in ("running", "paused"):
+                ENGINE.stop()
+        except Exception as _e_ms:
+            quiet_note(_e_ms)
+    try:
+        ENGINE.log("🖱 鼠标控制：%s" % ("开" if flag else "关"))
+    except Exception as _e_ms2:
+        quiet_note(_e_ms2)
+    return flag
+
+
+def _op_of(st):
+    if not isinstance(st, dict):
+        return ""
+    return str(st.get("op") or st.get("action") or st.get("type") or "").strip().lower()
+
+
+def _needs_mouse(steps):
+    """步骤里有没有需要真动鼠标/键盘的。"""
+    for st in (steps or []):
+        if not isinstance(st, dict):
+            continue
+        op = _op_of(st)
+        if op in MOUSE_OPS:
+            return True
+        for k in ("then", "else"):
+            if _needs_mouse(st.get(k)):
+                return True
+        if _needs_mouse(st.get("steps")):
+            return True
+    return False
+
 
 QUIET = []
 
@@ -620,6 +678,13 @@ class Engine(object):
         self.ended = 0.0
         self.err = ""
         self.last_preflight = None
+        # ★ 常驻会话（连贯多轮，不用每次重新 run）：keep=True 时队列空了不关开关、不释放
+        self.keep = False
+        self.cursor = 0          # 会话模式下已消费到 task 的第几步
+        self.pf_ts = 0.0         # 上次坐标自检的时间戳（缓存复用用）
+        self.pf_ttl = 180.0      # 自检结果有效期（秒）
+        self._pf_reused = False
+        self._pf_age = 0.0
         # 录制
         self.recording = False
         self.rec_steps = []
@@ -653,10 +718,15 @@ class Engine(object):
                 "preflight": self.last_preflight,
                 "log": list(self.logs)[-60:],
                 "enabled": switch_on(),
+                "mouse_enabled": mouse_on(),
+                "keep": self.keep,
+                "cursor": self.cursor,
+                "queued": max(0, len(self.task) - self.cursor) if self.keep else 0,
+                "pf_age": round(time.time() - self.pf_ts, 1) if self.pf_ts else None,
             }
 
     # ---- 启停 ----
-    def start(self, task, loop=1, interval=0.0, name="", preflight_check=True):
+    def start(self, task, loop=1, interval=0.0, name="", preflight_check=True, keep=False):
         with self.lock:
             if self.state in ("running", "paused"):
                 raise RuntimeError("已有任务在跑（%s），先 stop" % self.name)
@@ -666,13 +736,25 @@ class Engine(object):
                 task = json.loads(task)
             if not isinstance(task, list):
                 raise ValueError("task 必须是步骤数组（list）")
+            if _needs_mouse(task) and not mouse_on():
+                raise RuntimeError("「鼠标控制」按钮是关的 —— 这组步骤要动鼠标/键盘，先把按钮打开")
             # ★ 老板硬要求：每次任务开始前先校验坐标 / 点击 / 拖动
             if preflight_check:
-                pf = preflight(click_test=True)
-                self.last_preflight = pf
-                if not pf["ok"]:
-                    raise RuntimeError("坐标自检未通过，拒绝开跑：%s" % "、".join(pf.get("failed") or []))
-            self.task = task
+                _age = (time.time() - self.pf_ts) if self.pf_ts else 1e9
+                if self.last_preflight and self.last_preflight.get("ok") and _age < self.pf_ttl:
+                    # ★ 自检结果在有效期内 → 直接复用（省掉每次 1.7s 的子进程自检）
+                    self._pf_reused = True
+                    self._pf_age = _age
+                else:
+                    self._pf_reused = False
+                    pf = preflight(click_test=True)
+                    self.last_preflight = pf
+                    self.pf_ts = time.time()
+                    if not pf["ok"]:
+                        raise RuntimeError("坐标自检未通过，拒绝开跑：%s" % "、".join(pf.get("failed") or []))
+            self.task = list(task)
+            self.keep = bool(keep)
+            self.cursor = 0
             self.loop = int(loop if loop is not None else 1)
             self.interval = float(interval or 0)
             self.name = str(name or "")
@@ -688,8 +770,10 @@ class Engine(object):
             self.logs.clear()
             if self.last_preflight:
                 pf = self.last_preflight
-                self.log("✓ 坐标自检通过：屏幕 %s ｜ 最大误差 %dpx ｜ 点击/拖动 正常"
-                         % (pf.get("screen"), pf.get("max_err_px", -1)))
+                self.log("✓ 坐标自检通过：屏幕 %s ｜ 最大误差 %dpx ｜ 点击/拖动 正常%s"
+                         % (pf.get("screen"), pf.get("max_err_px", -1),
+                            ("（复用 %.0fs 前的自检，有效期 %ds）" % (self._pf_age, int(self.pf_ttl)))
+                            if self._pf_reused else ""))
             self.log("▶ 开始：%s ｜ %d 步 ｜ 轮数 %s"
                      % (self.name or "(未命名)", len(task), self.loop or "∞"))
             self.thread = threading.Thread(target=self._run, daemon=True)
@@ -697,9 +781,11 @@ class Engine(object):
             return True
 
     def stop(self):
+        self.keep = False            # 停止 = 会话也一起收工
         self.stop_evt.set()
         self.pause_evt.clear()
         _SWITCH["on"] = False        # 用户点了停止 → 总开关自动关回 OFF
+        _MOUSE_SW["on"] = False      # 鼠标控制按钮也一起关回
         try:
             release_all()          # ★ 立刻松开按键/鼠标（不等线程收尾）
         except Exception as _e_ra:
@@ -721,9 +807,54 @@ class Engine(object):
             self.log("▶ 继续")
         return self.state
 
+    # ---- 常驻会话：追加步骤 / 收工 ----
+    def append(self, steps):
+        """★ 常驻会话：往队列尾部追加步骤；线程不在就重新拉起，从游标接着往下跑。"""
+        with self.lock:
+            if not self.keep:
+                raise RuntimeError("当前不是会话模式（keep）—— 先 POST run 带 keep:true 开一个会话")
+            if isinstance(steps, str):
+                steps = json.loads(steps)
+            if isinstance(steps, dict):
+                steps = [steps]
+            if not isinstance(steps, list):
+                raise ValueError("steps 必须是步骤数组")
+            if not steps:
+                return {"ok": True, "appended": 0, "queued": len(self.task) - self.cursor}
+            self.task.extend(steps)
+            self.step_total = len(self.task)
+            self.stop_evt.clear()
+            self.err = ""
+            self.state = "running"
+            if not (self.thread and self.thread.is_alive()):
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+            self.log("＋ 追加 %d 步（队列剩 %d 步）" % (len(steps), len(self.task) - self.cursor))
+            return {"ok": True, "appended": len(steps), "queued": len(self.task) - self.cursor}
+
+    def close_session(self):
+        """★ 结束常驻会话：松开按键/鼠标 + 关总开关。"""
+        with self.lock:
+            self.keep = False
+            self.stop_evt.set()
+            self.pause_evt.clear()
+            _SWITCH["on"] = False
+            _MOUSE_SW["on"] = False
+            if not (self.thread and self.thread.is_alive()):
+                self.state = "stopped"      # 线程早已退出（队列空）→ 这里补上状态
+        try:
+            release_all()
+        except Exception as _e_rc:
+            quiet_note(_e_rc)
+        self.log("■ 会话结束（已松开按键/鼠标，总开关已关）")
+        return True
+
     # ---- 主循环 ----
     def _run(self):
         try:
+            if self.keep:
+                self._run_keep()      # ★ 常驻会话：游标消费队列
+                return
             i = 0
             while not self.stop_evt.is_set():
                 if self.loop and i >= self.loop:
@@ -746,18 +877,49 @@ class Engine(object):
             self.logs.append({"t": time.strftime("%H:%M:%S"), "msg": traceback.format_exc()[-300:]})
         finally:
             self.ended = time.time()
-            if self.err:
-                self.state = "error"
-            elif self.stop_evt.is_set():
-                self.state = "stopped"
+            _stay = bool(self.keep and not self.stop_evt.is_set() and not self.err)
+            if _stay:
+                # ★ 常驻会话：队列跑完但会话还开着 → 不释放、不关开关，等 append 追加步骤
+                self.state = "idle"
+                self.log("… 会话保持中（总开关仍开，可 append 追加步骤 / session/close 收工）")
             else:
-                self.state = "done"
+                if self.err:
+                    self.state = "error"
+                elif self.stop_evt.is_set():
+                    self.state = "stopped"
+                else:
+                    self.state = "done"
+                try:
+                    release_all()      # ★ 任务结束立刻停止控制：松开全部按键 / 鼠标
+                    _SWITCH["on"] = False   # ★ 任务结束 → 总开关自动关回 OFF，不会再继续跑
+                    _MOUSE_SW["on"] = False  # 鼠标控制按钮也一起关回
+                    self.keep = False
+                    self.log("✓ 已松开按键与鼠标，控制结束（总开关已自动关闭）")
+                except Exception as _e_ra:
+                    quiet_note(_e_ra)
+
+    def _run_keep(self):
+        """★ 常驻会话：按游标逐步消费 self.task；队列清空就返回（线程退出但会话保持）。"""
+        while not self.stop_evt.is_set() and self.cursor < len(self.task):
+            self._wait_if_paused()
+            _rs = self._check_abort()
+            if _rs:
+                self.log("■ 中止：%s" % _rs)
+                self.stop_evt.set()
+                break
+            st = self.task[self.cursor]
+            self.step_i = self.cursor + 1
+            self.cursor += 1
             try:
-                release_all()      # ★ 任务结束立刻停止控制：松开全部按键 / 鼠标
-                _SWITCH["on"] = False   # ★ 任务结束 → 总开关自动关回 OFF，不会再继续跑
-                self.log("✓ 已松开按键与鼠标，控制结束（总开关已自动关闭）")
-            except Exception as _e_ra:
-                quiet_note(_e_ra)
+                _r = self._exec_step(st)
+            except Exception as e:
+                self.err = "%s: %s" % (type(e).__name__, e)
+                self.log("✗ 第 %d 步出错：%s" % (self.step_i, self.err))
+                break
+            if _r is False:
+                self.keep = False       # 步骤失败/中止 → 会话收工
+                break
+        self.log("✔ 队列已清空（会话共执行 %d 步）" % self.cursor)
 
     def _wait_if_paused(self):
         while self.pause_evt.is_set() and not self.stop_evt.is_set():
@@ -815,6 +977,10 @@ class Engine(object):
         op = str(st.get("op") or st.get("action") or st.get("type") or "").strip().lower()
         if not op:
             return True
+
+        # ★ 鼠标控制按钮：关着时任何动鼠标/键盘的步骤都不执行（只读步骤照常）
+        if op in MOUSE_OPS and not mouse_on():
+            raise RuntimeError("「鼠标控制」按钮是关的 —— 先把它打开再动鼠标（步骤 op=%s）" % op)
 
         if op in ("click", "left_click", "lclick"):
             click_mouse(st.get("x"), st.get("y"), st.get("button", "left"),
@@ -1081,6 +1247,27 @@ def register(app):
         set_switch(bool(val))
         return {"ok": True, "enabled": switch_on(), "state": ENGINE.state}
 
+    @app.get("/api/mouseauto/mouse_enabled")
+    def _ma_mouse_enabled():
+        return {"ok": True, "mouse_enabled": mouse_on()}
+
+    @app.post("/api/mouseauto/mouse_enabled")
+    async def _ma_set_mouse_enabled(request: Request):
+        """★ 鼠标控制按钮（和总开关一样的按钮）：决定能不能真动鼠标/键盘。"""
+        try:
+            p = await request.json()
+        except Exception as _e_me:
+            quiet_note(_e_me)
+            p = {}
+        if not isinstance(p, dict):
+            p = {}
+        val = p.get("mouse_enabled", p.get("enabled", p.get("on")))
+        if isinstance(val, str):
+            val = val.strip().lower() not in ("", "0", "false", "no", "off")
+        set_mouse(bool(val))
+        return {"ok": True, "mouse_enabled": mouse_on(),
+                "enabled": switch_on(), "state": ENGINE.state}
+
     @app.get("/api/mouseauto/schema")
     def _ma_schema():
         return {"text": SCHEMA_TEXT, "screen": screen_size(),
@@ -1090,6 +1277,7 @@ def register(app):
     def _ma_preflight():
         pf = preflight(click_test=True)
         ENGINE.last_preflight = pf
+        ENGINE.pf_ts = time.time()
         ENGINE.log("坐标自检：%s ｜ 最大误差 %spx ｜ 失败项 %s"
                    % ("通过" if pf["ok"] else "未通过", pf.get("max_err_px"), pf.get("failed")))
         return pf
@@ -1111,13 +1299,40 @@ def register(app):
             _pf = p.get("preflight", True)
             if isinstance(_pf, str):   # "false" / "0" / "no" 也当 False（bool("false") 会是 True）
                 _pf = _pf.strip().lower() not in ("", "0", "false", "no", "off")
+            _keep = p.get("keep", False)
+            if isinstance(_keep, str):
+                _keep = _keep.strip().lower() not in ("", "0", "false", "no", "off")
             ENGINE.start(task, loop=p.get("loop", 1), interval=p.get("interval", 0.0),
                          name=p.get("name", ""),
-                         preflight_check=bool(_pf))
-            return {"ok": True, "state": ENGINE.state, "preflight": ENGINE.last_preflight}
+                         preflight_check=bool(_pf), keep=bool(_keep))
+            return {"ok": True, "state": ENGINE.state, "keep": ENGINE.keep,
+                    "preflight": ENGINE.last_preflight}
         except Exception as e:
             return JSONResponse({"ok": False, "error": str(e),
                                  "preflight": ENGINE.last_preflight}, status_code=400)
+
+    @app.post("/api/mouseauto/append")
+    async def _ma_append(request: Request):
+        """★ 常驻会话：往正在跑的队列里追加步骤（不用重新 run / 不用重开开关）。"""
+        try:
+            p = await request.json()
+        except Exception:
+            p = {}
+        steps = p if isinstance(p, list) else (p.get("steps") if isinstance(p, dict) else None)
+        if steps is None and isinstance(p, dict):
+            steps = p.get("task")
+        if steps is None:
+            return JSONResponse({"ok": False, "error": "缺 steps（步骤数组）"}, status_code=400)
+        try:
+            r = ENGINE.append(steps)
+            return r
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+    @app.post("/api/mouseauto/session/close")
+    def _ma_session_close():
+        ENGINE.close_session()
+        return {"ok": True, "state": ENGINE.state, "enabled": switch_on(), "keep": ENGINE.keep}
 
     @app.post("/api/mouseauto/stop")
     async def _ma_stop():

@@ -23,7 +23,20 @@
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  var DATA = { status: null, timer: 0, running: false, enabled: false };
+  var DATA = { status: null, timer: 0, running: false, enabled: false, keep: false, session: false, mouse: false };
+
+  var MOUSE_OPS = ["click", "left_click", "lclick", "dblclick", "double_click",
+    "right_click", "rclick", "move", "drag", "scroll", "type", "key"];
+
+  function needsMouse(steps) {
+    for (var i = 0; i < (steps || []).length; i++) {
+      var st = steps[i] || {};
+      var op = String(st.op || st.action || st.type || "").toLowerCase();
+      if (MOUSE_OPS.indexOf(op) >= 0) return true;
+      if (needsMouse(st.then) || needsMouse(st.else) || needsMouse(st.steps)) return true;
+    }
+    return false;
+  }
 
   var DEFAULT_STEPS = '[\n  {"op":"click","x":100,"y":200},\n  {"op":"type","text":"你好"},\n  {"op":"key","keys":"enter"}\n]';
 
@@ -38,11 +51,15 @@
       '  <div class="ma-row">',
       '    <button id="maRun" class="ma-btn ma-go">▶ 运行</button>',
       '    <button id="maStop" class="ma-btn">⏹ 停止</button>',
+      '    <button id="maMouse" class="ma-btn" title="鼠标控制按钮：关着时不会动鼠标/键盘，开了才真的点">🖱 鼠标控制：关</button>',
       '    <button id="maShot" class="ma-btn">📷 截图</button>',
       '    <button id="maOverlay" class="ma-btn">🪟 悬浮窗</button>',
       '  </div>',
       '  <label class="ma-switch" title="打开后才允许运行；任务结束或点停止会自动关回">',
       '    <input type="checkbox" id="maEnable"><span id="maSwTx">总开关：关</span>',
+      '  </label>',
+      '  <label class="ma-switch" title="常驻会话：跑完不关总开关，可以继续往队列里追加步骤，直到点停止">',
+      '    <input type="checkbox" id="maKeep"><span>常驻会话（跑完可接着追加）</span>',
       '  </label>',
       '  <div class="ma-stat" id="maStat">空闲 · 屏幕 2560×1600</div>',
       '</div>'
@@ -56,6 +73,8 @@
     if (rb) rb.onclick = doRun;
     var sb = $("maStop");
     if (sb) sb.onclick = doStop;
+    var mb = $("maMouse");
+    if (mb) mb.onclick = doMouse;
     var pb = $("maShot");
     if (pb) pb.onclick = doShot;
     var ob = $("maOverlay");
@@ -96,6 +115,37 @@
     if (tx) tx.textContent = "总开关：" + (on ? "开" : "关");
   }
 
+  function setMouse(on) {
+    on = !!on;
+    DATA.mouse = on;
+    var b = $("maMouse");
+    if (b) {
+      b.textContent = "🖱 鼠标控制：" + (on ? "开" : "关");
+      b.className = "ma-btn" + (on ? " ma-on" : "");
+    }
+  }
+
+  function doMouse() {
+    var next = !DATA.mouse;
+    setMouse(next);
+    api("/api/mouseauto/mouse_enabled", { mouse_enabled: next }).then(function (r) {
+      if (r && r.ok) {
+        setMouse(!!r.mouse_enabled);
+        if (r.mouse_enabled) {
+          setStat("鼠标控制已打开 —— 现在可以点鼠标/敲键盘了");
+        } else {
+          DATA.running = false;
+          pollStop();
+          setStat("鼠标控制已关闭 —— 不会再动鼠标/键盘（正在跑的任务已停）");
+        }
+      } else {
+        setStat("鼠标控制切换失败：" + ((r && r.error) || "未知"), "ma-err");
+      }
+    }).catch(function (e) {
+      setStat("鼠标控制请求失败：" + ((e && e.message) || e), "ma-err");
+    });
+  }
+
   function doSwitch(on) {
     setSw(on);
     api("/api/mouseauto/enabled", { enabled: !!on }).then(function (r) {
@@ -123,8 +173,14 @@
       setStat("总开关是关的 —— 先把上面「总开关」打开再运行", "ma-err");
       return;
     }
+    if (needsMouse(steps) && !DATA.mouse) {
+      setStat("「🖱 鼠标控制」按钮是关的 —— 先把它打开再运行", "ma-err");
+      return;
+    }
+    var keepEl = $("maKeep");
+    var keep = !!(keepEl && keepEl.checked);
     setStat("启动中…");
-    api("/api/mouseauto/run", { steps: steps, loop: 1 }).then(function (r) {
+    api("/api/mouseauto/run", { steps: steps, loop: 1, keep: keep }).then(function (r) {
       if (r && r.ok) {
         DATA.running = true;
         setStat("运行中 · " + steps.length + " 步");
@@ -180,6 +236,7 @@
       if (!s) return;
       DATA.status = s;
       if (typeof s.enabled !== "undefined") setSw(!!s.enabled);
+      if (typeof s.mouse_enabled !== "undefined") setMouse(!!s.mouse_enabled);
       var st = String(s.state || "idle");
       if (st === "running" || st === "paused") {
         setStat(st + " · 第 " + (s.step_i || 0) + "/" + (s.step_total || 0) + " 步 · " +
