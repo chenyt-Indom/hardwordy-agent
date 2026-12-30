@@ -8203,3 +8203,6 @@ html[data-theme="light"] .iter-site:hover {
 .perf-bud-tip{font-size:11px;color:#8a8a94;margin:6px 0 8px;line-height:1.6}
 .perf-bud-row{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
 .perf-bud-btn{padding:5px 10px;border-radius:8px;border:1px solid #3a4353;background:transparent;color:#9ad0ff;cursor:pointer}
+/* ★ 2026-12-30：顶栏顺序按 DOM 走（用户要求：协同/深度问/记忆/知识库/联网 放最左）
+   .tq-btn 自带 order:10（侧栏那套「未点名排最后」），在顶栏里会把 待批准/推荐 甩到最后 → 归零 */
+#topBar .tq-btn { order: 0; }
