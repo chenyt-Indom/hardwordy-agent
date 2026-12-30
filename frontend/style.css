@@ -8203,12 +8203,3 @@ html[data-theme="light"] .iter-site:hover {
 .perf-bud-tip{font-size:11px;color:#8a8a94;margin:6px 0 8px;line-height:1.6}
 .perf-bud-row{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
 .perf-bud-btn{padding:5px 10px;border-radius:8px;border:1px solid #3a4353;background:transparent;color:#9ad0ff;cursor:pointer}
-
-/* 顶栏重排（2026-12-30 用户要求：按使用频率，常用的靠左）：
-   只微调间距，不改顶栏高度、不动布局骨架。 */
-#topBar { gap: 6px; }
-.top-bar > .tb-fold { gap: 10px; }
-#topBar #settingsBtn { margin-left: 6px; }
-/* .tq-btn 自带 order:10（侧栏快捷入口那套「未点名排最后」），在顶栏里会把
-   待批准 / 推荐硬甩到最后 —— 这里归零，让它们按 DOM 顺序排在「深度问」之后。 */
-#topBar .tq-btn { order: 0; }

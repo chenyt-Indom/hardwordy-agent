@@ -685,35 +685,10 @@
 
     <!-- 顶部正中：能力开关（极简，仅开关，无复杂输入） -->
     <div class="top-bar" id="topBar">
-      <!-- 【协同】三态开关（2026-12-24 用户要求：两套协同机制在前端随意切换）：放在【模型】隔壁，
-            点一下循环 关 → 满血 → 省钱 → 关。
-              · 关   = collab_enabled=false（只能主智能体自己干）
-              · 满血 = collab_enabled=true, collab_mode="full"（监督员 / 质检员 / 中层领导全套照旧）
-              · 省钱 = collab_enabled=true, collab_mode="eco"（质检由主智能体自己审，不派监督员 / 质检员 / 中层领导）
-            ⚠️ 故意**不加 data-cfg** —— 加了会被 app.js 的 .pill[data-cfg] 布尔开关逻辑接管（那条只认开/关两态）。
-            这里由 app.js 的 setCollabState() + #collabPill.onclick 单独接管（同 .askmode-btn 的做法）。 -->
-      <label class="pill" id="collabPill"
-             title="协同模式：点一下循环切换 关 → 满血 → 省钱 → 关"><i class="sw"></i><span class="collab-txt">协同·满血</span></label>
-      <button type="button" class="pill pill-btn askmode-btn" id="askModeBtn"
-              title="模型在动手前会问你多少问题：快速了解 = 只问最关键的几条；深度询问 = 分多轮把关键信息问透。点这里切换（下一次提问生效）。"
-              aria-label="询问方式：快速">快速问</button>
       <label class="pill" data-cfg="memory_enabled"><i class="sw"></i>记忆</label>
       <label class="pill" data-cfg="rag_enabled"><i class="sw"></i>知识库</label>
       <label class="pill" data-cfg="web_enabled" title="开着：搜索/网页/地图都联网查；关掉：全部走本地，地图只能用内置的常用地名表（没有底图、不显示地图缓存）"><i class="sw"></i>联网</label>
-      <!-- 询问方式：**一个按钮**，按钮上直接显示当前选的是哪种，点开可切换。
-           ⚠️ 故意**不加 data-cfg** —— 那条规则会把 .pill[data-cfg] 当成布尔开关处理
-           （`p.onclick` 被覆盖成 toggle + saveToggles），二选一的控件套进去会互相打架。
-           这里由 app.js 的 showAskModePicker() 单独接管。
-           用户 2026-09-22：原来是「快速询问 / 深度询问」两个按钮并排，
-           要求合并成一个「询问方式」按钮，并在按钮里显示当前选择。 -->
-      <!-- 【待批准】【推荐新功能】（2026-11-16 用户要求）：放在设置按钮旁边。
-           顶栏已满，所以用「图标 + 短文字」的紧凑样式（.tq-btn），
-           红点计数 span 初始 hidden，有数据时由 app.js 的 refreshTopBadges() 显示。
-           注意：这里刻意**不加 data-cfg**，避免被布尔开关逻辑接管。 -->
-      <button type="button" class="pill pill-btn tq-btn" id="pendingBtn"
-              title="待批准：所有还没执行的自动迭代任务。可以逐条批准/拒绝，也能写备注微调后再批准">✅ 待批准<span class="iter-dot tq-badge" id="pendingDot" hidden>0</span></button>
-      <button type="button" class="pill pill-btn tq-btn" id="featBtn"
-              title="推荐新功能：模型想出来的、能提高你使用体验的全新功能。点开看详情，批准后它就去写代码">💡 推荐<span class="iter-dot tq-badge" id="featDot" hidden>0</span></button>
+      <label class="pill" data-cfg="allow_lan" title="开着：同一 WiFi 的手机/平板也能打开界面（改完重启程序才生效）；关掉：只有本机能访问。本程序没有登录口令，公共 WiFi 下务必关掉。"><i class="sw"></i>局域网</label>
       <span class="bar-sep" aria-hidden="true"></span>
       <!-- 【模型】按钮（2026-12-20 用户要求）：原来的模型下拉收起来（其它代码仍读它），
            顶栏放一个【🧠 模型】按钮，点开能分别选「主智能体」和「子智能体」用哪个模型。 -->
@@ -727,9 +702,35 @@
       </select>
       <button type="button" class="pill pill-btn" id="modelBtn"
               title="模型：分别选择主智能体和子智能体用哪个模型（云端 API / 本地）">🧠 模型</button>
-      <label class="pill" data-cfg="allow_lan" title="开着：同一 WiFi 的手机/平板也能打开界面（改完重启程序才生效）；关掉：只有本机能访问。本程序没有登录口令，公共 WiFi 下务必关掉。"><i class="sw"></i>局域网</label>
+      <!-- 【协同】三态开关（2026-12-24 用户要求：两套协同机制在前端随意切换）：放在【模型】隔壁，
+            点一下循环 关 → 满血 → 省钱 → 关。
+              · 关   = collab_enabled=false（只能主智能体自己干）
+              · 满血 = collab_enabled=true, collab_mode="full"（监督员 / 质检员 / 中层领导全套照旧）
+              · 省钱 = collab_enabled=true, collab_mode="eco"（质检由主智能体自己审，不派监督员 / 质检员 / 中层领导）
+            ⚠️ 故意**不加 data-cfg** —— 加了会被 app.js 的 .pill[data-cfg] 布尔开关逻辑接管（那条只认开/关两态）。
+            这里由 app.js 的 setCollabState() + #collabPill.onclick 单独接管（同 .askmode-btn 的做法）。 -->
+      <label class="pill" id="collabPill"
+             title="协同模式：点一下循环切换 关 → 满血 → 省钱 → 关"><i class="sw"></i><span class="collab-txt">协同·满血</span></label>
+      <button type="button" class="pill pill-btn askmode-btn" id="askModeBtn"
+              title="模型在动手前会问你多少问题：快速了解 = 只问最关键的几条；深度询问 = 分多轮把关键信息问透。点这里切换（下一次提问生效）。"
+              aria-label="询问方式：快速">快速问</button>
+      <!-- 【待批准】【推荐新功能】（2026-11-16 用户要求）：放在设置按钮旁边。
+           顶栏已满，所以用「图标 + 短文字」的紧凑样式（.tq-btn），
+           红点计数 span 初始 hidden，有数据时由 app.js 的 refreshTopBadges() 显示。
+           注意：这里刻意**不加 data-cfg**，避免被布尔开关逻辑接管。 -->
+      <button type="button" class="pill pill-btn tq-btn" id="pendingBtn"
+              title="待批准：所有还没执行的自动迭代任务。可以逐条批准/拒绝，也能写备注微调后再批准">✅ 待批准<span class="iter-dot tq-badge" id="pendingDot" hidden>0</span></button>
+      <button type="button" class="pill pill-btn tq-btn" id="featBtn"
+              title="推荐新功能：模型想出来的、能提高你使用体验的全新功能。点开看详情，批准后它就去写代码">💡 推荐<span class="iter-dot tq-badge" id="featDot" hidden>0</span></button>
       <button type="button" class="pill pill-btn settings-btn" id="settingsBtn"
               title="设置：需要配 API Key 的 / 对话能力 / 模型与性能 / 开发与工具">⚙ 设置</button>
+      <!-- 询问方式：**一个按钮**，按钮上直接显示当前选的是哪种，点开可切换。
+           ⚠️ 故意**不加 data-cfg** —— 那条规则会把 .pill[data-cfg] 当成布尔开关处理
+           （`p.onclick` 被覆盖成 toggle + saveToggles），二选一的控件套进去会互相打架。
+           这里由 app.js 的 showAskModePicker() 单独接管。
+           用户 2026-09-22：原来是「快速询问 / 深度询问」两个按钮并排，
+           要求合并成一个「询问方式」按钮，并在按钮里显示当前选择。 -->
+      
     </div>
     <!-- 第二行：模型 / 密钥 / 自开发（和上面的"能力开关"分开，避免挤成一条竖列） -->
     <div class="top-bar tools-bar">
