@@ -168,8 +168,27 @@ def auto_end() -> None:
     AUTO["ts"] = 0.0
 
 
+AUTO_TTL = 180.0          # 脚本心跳超时：超过 3 分钟没心跳（脚本被强杀）→ 自动收窗
+
+
 def auto_active() -> bool:
-    return bool(AUTO.get("active"))
+    if not AUTO.get("active"):
+        return False
+    if time.time() - float(AUTO.get("ts") or 0) > AUTO_TTL:
+        AUTO["active"] = False
+        return False
+    return True
+
+
+def auto_note(text: str) -> None:
+    """自动化脚本把「看到什么 → 怎么判 → 点了没 → 校验结果」推到悬浮窗上。"""
+    t = str(text or "").strip()
+    if not t:
+        return
+    with LOCK:
+        BUF["notes"].append(t[:200])
+        BUF["notes"] = BUF["notes"][-NOTES_MAX:]
+        BUF["updated"] = time.time()
 
 
 def task_stop_all() -> int:
@@ -378,6 +397,12 @@ def register(app) -> None:
     @app.post("/api/live/auto_end")
     def live_auto_end_route():
         auto_end()
+        return {"ok": True}
+
+    @app.post("/api/live/note")
+    def live_note_route(payload: dict = None):
+        """脚本把「看到了什么 / 判定 / 点击校验」写进悬浮窗的 notes。"""
+        auto_note((payload or {}).get("text") or "")
         return {"ok": True}
 
     return True
