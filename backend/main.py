@@ -21435,4 +21435,12 @@ try:
 except Exception as _ma_err:
     print("[mouse_auto] 路由注册失败:", repr(_ma_err))
 
+# ---- 实时流缓冲 + 桌面悬浮窗（2026-12-31）：/api/live/*、/api/overlay/* ----
+# 置顶小窗实时显示 LLM 流式思考（旁听 /api/chat 的 NDJSON 流），带暂停/停止按键。
+try:
+    from . import live_stream as _live_stream
+    _live_stream.register(app)
+except Exception as _ls_err:
+    print("[live_stream] 路由注册失败:", repr(_ls_err))
+
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")

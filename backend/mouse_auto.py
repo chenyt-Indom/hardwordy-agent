@@ -212,6 +212,8 @@ def scroll_mouse(amount, x=None, y=None):
 
 
 def press_key(combo):
+    if isinstance(combo, (list, tuple)):        # keys 也接受 ["ctrl", "s"] 这种写法
+        combo = "+".join(str(_k) for _k in combo)
     parts = [p for p in str(combo).replace(" ", "").split("+") if p]
     if not parts:
         return
@@ -222,6 +224,29 @@ def press_key(combo):
     for vk in reversed(vks):
         win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
         time.sleep(0.01)
+
+
+def release_all():
+    """★ 任务结束 / 急停时立刻松开一切：所有按下的键 + 三个鼠标键。
+
+    场景：中途 stop 或异常时可能卡在 keydown 与 keyup 之间（或拖拽按下未抬起），
+    不松开就会出现「鼠标粘住 / 一直按着某个键」的残留。
+    用户要求：任务结束立刻停止控制。
+    """
+    n = 0
+    try:
+        for vk in range(0x08, 0xFF):
+            win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+            n += 1
+    except Exception as _e_rk:
+        quiet_note(_e_rk)
+    try:
+        for up in (win32con.MOUSEEVENTF_LEFTUP, win32con.MOUSEEVENTF_RIGHTUP,
+                   win32con.MOUSEEVENTF_MIDDLEUP):
+            win32api.mouse_event(up, 0, 0, 0, 0)
+    except Exception as _e_rm:
+        quiet_note(_e_rm)
+    return n
 
 
 def set_clipboard(text):
@@ -345,6 +370,7 @@ def click_probe(timeout=6.0):
 
     got = {"click": None, "drag": None, "center": None}
     ready = threading.Event()
+    stop_ev = threading.Event()
     state = {"err": ""}
 
     def ui_thread():
@@ -357,25 +383,47 @@ def click_probe(timeout=6.0):
             c.pack(fill="both", expand=True)
             c.bind("<Button-1>", lambda e: got.__setitem__("click", (e.x_root, e.y_root)))
             c.bind("<B1-Motion>", lambda e: got.__setitem__("drag", (e.x_root, e.y_root)))
-            root.update()
+            root.update_idletasks()
             got["center"] = [root.winfo_rootx() + 150, root.winfo_rooty() + 90]
             ready.set()
             root.after(int(timeout * 1000), root.destroy)
+
+            def _watch_stop():
+                if stop_ev.is_set():
+                    try:
+                        root.destroy()
+                    except Exception as _e_rs:
+                        quiet_note(_e_rs)
+                    return
+                root.after(40, _watch_stop)
+
+            root.after(40, _watch_stop)
             root.mainloop()
         except Exception as _e_ui:
             state["err"] = repr(_e_ui)[:200]
             ready.set()
 
-    threading.Thread(target=ui_thread, daemon=True).start()
+    th = threading.Thread(target=ui_thread, daemon=True)
+    th.start()
+
+    def _close_ui():
+        stop_ev.set()
+        try:
+            th.join(1.2)
+        except Exception as _e_j:
+            quiet_note(_e_j)
     if not ready.wait(timeout):
+        stop_ev.set()   # ★ 超时也要置位：ui_thread 晚到建出的窗会被 _watch_stop 40ms 内关掉（否则置顶残留最长 timeout 秒）
         return {"ok": False, "click": False, "drag": False, "center": [], "err": "自检窗口没起来"}
     time.sleep(0.45)
     if state["err"]:
+        _close_ui()
         return {"ok": False, "click": False, "drag": False, "center": [], "err": state["err"]}
 
     cx, cy = got["center"]
     ok, ax, ay, err = set_pos(cx, cy)
     if not ok:
+        _close_ui()
         return {"ok": False, "click": False, "drag": False, "center": got["center"],
                 "err": "自检点定位失败（误差 %dpx）" % err}
 
@@ -396,8 +444,41 @@ def click_probe(timeout=6.0):
     time.sleep(0.2)
     drag_ok = got["drag"] is not None
 
+    _close_ui()
     return {"ok": bool(click_ok and drag_ok), "click": click_ok, "drag": drag_ok,
             "center": got["center"], "err": ""}
+
+
+def restore_foreground(hwnd):
+    """把前台窗口还给 hwnd（自检小窗的点击会把焦点抢走，关窗后系统不保证还回去）。返回是否成功。"""
+    try:
+        if not hwnd or not win32gui.IsWindow(hwnd):
+            return False
+        if win32gui.GetForegroundWindow() == hwnd:
+            return True
+        try:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        except Exception as _e_ic:
+            quiet_note(_e_ic)
+        for _ in range(3):
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception as _e_sf:
+                quiet_note(_e_sf)
+            time.sleep(0.04)
+            if win32gui.GetForegroundWindow() == hwnd:
+                return True
+        win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)   # 前台锁：借一下 ALT 键再试
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        finally:
+            win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        time.sleep(0.04)
+        return win32gui.GetForegroundWindow() == hwnd
+    except Exception as _e_rf:
+        quiet_note(_e_rf)
+        return False
 
 
 def preflight(click_test=True, samples=None):
@@ -449,6 +530,11 @@ def preflight(click_test=True, samples=None):
     # ③ 点击 / 拖动实测
     click_ok = True
     drag_ok = True
+    fg0 = None      # 自检小窗点击会抢焦点：记下原前台窗口，测完还回去
+    try:
+        fg0 = win32gui.GetForegroundWindow()
+    except Exception as _e_fg0:
+        quiet_note(_e_fg0)
     if click_test:
         pr = click_probe()
         click_ok = bool(pr.get("click"))
@@ -464,6 +550,9 @@ def preflight(click_test=True, samples=None):
             win32api.SetCursorPos((int(orig[0]), int(orig[1])))
         except Exception as _e_rs:
             quiet_note(_e_rs)
+    # 还原前台窗口（自检小窗关掉后系统不保证把焦点还回原窗口 → 后续不先 activate 的 type/key 会打偏）
+    if fg0:
+        out["fg_restored"] = restore_foreground(fg0)
 
     out["ok"] = bool(dpi_ok and move_ok and click_ok and drag_ok)
     bad = [c["name"] for c in out["checks"] if not c["ok"]]
@@ -567,7 +656,11 @@ class Engine(object):
     def stop(self):
         self.stop_evt.set()
         self.pause_evt.clear()
-        self.log("■ 收到停止指令")
+        try:
+            release_all()          # ★ 立刻松开按键/鼠标（不等线程收尾）
+        except Exception as _e_ra:
+            quiet_note(_e_ra)
+        self.log("■ 收到停止指令（已松开按键/鼠标）")
         return True
 
     def pause(self):
@@ -615,6 +708,11 @@ class Engine(object):
                 self.state = "stopped"
             else:
                 self.state = "done"
+            try:
+                release_all()      # ★ 任务结束立刻停止控制：松开全部按键 / 鼠标
+                self.log("✓ 已松开按键与鼠标，控制结束")
+            except Exception as _e_ra:
+                quiet_note(_e_ra)
 
     def _wait_if_paused(self):
         while self.pause_evt.is_set() and not self.stop_evt.is_set():
@@ -644,6 +742,8 @@ class Engine(object):
         return ""
 
     def _exec_list(self, steps):
+        if isinstance(steps, dict):      # 容忍 then / else / loop.steps 写成单个步骤对象（原来会被当 dict 迭代而静默跳过）
+            steps = [steps]
         for st in (steps or []):
             if self.stop_evt.is_set():
                 return False
@@ -679,7 +779,10 @@ class Engine(object):
         elif op in ("right_click", "rclick"):
             click_mouse(st.get("x"), st.get("y"), "right", 1, 0.08)
         elif op == "move":
-            move_mouse(st.get("x", 0), st.get("y", 0), float(st.get("duration", 0.0) or 0))
+            if st.get("x") is None or st.get("y") is None:
+                self.log("⚠ move 缺 x/y（已跳过；原默认 0 会把鼠标甩到左上角触发 failsafe）")
+            else:
+                move_mouse(st.get("x"), st.get("y"), float(st.get("duration", 0.0) or 0))
         elif op == "drag":
             drag_mouse(st.get("x1"), st.get("y1"), st.get("x2"), st.get("y2"),
                        float(st.get("duration", 0.5) or 0.5), st.get("button", "left"))
@@ -691,7 +794,9 @@ class Engine(object):
             press_key(st.get("keys") or st.get("key") or "")
             self._ignore_fs = time.time() + 0.3
         elif op == "wait":
-            if not self._sleep(float(st.get("seconds", 1) or 1)):
+            _sec = st.get("seconds", 1)
+            _sec = 1.0 if _sec is None else float(_sec)   # seconds=0 要真的等 0 秒（原来被 or 1 吃成 1 秒）
+            if not self._sleep(_sec):
                 return False
         elif op == "wait_image":
             return self._wait_image(st)
@@ -707,9 +812,11 @@ class Engine(object):
                 os.startfile(tgt)
                 self.log("打开：%s" % tgt)
         elif op == "activate":
-            hit = activate_window(st.get("title") or st.get("text") or "")
-            self.log("切窗口 → %s" % (hit or "没找到「%s」" % st.get("title")))
+            _want = st.get("title") or st.get("text") or ""
+            hit = activate_window(_want)
+            self.log("切窗口 → %s" % (hit or "没找到「%s」" % _want))
             if not hit and st.get("required"):
+                self.err = "activate：没找到窗口「%s」" % _want   # 不置 err 的话 status 会误报 done
                 return False
         elif op == "clipboard":
             set_clipboard(st.get("text", ""))
@@ -719,11 +826,11 @@ class Engine(object):
 
     def _wait_image(self, st):
         path = st.get("image") or st.get("path")
-        timeout = float(st.get("timeout", 10) or 10)
-        conf = float(st.get("confidence", 0.85) or 0.85)
+        timeout = 10.0 if st.get("timeout") is None else float(st.get("timeout"))       # timeout=0 合法（只看一次）
+        conf = 0.85 if st.get("confidence") is None else float(st.get("confidence"))    # confidence=0 合法
         t0 = time.time()
         hit = None
-        while time.time() - t0 < timeout:
+        while True:                                  # 先查一次再判超时：timeout=0 也能「立刻看一眼」
             if self.stop_evt.is_set():
                 return False
             self._wait_if_paused()
@@ -734,6 +841,8 @@ class Engine(object):
                     break
             except Exception as e:
                 self.log("wait_image 出错：%s" % e)
+                break
+            if time.time() - t0 >= timeout:
                 break
             time.sleep(0.25)
         if hit:
@@ -746,12 +855,13 @@ class Engine(object):
             self.log("✗ %.0fs 内没找到图：%s" % (timeout, path))
             if st.get("required", True) is False:
                 return True
+            self.err = "wait_image：%.0fs 内没找到图 %s" % (timeout, path)   # 修复复核：不置 err 的话 status 会误报 done
             return False
         return True
 
     def _if_image(self, st):
         path = st.get("image") or st.get("path")
-        conf = float(st.get("confidence", 0.85) or 0.85)
+        conf = 0.85 if st.get("confidence") is None else float(st.get("confidence"))   # confidence=0 合法
         try:
             sc, cx, cy = find_image(path, conf, st.get("region"))
         except Exception as e:
@@ -768,6 +878,9 @@ class Engine(object):
     def _loop_step(self, st):
         times = int(st.get("times", 1) or 0)       # 0 = 无限
         sub = st.get("steps") or []
+        if not sub:
+            self.log("⚠ loop 的 steps 为空（已跳过）")   # 不然 times=0 时空转烧 CPU
+            return True
         iv = float(st.get("interval", 0) or 0)
         i = 0
         while times == 0 or i < times:
@@ -923,13 +1036,20 @@ def register(app):
             p = await request.json()
         except Exception:
             p = {}
+        if isinstance(p, list):      # 容忍直接 POST 一个 steps 数组
+            p = {"steps": p}
+        if not isinstance(p, dict):
+            p = {}
         task = p.get("task") if p.get("task") is not None else p.get("steps")
         if task is None:
             return JSONResponse({"ok": False, "error": "缺 task（步骤数组）"}, status_code=400)
         try:
+            _pf = p.get("preflight", True)
+            if isinstance(_pf, str):   # "false" / "0" / "no" 也当 False（bool("false") 会是 True）
+                _pf = _pf.strip().lower() not in ("", "0", "false", "no", "off")
             ENGINE.start(task, loop=p.get("loop", 1), interval=p.get("interval", 0.0),
                          name=p.get("name", ""),
-                         preflight_check=bool(p.get("preflight", True)))
+                         preflight_check=bool(_pf))
             return {"ok": True, "state": ENGINE.state, "preflight": ENGINE.last_preflight}
         except Exception as e:
             return JSONResponse({"ok": False, "error": str(e),

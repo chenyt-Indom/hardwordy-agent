@@ -1413,6 +1413,8 @@
        '    <div class="sd-grid" id="sdSlotDev"></div></section>',
        '  <section class="sd-sec"><h4 class="sd-h">🧹 磁盘清理</h4>',
        '    <div class="sd-grid" id="sdSlotClean"></div></section>',
+       '  <section class="sd-sec"><h4 class="sd-h">🖱 屏幕自动化</h4>',
+       '    <div class="sd-grid" id="sdSlotAuto"></div></section>',
       '</div>'
     ].join('');
     document.body.appendChild(mask);
@@ -1964,8 +1966,9 @@
          "/static/app.js",
          "/static/artifacts.js", "/static/featpanel.js", "/static/jobplan.js",
         "/static/iterjournal.js", "/static/taskcard.js",
-        "/static/cleanup.js",
-        "/static/bootcheck.js"].forEach(function (src) {
+         "/static/cleanup.js",
+         "/static/mouse_auto.js",
+         "/static/bootcheck.js"].forEach(function (src) {
         document.write('<script src="' + src + '?v=' + v + '"><\/script>');
       });
     })();
