@@ -205,13 +205,23 @@ def task_stop_all() -> int:
             try:
                 if _p.pid in (_me, _par):
                     continue
-                _cl = _p.info.get("cmdline") or []
-                if not any("snippet.py" in str(x) for x in _cl):
-                    continue
+                _cl = " ".join(str(x) for x in (_p.info.get("cmdline") or []))
                 _cwd = str(_p.info.get("cwd") or "")
-                if ("mm_run_" in _cwd) or ("mm_card_" in _cwd):
-                    _p.kill()
-                    k += 1
+                _hit = (("snippet.py" in _cl) or ("dy_auto_like" in _cl)
+                        or ("data\\scripts" in _cl) or ("data/scripts" in _cl)
+                        or ("mm_run_" in _cwd) or ("mm_card_" in _cwd))
+                if not _hit:
+                    continue
+                try:      # 连子进程一起杀（脚本内部可能自己起了子进程）
+                    for _c in _p.children(recursive=True):
+                        try:
+                            _c.kill()
+                        except Exception:            # noqa: BLE001
+                            pass
+                except Exception:                    # noqa: BLE001
+                    pass
+                _p.kill()
+                k += 1
             except Exception:                            # noqa: BLE001
                 continue
     except Exception:                                    # noqa: BLE001

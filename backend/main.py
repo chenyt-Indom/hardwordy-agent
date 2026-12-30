@@ -2206,6 +2206,11 @@ def _settle_after_turn() -> None:
     两条路都留痕，覆盖率才有意义；没留痕就是没做，主分里会掉。
     """
     def _run() -> None:
+        # ★ 2026-12-31（用户报「结束了结果还在」）：这一轮结束 → 鼠标自动化 / 后台脚本也收尾
+        try:
+            _stop_auto_actions()
+        except Exception:                                   # noqa: BLE001
+            logger.debug("任务结束收尾失败", exc_info=True)
         try:
             from . import expedger as _ex
             _ex.settle_turn(source="chat")
@@ -15805,6 +15810,30 @@ def ws_code(body: dict):
             "project": workspace.active_project()}
 
 
+def _stop_auto_actions() -> int:
+    """★ 2026-12-31（用户报）：终止 → 把「鼠标自动化 / 后台脚本 / 悬浮窗」一起停掉。
+
+    主界面的「■ 终止」（/api/chat/stop）和群聊发送旁边的「■ 终止」
+    （/api/hive/{gid}/hd/cancel）都必须走这里 —— 少一处就会
+    「按了终止，界面停了但鼠标还在动」。
+    """
+    try:
+        from . import mouse_auto as _ma_stop
+        try:
+            _ma_stop.ENGINE.stop()      # 不看 state：只要线程还在就停
+        except Exception:                       # noqa: BLE001
+            logger.debug("停止鼠标引擎失败", exc_info=True)
+    except Exception:                           # noqa: BLE001
+        logger.debug("silent-except", exc_info=True)
+    _n = 0
+    try:
+        from . import live_stream as _ls_stop
+        _n = int(_ls_stop.task_stop_all() or 0)   # 杀在跑的脚本进程 + auto_end（收悬浮窗）
+    except Exception:                           # noqa: BLE001
+        logger.debug("终止脚本进程失败", exc_info=True)
+    return _n
+
+
 @app.post("/api/chat/stop")
 def chat_stop(body: dict | None = None):
     """终止当前正在进行的生成（界面上的「■ 终止」按钮）。
@@ -15814,19 +15843,8 @@ def chat_stop(body: dict | None = None):
     """
     session = str(((body or {}).get("session_id")) or "").strip()
     killed = _stop_streams(session)
-    # ★ 2026-12-31（用户报）：点「终止」后鼠标还在动 → 终止要连屏幕自动化一起停：
-    #   ① 鼠标自动化引擎停（松开按键、总开关关回）② 在跑的脚本进程杀掉 ③ 悬浮窗随之消失
-    try:
-        from . import mouse_auto as _ma_stop
-        if str(getattr(_ma_stop.ENGINE, "state", "")) in ("running", "paused"):
-            _ma_stop.ENGINE.stop()
-    except Exception:                                    # noqa: BLE001
-        pass
-    try:
-        from . import live_stream as _ls_stop
-        _ls_stop.task_stop_all()
-    except Exception:                                    # noqa: BLE001
-        pass
+    # ★ 2026-12-31（用户报）：点「终止」后鼠标还在动 → 终止要连屏幕自动化一起停
+    _stop_auto_actions()
     # ★ 2026-11-23：除了掐上游连接，还必须**置位终止令牌** —— 工具跑在线程池里，
     #   断连接管不到它；令牌置位后，工具一结束就不再继续下一轮、不再调模型。
     flagged = _request_stop(session)
@@ -19567,13 +19585,21 @@ def hive_hd_cancel(gid: str, body: dict = None):
     权限：**发起人本人或群主**。其他人点了会被拒绝 —— 否则群里任何人
     都能把别人正在跑的长任务掐掉。
     """
+    # ★ 2026-12-31（用户报「点了发送旁边的终止，鼠标还在动」）：
+    #   群聊这个「■ 终止」走的是这里 —— 之前只掐了 @hd 的生成流，
+    #   完全没停鼠标自动化 / 后台脚本 → 界面停了、鼠标还在动。
+    #   放最前面：哪怕 hd 任务已经结束（info 为空）也照样能把鼠标停掉。
+    _stopped = _stop_auto_actions()
     try:
         b = body or {}
         me = hive.profile()
         # 先看正在跑的，再看排队中的 —— 排队中也是「用户能看到的、还没结束的任务」
         info = _hd_running.get(gid) or _hd_waiting.get(b.get("task_id") or "") or {}
         if not info:
-            return {"ok": False, "error": "当前没有正在执行或排队中的任务"}
+            # ★ 2026-12-31：@hd 任务已经结束，但鼠标自动化 / 后台脚本可能还在跑 ——
+            #   上面已经停过了；这里不再报错（用户按终止的本意就是「停」）。
+            return {"ok": True, "stopped": _stopped,
+                    "note": "没有正在跑的 @hd 任务（鼠标自动化 / 后台脚本已停）"}
         mid = b.get("task_id") or info.get("task_id")
         if mid != info.get("task_id"):
             return {"ok": False, "error": "任务号对不上（可能已经跑完了）"}
@@ -20762,6 +20788,12 @@ def _hive_run_model_now(gid: str, instruction: str, body: dict,
                    "think_chars": len(thinking), "out_chars": len(text)})
     _hd_cancel.pop(mid, None)
     _hd_running.pop(gid, None)
+    # ★ 2026-12-31（用户报）：任务结束（或被取消）→ 鼠标自动化 / 后台脚本也要停，
+    #   不能出现「任务结束了、鼠标还在动」。
+    try:
+        _stop_auto_actions()
+    except Exception:                                    # noqa: BLE001
+        logger.debug("群任务结束收尾失败", exc_info=True)
 
     # ★ 用户要求（2026-11-15）：一个任务一个版本 —— 整次任务结束才合并提交。
     #   被取消 / 出错 → 标「（未完成）」，不算正式版本（前端显示成灰色）。
