@@ -5810,10 +5810,32 @@ html[data-theme="light"] .composer {
 
 /* 第二行搬进来之后：去掉它原来的顶栏边框/底色/内边距，只当普通容器用 */
 .sd-drawer .tools-bar {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  justify-content: flex-start;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  align-items: center; justify-items: stretch;
+  width: 100%; min-width: 0;
   padding: 0; border: 0; background: none;
 }
+
+/* 2026-12-31 用户要求重排「开发与工具」：原来是一长串参差换行的 pill，
+   现在改成两列对齐的网格，并按功能两两成对：
+     ① 依赖全通（整行状态条）
+     ② 跑代码 | 完全访问      ③ 自开发 | 迭代想法
+     ④ 性能档位 | 上下文      ⑤ 技能 | MCP
+   用 order 排（不挪 DOM）：控件是 app.js 异步插进来的，改结构容易踩空。 */
+.sd-drawer .tools-bar > *:not(#topbarToggle) {
+  max-width: none; width: 100%; min-width: 0;
+  box-sizing: border-box; justify-content: center; text-align: center;
+}
+.sd-drawer .tools-bar > select { text-align: center; text-align-last: center; }
+.sd-drawer .tools-bar > #bootPill { grid-column: 1 / -1; order: 1; }
+.sd-drawer .tools-bar > [data-cfg="code_exec_enabled"] { order: 2; }
+.sd-drawer .tools-bar > #fullAccessBtn { order: 3; }
+.sd-drawer .tools-bar > #selfDevBtn { order: 4; }
+.sd-drawer .tools-bar > #iterBtn { order: 5; }
+.sd-drawer .tools-bar > #perfSelect { order: 6; }
+.sd-drawer .tools-bar > #perfCtxBtn { order: 7; }
+.sd-drawer .tools-bar > #skillBtn { order: 8; }
+.sd-drawer .tools-bar > #mcpBtn { order: 9; }
 /* 抽屉里控件一律直接可见（原来那套 [data-more] 显隐跟着「⋯ 更多」一起废了） */
 .sd-drawer [data-more] { display: inline-flex !important; }
 

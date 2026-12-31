@@ -11484,7 +11484,7 @@
         '    <button id="sdUndo" type="button" style="display:none;flex:0 0 auto;padding:6px 10px;border-radius:7px;border:1px solid #4a5a3a;background:transparent;color:#9fd88f;cursor:pointer;font-size:12px;white-space:nowrap">↩ 撤销上次回撤</button>',
         '  </div>',
         '  <div id="sdRescue"></div>',
-        '  <div style="font-size:12.5px;color:#9a9aa2;margin:16px 0 6px">版本历史（git 快照，脚本直改也记；点「回滚」整批还原）<br><span style="color:#7f8794">快照是「改完之后」才打的 —— 撤销最近一次改动要选再上一版</span></div>',
+        '  <div style="font-size:12.5px;color:#9a9aa2;margin:16px 0 6px">版本历史（git 快照，脚本直改也记；点「回滚」整批还原）</div>',
         '  <div id="sdHist"></div>',
         '  <div id="sdMsg" style="font-size:12.5px;min-height:18px;color:#f0b34a;margin-top:8px"></div>',
         '  <div id="sdFoot" style="font-size:11px;color:#6f7787;line-height:1.7;margin-top:10px;border-top:1px solid #2a323e;padding-top:8px;word-break:break-all"></div>',
@@ -11748,11 +11748,9 @@
             (b.subject || "（没有说明）") + '</div>' +
             '<div style="font-size:11.5px;color:#828b99;margin-top:3px;line-height:1.6">' +
             '<span style="font-family:ui-monospace,monospace">' + h + '</span> · ' + (b.time || '') +
-            ' · ' + (b.files || 0) + ' 个文件' +
-            (b.same ? ' <span style="color:#8a92a0;border:1px solid #3a4150;border-radius:5px;padding:0 5px;margin-left:4px">＝当前代码，回滚无变化</span>' : '') +
+            ' · ' + (b.files || 0) + ' 个文件</div>' +
             '</div>' +
-            '</div>' +
-            '<button data-hash="' + h + '"' + (b.same ? ' disabled title="这一版和当前代码完全一样，回滚也不会有变化"' : '') + ' style="' + btnStyle + ';border:1px solid #4a3a3a;color:#e0a0a0' + (b.same ? ';opacity:.4;cursor:not-allowed' : '') + '">回滚</button>' +
+            '<button data-hash="' + h + '" style="' + btnStyle + ';border:1px solid #4a3a3a;color:#e0a0a0">回滚</button>' +
             '<button data-detail="' + h + '" style="' + btnStyle + ';border:1px solid #3a4a5a;color:#8ab6e0">看改动</button>' +
             '</div>' +
             '<div class="sd-batch-diff" data-for="' + h + '" hidden></div>';
