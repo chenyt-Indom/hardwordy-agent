@@ -587,6 +587,12 @@ def list_versions(limit=30) -> dict:
             items.append(cur)
         elif cur is not None and line.strip():
             cur["files"] += 1
+    # 2026-12-31：给最近几条打 same 标记 —— 该版本内容 == 当前工作区。
+    # 快照是在改动「之后」才打的，所以列表第一条往往就是自己刚改完的状态，
+    # 用户点它「回滚」看不出任何变化（实测踩过）。前端据此禁用按钮并说明。
+    for it in items[:8]:
+        okd, chg = _run(["diff", "--name-only", it.get("full", ""), "--"], timeout=20)
+        it["same"] = bool(okd and not str(chg).strip())
     ok_c, cnt = _run(["rev-list", "--count", "HEAD"])
     try:
         total = int(cnt.strip())
