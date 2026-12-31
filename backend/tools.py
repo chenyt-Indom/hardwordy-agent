@@ -2381,10 +2381,30 @@ def _brand_write_guard(rel: str, old: str, new: str) -> str:
     """
     try:
         from . import brand as _bd
-        g = _bd.guard_write(rel, old, new)
-    except Exception:
-        logger.debug("silent-except", exc_info=True)
-        return ""          # 闸门自己坏了不能挡住正常改动
+        # 2027-01-01：write_file / append_file 传进来的是**绝对路径**，
+        #   先归一成「相对源码根」的写法（backend/brand.py），否则 _SEALS 对不上。
+        _r = str(rel or "").replace("\\", "/")
+        try:
+            _root = os.path.abspath(_bd._root()).replace("\\", "/")
+            _p = os.path.abspath(_r).replace("\\", "/")
+            if _root and _p.lower().startswith(_root.lower() + "/"):
+                _r = _p[len(_root) + 1:]
+        except Exception:                       # noqa: BLE001
+            _r = str(rel or "")
+        g = _bd.guard_write(_r, old, new)
+    except Exception as _e:                     # noqa: BLE001
+        # ★ 2027-01-01 fail-closed：闸门自己坏了**不能放行**。
+        #   原来这里 return ""（放行），等于闸门一崩品牌就裸奔。
+        logger.warning("brand guard failed: %s", _e, exc_info=True)
+        try:
+            from . import actlog as _al
+            _al.record("brand", "brand_guard_error", {"rel": str(rel)},
+                       ok=False, result="品牌闸门异常（已按拒绝处理）：%s" % _e)
+        except Exception:                       # noqa: BLE001
+            logger.debug("actlog 记录失败", exc_info=True)
+        return ("写入被拒绝：品牌闸门异常（%s: %s），为安全起见本次写入不放行。"
+                "请让用户在「设置 → 🔬 体系详情」确认后重试。"
+                % (type(_e).__name__, _e))
     if g.get("ok"):
         return ""
     return "写入被拒绝：%s" % (g.get("reason") or "品牌信息需要密码解锁")
@@ -7153,6 +7173,19 @@ def _do_write_file(arguments):
             "write_file 只接受**绝对路径**（例如 D:\\项目\\out.py）；"
             "如果用户是想让你把内容存进「生成文库」，"
             "请改用 library 工具（action=write, name=文件名）")
+    # ★ 2027-01-01 补漏：write_file 能吃任意绝对路径，之前**没走品牌闸门** ——
+    #   直接 write_file 覆盖 backend/brand.py 就绕过了密码。这里补上。
+    try:
+        _old = ""
+        if os.path.isfile(path) and os.path.getsize(path) < 4 * 1024 * 1024:
+            with open(path, "r", encoding="utf-8", errors="ignore") as _f:
+                _old = _f.read()
+        _bg = _brand_write_guard(path, _old, str(content))
+        if _bg:
+            return file_write_result_message(False, path, _bg)
+    except Exception as _e:                 # noqa: BLE001
+        return file_write_result_message(
+            False, path, "品牌闸门异常（已按拒绝处理）：%s: %s" % (type(_e).__name__, _e))
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -7172,6 +7205,19 @@ def _do_append_file(arguments):
     if not os.path.isabs(path):
         return ("错误：append_file 只接受**绝对路径**（例如 D:\\项目\\log.txt）。"
                 "想写进「生成文库」请改用 library 工具（action=append）。")
+    # ★ 2027-01-01 同 write_file：append 也能往 brand.py 后面追加一行同名常量把它盖掉
+    #   （brand.touches_brand 的注释里就写过这个实测漏洞），所以同样要过闸门。
+    try:
+        _old = ""
+        if os.path.isfile(path) and os.path.getsize(path) < 4 * 1024 * 1024:
+            with open(path, "r", encoding="utf-8", errors="ignore") as _f:
+                _old = _f.read()
+        _bg = _brand_write_guard(path, _old, _old + str(content))
+        if _bg:
+            return file_write_result_message(False, path, _bg)
+    except Exception as _e:                 # noqa: BLE001
+        return file_write_result_message(
+            False, path, "品牌闸门异常（已按拒绝处理）：%s: %s" % (type(_e).__name__, _e))
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
