@@ -8267,3 +8267,56 @@ html[data-theme="light"] .iter-site:hover {
 .ma-switch{display:flex;align-items:center;gap:7px;font-size:12px;color:#2f4a3c;cursor:pointer;user-select:none;padding:1px 0}
 .ma-switch input{width:34px;height:18px;margin:0;accent-color:#4f9c74;cursor:pointer}
 .ma-switch span{line-height:1.4}
+
+
+/* ★ 2027-01-01 团队名单表（设置抽屉折叠区 + 屏幕中央卡片）
+   用户要求：名单式表格、可展开收缩、只读展示、输密码才能改、行列可增删、卡片居中可开关 */
+.tm-wrap { margin-top: 6px; }
+.tm-mini { border: 1px solid rgba(110, 160, 135, .28); border-radius: 10px; overflow: hidden;
+           background: #fff; cursor: pointer; transition: border-color .15s; }
+.tm-mini:hover { border-color: rgba(90, 170, 130, .6); }
+.tm-tip { font-size: 11px; color: #7f9188; padding: 4px 2px 0; }
+.tm-tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; color: #33413b; }
+.tm-tbl th { background: #eef6f1; color: #2f6b4f; font-weight: 600; text-align: left;
+             padding: 4px 6px; border-bottom: 1px solid #d9e8e0; white-space: nowrap; }
+.tm-tbl td { padding: 4px 6px; border-bottom: 1px solid #eff4f1; }
+.tm-tbl tr:last-child td { border-bottom: 0; }
+.tm-tbl .tm-op { width: 22px; }
+.tm-x2 { border: 0; background: transparent; color: #b6a3a3; font-size: 11px; cursor: pointer;
+         padding: 0 2px; line-height: 1; }
+.tm-x2:hover { color: #c0564f; }
+.tm-mask { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center;
+           justify-content: center; background: rgba(24, 40, 32, .42); }
+.tm-mask[hidden] { display: none; }
+.tm-card { width: min(760px, 92vw); max-height: 86vh; background: #fff; border-radius: 14px;
+           box-shadow: 0 18px 50px rgba(20, 45, 32, .3); display: flex; flex-direction: column; overflow: hidden; }
+.tm-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px;
+           border-bottom: 1px solid #e8efe9; color: #2f4a3c; }
+.tm-head b { font-size: 14px; }
+.tm-state { font-size: 11.5px; color: #6f8579; margin-left: auto; }
+.tm-x { border: 0; background: transparent; font-size: 15px; color: #7a8b82; cursor: pointer;
+        padding: 2px 6px; border-radius: 6px; }
+.tm-x:hover { background: #f0f5f1; color: #2f4a3c; }
+.tm-body { padding: 12px 16px; overflow: auto; }
+.tm-body .tm-tbl { font-size: 13px; }
+.tm-body .tm-tbl th, .tm-body .tm-tbl td { padding: 5px 8px; }
+.tm-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+           padding: 10px 16px; border-top: 1px solid #e8efe9; background: #fafdfb; }
+.tm-btn { font-size: 12px; padding: 5px 12px; border-radius: 8px; border: 1px solid #cfe2d6;
+          background: #f6fbf8; color: #2f6b4f; cursor: pointer; }
+.tm-btn:hover { background: #eaf5ee; }
+.tm-btn.on { background: #2f6b4f; border-color: #2f6b4f; color: #fff; }
+.tm-btn[disabled] { opacity: .5; cursor: default; }
+.tm-stamp { font-size: 11.5px; color: #7f9188; margin-left: auto; }
+.tm-in { width: 100%; box-sizing: border-box; border: 1px solid #d5e3da; border-radius: 6px;
+         padding: 3px 5px; font-size: 12.5px; color: #2c3e35; background: #fbfefc; }
+.tm-in:focus { outline: none; border-color: #6fb38f; background: #fff; }
+.tm-pwd { font-size: 12px; padding: 5px 8px; border-radius: 8px; border: 1px solid #cfe2d6;
+          background: #fff; color: #2c3e35; width: 170px; }
+.tm-pwd:focus { outline: none; border-color: #6fb38f; }
+
+/* 抽屉只有 380px 宽：缩略表用不换行 + 横向滚动，别把姓名拆成两行 */
+.tm-mini { overflow-x: auto; }
+.tm-mini .tm-tbl { min-width: 100%; }
+.tm-mini .tm-tbl th:first-child, .tm-mini .tm-tbl td:first-child { white-space: nowrap; }
+.tm-mini .tm-tbl th, .tm-mini .tm-tbl td { word-break: break-word; }

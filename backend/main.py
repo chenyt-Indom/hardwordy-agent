@@ -5256,6 +5256,41 @@ def brand_lock():
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+@app.get("/api/team")
+def team_get():
+    """团队名单表（2027-01-01 用户要求）—— 只读，谁都能看。
+
+    真正的写入拦截在 POST /api/team：必须先在「设置 → 🔓 解锁」输过密码
+    （和品牌解锁共用同一个 5 分钟窗口，不另开一套密码）。
+    """
+    from . import team as team_mod
+    from . import brand as _B
+    try:
+        d = team_mod.summary()
+        d.update({"ok": True, "unlock": _B.unlock_state()})
+        return d
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+@app.post("/api/team")
+async def team_save(payload: dict | None = None):
+    """保存团队名单（加行/删行/加列/删列/改字）—— 没解锁一律拒。"""
+    from . import team as team_mod
+    from . import brand as _B
+    try:
+        if not _B.unlock_state().get("unlocked"):
+            return {"ok": False, "locked": True,
+                    "error": "名单已上锁：请先输入密码解锁再改"}
+        p = payload or {}
+        team_mod.save(p.get("columns"), p.get("rows"))
+        d = team_mod.summary()
+        d.update({"ok": True, "unlock": _B.unlock_state()})
+        return d
+    except Exception as e:                              # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
 @app.get("/api/selfiter/loop")
 def selfiter_loop():
     """闭环进退看板：最近几轮是进步还是退步、进退多少、回滚原因。

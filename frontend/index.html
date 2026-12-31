@@ -1371,15 +1371,19 @@
       //   任何版本、任何机器都不许改。这行是**看得见**的凭据；打开抽屉时
       //   会拉 /api/brand 把「✅ 盖章完好 / ⚠️ 已被改动」补在后面。
       '  <div class="sd-seal" id="sdSealLine">hardwordy · 开发者 陈宇桐</div>',
-      // ★ 2026-11-22 用户要求：「如果需要修改作者或者 hardwordy 这些内容，
-      //   必须输入密码，则弹出输入密码框」。这里只是**开门**（密码框 + 确认），
-      //   真正的拦截在后端写入层，绕过这个界面直接调工具同样会被拒。
-      '  <div class="sd-unseal">',
-      '    <button type="button" class="pill pill-btn" id="sdUnsealBtn" title="改 hardwordy 或开发者名字需要密码">🔓 解锁品牌</button>',
-      '    <span class="sd-unseal-st" id="sdUnsealSt">已上锁</span>',
-      '    <input type="password" class="sd-pwd" id="sdUnsealPwd" placeholder="输入密码后回车" autocomplete="off" hidden>',
-      '    <button type="button" class="pill pill-btn" id="sdUnsealOk" hidden>确认</button>',
-      '  </div>',
+      // ★ 2027-01-01 用户要求：把「解锁品牌」改成一张**团队名单表**。
+      //   · 可展开 / 收起（默认收起），展开看到的是只读表；
+      //   · 点表格 → 屏幕正中央弹出卡片（能打开、能关闭）；
+      //   · 加行/删行/加列/删列/改字都要先输密码（走 /api/brand/unseal，
+      //     和后端写入拦截共用同一个 5 分钟窗口）。
+      '  <section class="sd-sec" id="sdTeamSec">',
+      '    <button type="button" class="sd-fold" id="sdTeamToggle" aria-expanded="false">',
+      '      <span>👥 团队名单</span><i class="sd-badge" id="sdTeamBadge">—</i><i class="sd-caret">▸</i></button>',
+      '    <div class="tm-wrap" id="sdTeamBox" hidden>',
+      '      <div class="tm-mini" id="sdTeamMini" role="button" tabindex="0" title="点一下，在屏幕中央打开名单卡片"></div>',
+      '      <div class="tm-tip">点表格打开卡片 · 改名单要先输密码</div>',
+      '    </div>',
+      '  </section>',
       // ★ 自循环状态卡（后端 /api/selfloop/status 与 app.js renderLoopStatus 早已写好，
       //   只差这个容器和 CSS —— 补上它这块功能才真正可见）。
       '  <section class="sd-sec" id="sdLoopSec"><div class="loop-st-card" id="loopStatusCard"></div></section>',
@@ -1516,7 +1520,7 @@
         // ★ 2026-11-22 品牌盖章：打开抽屉时拉一次 /api/brand，把校验状态
         //   补在署名后面（✅ 盖章完好 / ⚠️ 已被改动）。只读，很轻。
         try { loadBrandSeal(); } catch (e) { /* 可选功能，出错不挡抽屉 */ }
-        try { initBrandUnseal(); } catch (e) { /* 同上 */ }
+        try { initTeamBoard(); } catch (e) { /* 同上 */ }
       } else {
         dw.classList.remove('in');
         mask.hidden = true;
@@ -1785,85 +1789,240 @@
         }
       }).catch(function () { /* 离线或接口未就绪：保留初始静态文案 */ });
     }
-    // ★ 品牌解锁（2026-11-22）：密码只发后端校验，前端不留存、不记明文。
-    //   成功后后端开一个 5 分钟窗口，期间才允许改 hardwordy / 开发者名字。
-    function initBrandUnseal() {
-      var btn = $('#sdUnsealBtn'), pwd = $('#sdUnsealPwd'),
-          ok = $('#sdUnsealOk'), st = $('#sdUnsealSt');
-      if (!btn || !pwd) return;
-      var unlocked = false, left = 0, ticker = null;
-      function close() { pwd.value = ''; pwd.hidden = true; ok.hidden = true; }
-      function apply(u) {
-        unlocked = !!(u && u.unlocked);
-        left = Math.max(0, Number(u && u.seconds_left) || 0);
-        if (st) {
-          if (unlocked) {
-            st.className = 'sd-unseal-st on';
-            st.textContent = '已解锁 ' + left + ' 秒';
-          } else {
-            st.className = 'sd-unseal-st';
-            st.textContent = '已上锁';
+    // ★ 2027-01-01 用户要求：把「解锁品牌」改成一张**团队名单表**。
+    //   · 设置抽屉里可展开 / 收起（默认收起），展开看到的是只读表；
+    //   · 点一下表格 → 在屏幕正中央弹出卡片（✕ / 点遮罩 / Esc 都能关）；
+    //   · 想改（加行、删行、加列、删列、改字）必须先输密码 —— 走
+    //     /api/brand/unseal（和品牌解锁同一个 5 分钟窗口）；没解锁时
+    //     后端 POST /api/team 也会直接拒，绕不过去。
+    function initTeamBoard() {
+      var box = $('#sdTeamBox'), tg = $('#sdTeamToggle'), mini = $('#sdTeamMini'),
+          badge = $('#sdTeamBadge'), tip = $('#sdTeamBox .tm-tip');
+      if (!box || !tg || !mini) return;
+      // 抽屉每次打开都会调一次本函数 —— 卡片只建一次，之后再调只刷新数据。
+      if (document.getElementById('tmMask')) {
+        if (window.__tmReload) window.__tmReload();
+        return;
+      }
+      var T = { columns: [], rows: [] }, unlocked = false, editing = false, stamp = '';
+
+      // 卡片挂到 body：设置抽屉带 transform，fixed 定位会被它困住。
+      var mask = document.createElement('div');
+      mask.className = 'tm-mask'; mask.id = 'tmMask'; mask.hidden = true;
+      mask.innerHTML = '<div class="tm-card" role="dialog" aria-modal="true" aria-label="团队名单">'
+        + '<div class="tm-head"><b>👥 团队名单</b><span class="tm-state" id="tmState">🔒 只读</span>'
+        + '<button type="button" class="tm-x" id="tmClose" title="关闭">✕</button></div>'
+        + '<div class="tm-body" id="tmBody"></div>'
+        + '<div class="tm-foot" id="tmFoot"></div></div>';
+      document.body.appendChild(mask);
+      var tbody = mask.querySelector('#tmBody'), tfoot = mask.querySelector('#tmFoot'),
+          tstate = mask.querySelector('#tmState');
+
+      function cellIn(v, setter) {
+        var i = document.createElement('input');
+        i.className = 'tm-in'; i.value = v || ''; i.maxLength = 60;
+        i.oninput = function () { setter(i.value); };
+        return i;
+      }
+
+      // maxCols：抽屉里那 380px 放不下全部列时，只画前 N 列（全表在卡片里看）
+      function buildTable(editable, maxCols) {
+        var tbl = document.createElement('table');
+        tbl.className = 'tm-tbl';
+        var cols = (maxCols && maxCols < T.columns.length) ? T.columns.slice(0, maxCols) : T.columns;
+        var hr = document.createElement('tr');
+        cols.forEach(function (c, ci) {
+          var th = document.createElement('th');
+          if (editable) {
+            th.appendChild(cellIn(c, function (v) { T.columns[ci] = v; }));
+            if (T.columns.length > 1) {
+              var x = document.createElement('button');
+              x.type = 'button'; x.className = 'tm-x2'; x.textContent = '✕'; x.title = '删掉这一列';
+              x.onclick = function () { dropCol(ci); };
+              th.appendChild(x);
+            }
+          } else { th.textContent = c; }
+          hr.appendChild(th);
+        });
+        if (editable) { var h0 = document.createElement('th'); h0.className = 'tm-op'; hr.appendChild(h0); }
+        tbl.appendChild(hr);
+        T.rows.forEach(function (row, ri) {
+          var tr = document.createElement('tr');
+          cols.forEach(function (_, ci) {
+            var td = document.createElement('td');
+            if (editable) td.appendChild(cellIn(row[ci], function (v) { T.rows[ri][ci] = v; }));
+            else td.textContent = (row && row[ci]) || '';
+            tr.appendChild(td);
+          });
+          if (editable) {
+            var td0 = document.createElement('td'); td0.className = 'tm-op';
+            var rx = document.createElement('button');
+            rx.type = 'button'; rx.className = 'tm-x2'; rx.textContent = '✕'; rx.title = '删掉这一行';
+            rx.onclick = function () { dropRow(ri); };
+            td0.appendChild(rx); tr.appendChild(td0);
           }
+          tbl.appendChild(tr);
+        });
+        return tbl;
+      }
+
+      function dropRow(i) {
+        if (T.rows.length <= 1) { say('至少留一行'); return; }
+        T.rows.splice(i, 1); paint();
+      }
+      function dropCol(i) {
+        if (T.columns.length <= 1) { say('至少留一列'); return; }
+        T.columns.splice(i, 1);
+        T.rows.forEach(function (r) { r.splice(i, 1); });
+        paint();
+      }
+      function addRow() {
+        if (T.rows.length >= 60) { say('最多 60 行'); return; }
+        T.rows.push(T.columns.map(function () { return ''; })); paint();
+      }
+      function addCol() {
+        if (T.columns.length >= 8) { say('最多 8 列'); return; }
+        T.columns.push('新列');
+        T.rows.forEach(function (r) { r.push(''); });
+        paint();
+      }
+      function say(msg) { tstate.textContent = msg; setTimeout(paint, 1400); }
+
+      function paint() {
+        // ① 抽屉里的缩略表（只读；点一下开卡片）
+        mini.innerHTML = '';
+        if (T.columns.length) mini.appendChild(buildTable(false, 2));
+        if (tip) tip.textContent = '共 ' + T.columns.length + ' 列 · ' + T.rows.length + ' 行 · 点表格看全表（改要输密码）';
+        var n = T.rows.filter(function (r) {
+          return r.some(function (c) { return String(c || '').trim(); });
+        }).length;
+        if (badge) badge.textContent = n + ' 人';
+        // ② 屏幕中央的卡片
+        tbody.innerHTML = '';
+        tbody.appendChild(buildTable(editing));
+        tstate.textContent = editing ? '✏ 编辑中 · 改完记得点保存'
+          : (unlocked ? '🔓 已解锁（5 分钟内可改）' : '🔒 只读 · 输密码后才能改');
+        tfoot.innerHTML = '';
+        if (!editing) {
+          var e = document.createElement('button');
+          e.type = 'button'; e.className = 'tm-btn';
+          e.textContent = unlocked ? '✏ 开始编辑' : '✏ 编辑（需密码）';
+          e.onclick = function () { if (unlocked) { editing = true; paint(); } else askPwd(); };
+          tfoot.appendChild(e);
+          if (stamp) {
+            var s = document.createElement('span');
+            s.className = 'tm-stamp'; s.textContent = '上次保存：' + stamp;
+            tfoot.appendChild(s);
+          }
+          return;
         }
-        // ★ 2026-11-22 修（用户报「解锁之后按下确定没有重新上锁」）：
-        //   原来只有「解锁」一条路，按钮永远叫「解锁品牌」，解锁后再点只是
-        //   又开一次密码框，永远锁不回去。现在解锁后按钮变成「立即上锁」。
-        btn.textContent = unlocked ? '🔒 立即上锁' : '🔓 解锁品牌';
-        btn.className = 'pill pill-btn' + (unlocked ? ' on' : '');
-        if (!unlocked) close();
+        var b1 = document.createElement('button');
+        b1.type = 'button'; b1.className = 'tm-btn'; b1.textContent = '＋ 加一行'; b1.onclick = addRow;
+        tfoot.appendChild(b1);
+        var b2 = document.createElement('button');
+        b2.type = 'button'; b2.className = 'tm-btn'; b2.textContent = '＋ 加一列'; b2.onclick = addCol;
+        tfoot.appendChild(b2);
+        var b3 = document.createElement('button');
+        b3.type = 'button'; b3.className = 'tm-btn on'; b3.textContent = '💾 保存'; b3.onclick = save;
+        tfoot.appendChild(b3);
+        var b4 = document.createElement('button');
+        b4.type = 'button'; b4.className = 'tm-btn'; b4.textContent = '🔒 上锁'; b4.onclick = doLock;
+        tfoot.appendChild(b4);
+        var s2 = document.createElement('span');
+        s2.className = 'tm-stamp';
+        s2.textContent = '共 ' + T.rows.length + ' 行 · ' + T.columns.length + ' 列（最多 60 行 / 8 列）';
+        tfoot.appendChild(s2);
       }
-      // 倒计时在本地走，不每秒打接口（/api/brand 要扫 4 个文件，太重）。
-      // 每次打开抽屉都会重新拉一次和服务端对表，所以不会和真实状态漂移。
-      function paint(u) {
-        apply(u);
-        if (ticker) { clearInterval(ticker); ticker = null; }
-        if (!unlocked) return;
-        ticker = setInterval(function () {
-          left = Math.max(0, left - 1);
-          if (st) st.textContent = '已解锁 ' + left + ' 秒';
-          if (left <= 0) {
-            apply({ unlocked: false });
-            if (ticker) { clearInterval(ticker); ticker = null; }
+
+      function askPwd() {
+        tfoot.innerHTML = '';
+        var pw = document.createElement('input');
+        pw.type = 'password'; pw.className = 'tm-pwd';
+        pw.placeholder = '输入密码后回车'; pw.autocomplete = 'off';
+        var okb = document.createElement('button');
+        okb.type = 'button'; okb.className = 'tm-btn on'; okb.textContent = '确认';
+        var no = document.createElement('button');
+        no.type = 'button'; no.className = 'tm-btn'; no.textContent = '取消'; no.onclick = paint;
+        function go() {
+          var v = (pw.value || '').trim();
+          if (!v) { try { pw.focus(); } catch (e0) { /* 忽略 */ } return; }
+          okb.disabled = true;
+          fetch('/api/brand/unseal', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: v })
+          }).then(function (r) { return r.json(); }).then(function (D) {
+            okb.disabled = false;
+            if (D && D.ok) { unlocked = true; editing = true; paint(); }
+            else { pw.value = ''; pw.placeholder = '密码不正确，重试'; try { pw.focus(); } catch (e1) { /* 忽略 */ } }
+          }).catch(function () { okb.disabled = false; pw.placeholder = '网络错误，重试'; });
+        }
+        okb.onclick = go;
+        pw.onkeydown = function (ev) {
+          if (ev.key === 'Enter') { ev.preventDefault(); go(); }
+          else if (ev.key === 'Escape') { paint(); }
+        };
+        tfoot.appendChild(pw); tfoot.appendChild(okb); tfoot.appendChild(no);
+        try { pw.focus(); } catch (e2) { /* 忽略 */ }
+      }
+
+      function save() {
+        fetch('/api/team', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ columns: T.columns, rows: T.rows })
+        }).then(function (r) { return r.json(); }).then(function (D) {
+          if (D && D.ok) {
+            take(D); tstate.textContent = '✅ 已保存 ' + (stamp || '');
+            setTimeout(paint, 1500);
+          } else {
+            tstate.textContent = (D && D.error) || '保存失败';
+            if (D && D.locked) { unlocked = false; editing = false; }
+            setTimeout(paint, 2500);
           }
-        }, 1000);
+        }).catch(function () { tstate.textContent = '网络错误，没保存上'; });
       }
+
       function doLock() {
-        if (ok) ok.disabled = true;
         fetch('/api/brand/lock', { method: 'POST' })
           .then(function (r) { return r.json(); })
-          .then(function (D) { if (ok) ok.disabled = false; paint(D && D.unlock); })
-          .catch(function () { if (ok) ok.disabled = false; });
+          .then(function () { unlocked = false; editing = false; paint(); })
+          .catch(function () { unlocked = false; editing = false; paint(); });
       }
-      btn.onclick = function () {
-        if (unlocked) { doLock(); return; }     // 已解锁 → 点一下立刻锁回去
-        if (!pwd.hidden) { close(); return; }
-        pwd.hidden = false; ok.hidden = false;
-        pwd.value = ''; pwd.placeholder = '输入密码后回车';
-        try { pwd.focus(); } catch (e) { /* 忽略 */ }
-      };
-      function submit() {
-        if (unlocked) { doLock(); return; }     // 兜底：已解锁时按「确认」＝上锁
-        var v = (pwd.value || '').trim();
-        if (!v || ok.disabled) return;
-        ok.disabled = true;
-        fetch('/api/brand/unseal', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: v })
-        }).then(function (r) { return r.json(); }).then(function (D) {
-          ok.disabled = false;
-          if (D && D.ok) { close(); paint(D.unlock); }
-          else { pwd.value = ''; pwd.placeholder = '密码不正确，重试'; try { pwd.focus(); } catch (e) { } }
-        }).catch(function () { ok.disabled = false; pwd.placeholder = '网络错误，重试'; });
+
+      function take(D) {
+        T.columns = (D.columns || []).slice();
+        T.rows = (D.rows || []).map(function (r) { return r.slice(); });
+        stamp = D.updated_at || '';
+        if (D.unlock) unlocked = !!D.unlock.unlocked;
       }
-      ok.onclick = submit;
-      pwd.onkeydown = function (e) {
-        if (e.key === 'Enter') { e.preventDefault(); submit(); }
-        else if (e.key === 'Escape') { close(); }
+
+      function openCard() { mask.hidden = false; paint(); }
+      function closeCard() { mask.hidden = true; editing = false; paint(); }
+      mask.querySelector('#tmClose').onclick = closeCard;
+      mask.addEventListener('click', function (e) { if (e.target === mask) closeCard(); });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !mask.hidden) closeCard();
+      });
+
+      tg.onclick = function () {
+        box.hidden = !box.hidden;
+        tg.setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+        tg.classList.toggle('open', !box.hidden);
       };
-      fetch('/api/brand').then(function (r) { return r.json(); })
-        .then(function (D) { paint(D && D.unlock); })
-        .catch(function () { /* 接口未就绪：保留「已上锁」文案 */ });
+      mini.onclick = openCard;
+      mini.onkeydown = function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCard(); }
+      };
+
+      function load() {
+        fetch('/api/team').then(function (r) { return r.json(); }).then(function (D) {
+          if (!D || !D.ok) return;
+          take(D); paint();
+        }).catch(function () { /* 接口未就绪：先空着，不报错 */ });
+      }
+      window.__tmReload = load;
+      load();
     }
+
     function loadIterPanel() {
       if (!ipb) return;
       ipb.innerHTML = '<div class="ip-empty">读取中…</div>';
