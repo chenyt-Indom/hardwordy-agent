@@ -154,3 +154,7 @@ mcp/servers.json
 mcp/history.json
 mcp/hub_state.json
 mcp/memory.jsonl
+
+# 隐私：团队名单（含手机号）与品牌口令哈希，只留本机，不入版本库/不推送
+team.json
+brand_pwd.json
