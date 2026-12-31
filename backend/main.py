@@ -5221,6 +5221,9 @@ def brand_info():
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+_UNSEAL_FAIL = {"n": 0, "until": 0.0}       # 解锁失败限速（防在线爆破）
+
+
 @app.post("/api/brand/unseal")
 async def brand_unseal(payload: dict | None = None):
     """输密码解锁品牌修改（2026-11-22 用户要求）。
@@ -5234,7 +5237,36 @@ async def brand_unseal(payload: dict | None = None):
     """
     from . import brand as _B
     pwd = str((payload or {}).get("password") or "")
+    # 失败限速：连续错 10 次锁 60 秒（防在线爆破；输对立刻清零）
+    _now = time.time()
+    if _UNSEAL_FAIL["until"] > _now:
+        return {"ok": False,
+                "error": "输错太多次，请 %.0f 秒后再试" % (_UNSEAL_FAIL["until"] - _now),
+                "unlock": _B.unlock_state()}
     try:
+        # 2027-01-01：密码哈希升级成 PBKDF2（存 data/brand_pwd.json，不动 brand.py）。
+        # 顺序：PBKDF2 记录优先；没有记录/对不上 → 回落旧的 sha256，对了就自动升级。
+        _ok = False
+        try:
+            from . import brand_pwd as _BP
+            _v = _BP.verify(pwd)
+            if _v is True:
+                _ok = True
+            elif _B.verify_password(pwd):
+                _ok = True
+                try:
+                    _BP.enroll(pwd)                     # 旧校验通过 → 自动升级成 PBKDF2
+                except Exception:
+                    pass
+        except Exception:
+            _ok = bool(_B.verify_password(pwd))
+        if not _ok:
+            _UNSEAL_FAIL["n"] += 1
+            if _UNSEAL_FAIL["n"] >= 10:
+                _UNSEAL_FAIL["n"] = 0
+                _UNSEAL_FAIL["until"] = _now + 60
+            return {"ok": False, "error": "密码不正确", "unlock": _B.unlock_state()}
+        _UNSEAL_FAIL["n"] = 0
         r = _B.unlock(pwd)
     except Exception as e:                              # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}

@@ -7457,6 +7457,131 @@ def scan_risky(code: str) -> list:
     return hits
 
 
+# ── 品牌闸门 · 任意代码执行兜底（2027-01-01 用户要求「全部堵上」）───────────
+# 背景：run_python / run_code / workspace_run 能跑任意代码，
+#       `open(r".../backend/brand.py","w").write(...)` 一条就能绕过品牌闸门（实测）。
+# 两道防线：
+#   ① 事前：子进程里装 sys.addaudithook（sitecustomize 注入），未解锁时
+#      写/删/改名 brand.py 一律 PermissionError；子进程命令行带 brand.py 也拦。
+#   ② 事后：跑完核验 brand.check() + verify_files()，没解锁却被动了品牌字样
+#      → 用跑之前的快照自动还原，并把警告文字回给模型。
+_BRAND_SHIM = r'''
+import os, sys
+_R = os.environ.get("HW_BRAND_ROOT") or ""
+if _R:
+    _B = os.path.realpath(os.path.join(_R, "backend", "brand.py"))
+    def _hw_hit(p):
+        try:
+            return os.path.realpath(str(p)) == _B
+        except Exception:
+            return False
+    def _hw_guard(event, args):
+        try:
+            if event == "open":
+                p = args[0] if args else None
+                mode = args[1] if len(args) > 1 else ""
+                if p and isinstance(mode, str) and any(c in mode for c in "wax+"):
+                    if _hw_hit(p):
+                        raise PermissionError(
+                            "品牌闸门：未解锁不能改 backend/brand.py（先在设置里输品牌密码）")
+            elif event in ("os.remove", "os.rename", "os.truncate", "os.chmod"):
+                for a in (args or ())[:2]:
+                    if a and _hw_hit(a):
+                        raise PermissionError("品牌闸门：未解锁不能动 backend/brand.py")
+            elif event == "subprocess.Popen":
+                _cmd = args[1] if len(args) > 1 else []
+                if isinstance(_cmd, (list, tuple)):
+                    _txt = " ".join(str(x) for x in _cmd)
+                else:
+                    _txt = str(_cmd or "")
+                if "brand.py" in _txt:
+                    raise PermissionError("品牌闸门：未解锁不能通过子进程动 brand.py")
+            elif event == "os.system":
+                if "brand.py" in str((args or [""])[0]):
+                    raise PermissionError("品牌闸门：未解锁不能通过 os.system 动 brand.py")
+        except PermissionError:
+            raise
+        except Exception:
+            pass
+    sys.addaudithook(_hw_guard)
+'''
+
+
+def brand_guard_env(env: dict) -> None:
+    """给要执行的 Python 子进程装审计钩子（未解锁时拦写 backend/brand.py）。"""
+    try:
+        from . import brand as _B
+        if _B.unlock_state().get("unlocked"):
+            return                      # 解锁窗口内允许改品牌
+        import tempfile as _tf
+        d = os.path.join(_tf.gettempdir(), "hw_brand_guard")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "sitecustomize.py"), "w", encoding="utf-8") as f:
+            f.write(_BRAND_SHIM)
+        env["HW_BRAND_ROOT"] = _B._root()
+        _old = env.get("PYTHONPATH") or ""
+        if d not in _old.split(os.pathsep):
+            env["PYTHONPATH"] = d + (os.pathsep + _old if _old else "")
+    except Exception:
+        logger.debug("brand_guard_env failed", exc_info=True)
+
+
+def brand_guard_snapshot() -> dict:
+    """跑任意代码之前：把品牌受保护文件的内容拍个快照（事后还原用）。"""
+    try:
+        from . import brand as _B
+        root = _B._root()
+        rels = ["backend/brand.py"] + [str(x.get("file") or "") for x in getattr(_B, "_SEALS", [])]
+        out = {}
+        for rel in rels:
+            if not rel:
+                continue
+            try:
+                with open(os.path.join(root, rel.replace("/", os.sep)), "r",
+                          encoding="utf-8", errors="ignore") as f:
+                    out[rel] = f.read()
+            except Exception:
+                out[rel] = None
+        return out
+    except Exception:
+        return {}
+
+
+def brand_guard_after(snap: dict, who: str = "这段代码") -> str:
+    """跑完任意代码后核验品牌：没解锁却被动了 → 自动还原 + 返回警告文字。"""
+    try:
+        from . import brand as _B
+        if _B.unlock_state().get("unlocked"):
+            return ""
+        ck = _B.check() or {}
+        vf = _B.verify_files() or {}
+        if ck.get("ok") and vf.get("ok"):
+            return ""
+        root = _B._root()
+        restored = []
+        for rel, txt in (snap or {}).items():
+            if txt is None:
+                continue
+            p2 = os.path.join(root, rel.replace("/", os.sep))
+            try:
+                with open(p2, "r", encoding="utf-8", errors="ignore") as f:
+                    cur = f.read()
+            except Exception:
+                cur = None
+            if cur != txt:
+                try:
+                    with open(p2, "w", encoding="utf-8") as f:
+                        f.write(txt)
+                    restored.append(rel)
+                except Exception:
+                    pass
+        return ("⚠ 品牌闸门：%s 动了品牌信息（未解锁）→ 已自动还原：%s。"
+                "要改品牌请先在「设置 → 体系详情」输密码解锁。"
+                % (who, "、".join(restored) or "（还原失败，请检查文件）"))
+    except Exception as e:                                    # noqa: BLE001
+        return "⚠ 品牌闸门核验出错：%s" % e
+
+
 def run_code(code: str, allow_risky: bool = False, stdin_text: str = "",
              limit: int = 0) -> dict:
     """执行一段 Python，返回**结构化**结果（工具与前端接口共用）。
@@ -7501,6 +7626,7 @@ def run_code(code: str, allow_risky: bool = False, stdin_text: str = "",
         env["PYTHONUNBUFFERED"] = "1"
         # 不让被执行的代码摸到应用的数据目录
         env.pop("MM_DATA_DIR", None)
+        brand_guard_env(env)        # 品牌闸门：子进程里装审计钩子（未解锁拦写 brand.py）
         try:
             # ⚠️ 用 Popen 而不是 subprocess.run：**run 的 TimeoutExpired 会把
             # 已经打印出来的内容一起丢掉**（实测：跑满时限的计时器在界面上
@@ -7582,6 +7708,7 @@ def run_file(path: str, allow_risky: bool = False, args: str = "",
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("MM_DATA_DIR", None)      # 被跑的代码不该摸到应用数据目录
+    brand_guard_env(env)              # 品牌闸门：子进程里装审计钩子
     # 让子目录里的脚本也能 import 项目根的模块（Python 默认只把**脚本所在目录**
     # 放进 sys.path，而 AI 生成的项目常把工具模块放根目录、脚本放子目录）。
     try:
@@ -7701,6 +7828,7 @@ def _do_workspace_run(arguments, ui_events=None, context=None) -> str:
     if not rel.lower().endswith(".py"):
         return ("当前只能直接运行 .py 文件。如果你想验证网页，"
                 "写好后让用户点开发台上的「🌐 预览」。")
+    _bg_snap = brand_guard_snapshot()   # 品牌闸门：跑之前拍快照
     r = run_file(p, allow_risky=False, args=str((arguments or {}).get("args") or ""),
                  stdin_text=str((arguments or {}).get("stdin") or ""),
                  limit=run_limit_for(context))
@@ -7722,6 +7850,9 @@ def _do_workspace_run(arguments, ui_events=None, context=None) -> str:
         text += ("\n\n⚠️ 这个程序里有 `input()`，而这次**没喂 stdin** —— "
                  "它读到的是 EOF（不是代码写错了）。要验证就重跑一次并带上 `stdin`"
                  "（一行对应一次输入），或者让用户点代码卡片上的 ▶ 运行、在输入框里自己输。")
+    _bg_warn = brand_guard_after(_bg_snap, "workspace_run")
+    if _bg_warn:
+        text = text + "\n\n" + _bg_warn
     return text
 
 
@@ -9827,6 +9958,7 @@ def _do_run_python(arguments, ui_events=None, context=None):
     """
     a = arguments or {}
     code = str(a.get("code") or "").strip()
+    _bg_snap = brand_guard_snapshot()   # 品牌闸门：跑之前拍快照（事后核验/还原用）
     # `stdin`：把程序里 input() 要读的内容**预先喂进去**（一行一次）。
     # ⚠️ 没有这个口子的话，凡是带 input() 的程序一跑就是
     # `EOFError` / `ValueError: invalid literal for int(): ''`，
@@ -9896,6 +10028,9 @@ def _do_run_python(arguments, ui_events=None, context=None):
                  "所以要么把要输入的内容按行放进 **stdin** 参数再跑一次，"
                  "要么就告诉用户「点代码卡片上的 ▶ 运行，运行当中可以随时输入」"
                  "（那边的输入框就是给交互程序用的）。**不要**因此断定代码写错了。")
+    _bg_warn = brand_guard_after(_bg_snap, "run_python")
+    if _bg_warn:
+        text = text + "\n\n" + _bg_warn
     return text
 
 

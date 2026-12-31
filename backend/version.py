@@ -718,6 +718,49 @@ def _runtime_keep_restore(saved: dict) -> None:
             logger.debug("silent-except", exc_info=True)
 
 
+def _brand_rollback_guard(hash: str, targets) -> str:
+    """回滚前的品牌闸门（2027-01-01 用户要求「全部堵上」）。
+
+    为什么要有它：rollback 走 git checkout，不经过 tools 的 _brand_write_guard，
+    能把 backend/brand.py 退回到历史版本 —— 等于绕过品牌密码（实测缺口）。
+    返回 "" = 放行；否则返回拒绝原因。
+    """
+    try:
+        from . import brand as _B
+    except Exception as e:                                    # noqa: BLE001
+        return "品牌闸门不可用，已拒绝回滚（fail-closed）：%s" % e
+    try:
+        if _B.unlock_state().get("unlocked"):
+            return ""
+        if targets:
+            rels = [str(t).replace("\\", "/") for t in targets if t]
+        else:
+            ok, out = _run(["diff", "--name-only", str(hash), "--", "."])
+            if not ok:
+                return "无法列出这次回滚会动哪些文件，已拒绝（fail-closed）：%s" % str(out)[:200]
+            rels = [x.strip().replace("\\", "/") for x in (out or "").splitlines() if x.strip()]
+        for rel in rels:
+            if _B._is_brand_file(rel):
+                return "回滚涉及受保护的品牌文件：%s（要回滚请先输品牌密码解锁）" % rel
+            try:
+                ok2, old = _run(["show", "%s:%s" % (hash, rel)])
+                old_txt = old if ok2 else ""
+            except Exception:
+                old_txt = ""
+            try:
+                with open(os.path.join(project_root(), rel.replace("/", os.sep)), "r",
+                          encoding="utf-8", errors="ignore") as f:
+                    cur = f.read()
+            except Exception:
+                cur = ""
+            v = _B.touches_brand(rel, cur, old_txt)
+            if v.get("need"):
+                return "回滚会改动品牌信息（%s）：%s" % (rel, v.get("why") or "")
+        return ""
+    except Exception as e:                                    # noqa: BLE001
+        return "品牌闸门检查出错，已拒绝回滚：%s" % e
+
+
 def rollback(hash, files=None, note="") -> dict:
     """回滚到某个版本。
 
@@ -732,6 +775,11 @@ def rollback(hash, files=None, note="") -> dict:
     ok, real = _run(["rev-parse", "--verify", "%s^{commit}" % hash])
     if not ok:
         return {"ok": False, "error": "找不到这个版本：%s" % hash}
+
+    # 0) 品牌闸门：未解锁时不许把品牌文件/品牌字样回滚掉（2027-01-01）
+    _bg = _brand_rollback_guard(str(hash), files)
+    if _bg:
+        return {"ok": False, "error": _bg}
 
     # 1) 还原点（回滚前把当前状态存下来）
     rp = snapshot("还原点：回滚到 %s 之前自动保存" % str(hash)[:7])

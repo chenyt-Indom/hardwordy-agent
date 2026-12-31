@@ -1804,7 +1804,7 @@
         if (window.__tmReload) window.__tmReload();
         return;
       }
-      var T = { columns: [], rows: [] }, unlocked = false, editing = false, stamp = '';
+      var T = { columns: [], rows: [] }, unlocked = false, editing = false, stamp = '', dirty = false;
 
       // 卡片挂到 body：设置抽屉带 transform，fixed 定位会被它困住。
       var mask = document.createElement('div');
@@ -1834,7 +1834,7 @@
         cols.forEach(function (c, ci) {
           var th = document.createElement('th');
           if (editable) {
-            th.appendChild(cellIn(c, function (v) { T.columns[ci] = v; }));
+            th.appendChild(cellIn(c, function (v) { T.columns[ci] = v; dirty = true; }));
             if (T.columns.length > 1) {
               var x = document.createElement('button');
               x.type = 'button'; x.className = 'tm-x2'; x.textContent = '✕'; x.title = '删掉这一列';
@@ -1850,7 +1850,7 @@
           var tr = document.createElement('tr');
           cols.forEach(function (_, ci) {
             var td = document.createElement('td');
-            if (editable) td.appendChild(cellIn(row[ci], function (v) { T.rows[ri][ci] = v; }));
+            if (editable) td.appendChild(cellIn(row[ci], function (v) { T.rows[ri][ci] = v; dirty = true; }));
             else td.textContent = (row && row[ci]) || '';
             tr.appendChild(td);
           });
@@ -1868,21 +1868,21 @@
 
       function dropRow(i) {
         if (T.rows.length <= 1) { say('至少留一行'); return; }
-        T.rows.splice(i, 1); paint();
+        T.rows.splice(i, 1); dirty = true; paint();
       }
       function dropCol(i) {
         if (T.columns.length <= 1) { say('至少留一列'); return; }
-        T.columns.splice(i, 1);
+        T.columns.splice(i, 1); dirty = true;
         T.rows.forEach(function (r) { r.splice(i, 1); });
         paint();
       }
       function addRow() {
         if (T.rows.length >= 60) { say('最多 60 行'); return; }
-        T.rows.push(T.columns.map(function () { return ''; })); paint();
+        T.rows.push(T.columns.map(function () { return ''; })); dirty = true; paint();
       }
       function addCol() {
         if (T.columns.length >= 8) { say('最多 8 列'); return; }
-        T.columns.push('新列');
+        T.columns.push('新列'); dirty = true;
         T.rows.forEach(function (r) { r.push(''); });
         paint();
       }
@@ -1900,7 +1900,7 @@
         // ② 屏幕中央的卡片
         tbody.innerHTML = '';
         tbody.appendChild(buildTable(editing));
-        tstate.textContent = editing ? '✏ 编辑中 · 改完记得点保存'
+        tstate.textContent = editing ? (dirty ? '✏ 编辑中 · ⚠ 有未保存改动，记得点 💾 保存' : '✏ 编辑中 · 改完记得点保存')
           : (unlocked ? '🔓 已解锁（5 分钟内可改）' : '🔒 只读 · 输密码后才能改');
         tfoot.innerHTML = '';
         if (!editing) {
@@ -1971,7 +1971,7 @@
           body: JSON.stringify({ columns: T.columns, rows: T.rows })
         }).then(function (r) { return r.json(); }).then(function (D) {
           if (D && D.ok) {
-            take(D); tstate.textContent = '✅ 已保存 ' + (stamp || '');
+            dirty = false; take(D); tstate.textContent = '✅ 已保存 ' + (stamp || '');
             setTimeout(paint, 1500);
           } else {
             tstate.textContent = (D && D.error) || '保存失败';
@@ -1996,7 +1996,10 @@
       }
 
       function openCard() { mask.hidden = false; paint(); }
-      function closeCard() { mask.hidden = true; editing = false; paint(); }
+      function closeCard() {
+        if (editing && dirty && !window.confirm('还有未保存的改动 —— 关闭会丢掉，确定关闭吗？（点「取消」可以继续编辑）')) return;
+        mask.hidden = true; editing = false; paint();
+      }
       mask.querySelector('#tmClose').onclick = closeCard;
       mask.addEventListener('click', function (e) { if (e.target === mask) closeCard(); });
       document.addEventListener('keydown', function (e) {
@@ -2016,6 +2019,10 @@
       function load() {
         fetch('/api/team').then(function (r) { return r.json(); }).then(function (D) {
           if (!D || !D.ok) return;
+          // ⚠️ 内存里还有没保存的编辑时，**不能用服务端数据覆盖**
+          //（2027-01-01 实测：抽屉一开就 reload，刚填的两行被冲掉，
+          //  再点保存存回去的只剩一行）
+          if (dirty) { if (D.unlock) unlocked = !!D.unlock.unlocked; return; }
           take(D); paint();
         }).catch(function () { /* 接口未就绪：先空着，不报错 */ });
       }
