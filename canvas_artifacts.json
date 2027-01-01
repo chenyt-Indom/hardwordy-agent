@@ -1,30 +1,25 @@
 {
  "version": 1,
- "saved_at": 1798692911.2227485,
+ "saved_at": 1798747397.1130977,
  "items": [
   {
-   "id": "a9aweve",
+   "id": "aw83nen",
    "kind": "image",
-   "title": "1003090000003sbif2889.jpg",
-   "thumb": "/api/doclib/download?rel=s%3A%2F%2Fyouimg1.c-ctrip.com%2Ftarget%2F1003090000003sbif2889.jpg",
-   "path": "s://youimg1.c-ctrip.com/target/1003090000003sbif2889.jpg",
-   "ts": 1798691896.029,
+   "title": "cutout_image.png",
+   "thumb": "",
+   "path": "",
+   "ts": 1798747358.423,
    "status": "done",
-   "tool": "web_image_search",
-   "note": ""
-  }
- ]
-}: "done",
-   "tool": "web_image_search",
+   "tool": "cutout_image",
    "note": ""
   },
   {
-   "id": "a9aweve",
+   "id": "afjy2em",
    "kind": "image",
-   "title": "1003090000003sbif2889.jpg",
-   "thumb": "/api/doclib/download?rel=s%3A%2F%2Fyouimg1.c-ctrip.com%2Ftarget%2F1003090000003sbif2889.jpg",
-   "path": "s://youimg1.c-ctrip.com/target/1003090000003sbif2889.jpg",
-   "ts": 1798691896.029,
+   "title": "web_image_search.png",
+   "thumb": "",
+   "path": "",
+   "ts": 1797675255.378,
    "status": "done",
    "tool": "web_image_search",
    "note": ""

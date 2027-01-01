@@ -535,7 +535,8 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
                 _msg = str(e).lower()
                 if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in _msg \
                         or "timeout" in _msg:
-                    _cut = slim_tool_msgs(messages, _budget=24000, _hard=True)
+                    _cut = slim_tool_msgs(messages, _budget=slim_budget_chars(hard=True),
+                                          _hard=True)
                     logger.warning("[ds] 连接超时(第 %d 次)，已压上下文 -%d 字后重试",
                                    _attempt + 1, _cut)
                     time.sleep(0.4 + 0.8 * _attempt)
@@ -697,6 +698,29 @@ def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4, _hard=False):
     return _cut
 
 
+def slim_budget_chars(eco: bool = False, hard: bool = False) -> int:
+    """★ 2027-01-01：压缩阈值跟着「圆环那本账」走，不再写死字符数。
+
+    原来写死 70000（满血）/ 30000（eco）/ 24000（超时重试）**字符**，
+    而圆环的分母是 ctx_budget_eff（**token**）。窗口 395,264 token 时，
+    7 万字符才 ~5 万 token → 圆环永远停在 15~20% 就开压，
+    看起来就是「从没超过 20% 却老被压缩」。
+    现在：预算(token) × 0.9 折成字符（中文约 1.2 字/token，取 1.1 保守）。
+    读不到配置就退回原来的 7 万字符。
+    """
+    try:
+        from . import perf as _perf
+        lim = int((_perf.get(with_detect=False) or {}).get("ctx_budget_eff") or 0)
+    except Exception:                                   # noqa: BLE001
+        lim = 0
+    if lim <= 0:
+        lim = 60000                        # 兜底：约等于老的 7 万字符
+    chars = int(lim * 1.1 * (0.35 if hard else 0.9))
+    if eco:
+        chars = int(chars * 0.6)
+    return max(10000 if not hard else 6000, chars)
+
+
 def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                            tools: list[dict], tool_executor,
                            max_rounds: int = 500,
@@ -800,10 +824,11 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
             try:
                 # ★ 2026-12-24（省 token · eco）：省钱版压缩预算 7 万→3 万字、尾部保留 4→2 条
                 #   （满血版 eco=False 时调用与原来完全一致）
+                _sb = slim_budget_chars(eco)
                 if eco:
-                    slim_tool_msgs(msgs, _budget=30000, _keep_tail=2)
+                    slim_tool_msgs(msgs, _budget=_sb, _keep_tail=2)
                 else:
-                    slim_tool_msgs(msgs)
+                    slim_tool_msgs(msgs, _budget=_sb)
             except Exception:                               # noqa: BLE001
                 logger.debug("上下文压缩失败", exc_info=True)
         # ★ 2026-11-23：**用户点了「■ 终止」就立刻停** —— 云端通道原来完全没接终止，
@@ -866,8 +891,10 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                 # 中文工具描述会被转义，请求体膨胀 1.6 倍（65KB→105KB）
                 _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
                 # ★ 2026-12-24（省 token · eco）：省钱版请求体超 120KB 就先压（满血版仍是 200KB）
-                if len(_data) > (120_000 if eco else 200_000):
-                    _cut0 = slim_tool_msgs(msgs, _budget=30000, _hard=True)
+                _body_lim = int(slim_budget_chars(eco) * 3)      # 字符→UTF-8 字节约 ×3
+                if len(_data) > _body_lim:
+                    _cut0 = slim_tool_msgs(msgs, _budget=slim_budget_chars(eco, hard=True),
+                                           _hard=True)
                     if _cut0:
                         _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
                         logger.warning("[ds] 请求体 %d 字节偏大，已压上下文 -%d 字",
@@ -889,7 +916,8 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                     if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in _msg \
                             or "timeout" in _msg:
                         # 超时 → 压上下文再重发（原样重发大包只会再超时一次）
-                        _cut = slim_tool_msgs(msgs, _budget=24000, _hard=True)
+                        _cut = slim_tool_msgs(msgs, _budget=slim_budget_chars(eco, hard=True),
+                                              _hard=True)
                         logger.warning("[ds] 连接超时(第 %d 次)，已压上下文 -%d 字后重试",
                                        _attempt + 1, _cut)
                     time.sleep(0.4 + 0.8 * _attempt)
