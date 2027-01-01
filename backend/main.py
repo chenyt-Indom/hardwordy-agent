@@ -1758,6 +1758,69 @@ def _no_limit() -> bool:
         return False
 
 
+def pick_key_lines(_s: str, _n: int = 6) -> list:
+    """从长文本里挑出最该被记住的几行（报错 / 结论 / 路径 / 数字 / 标题）。
+
+    ★ 2027-01-01 新增：给 `_clamp_message_text` 用 —— 被省略的部分不能再「白丢」。
+    """
+    _HINT = ("错误", "失败", "报错", "异常", "error", "exception", "traceback",
+             "结论", "结果", "通过", "已生成", "已保存", "路径", "完成",
+             "成功", "待办", "下一步", "口令", "密码", "编号", "要求", "必须")
+    _out, _seen = [], set()
+    for _raw in str(_s or "").splitlines():
+        _lns = [_raw.strip()]
+        if len(_raw) > 160:                       # 超长行按句切开再看（关键句常被拼在长行里）
+            _lns = [x.strip() for x in re.split(r"[。；;！!？?]", _raw) if x.strip()]
+        for _ln in _lns:
+            if len(_ln) < 6:
+                continue
+            _ln = _ln[:160]
+            _k = _ln[:60]
+            if _k in _seen:
+                continue
+            _seen.add(_k)
+            _low = _ln.lower()
+            _sc = 0
+            if any(h in _ln or h in _low for h in _HINT):
+                _sc += 3
+            if any(ch.isdigit() for ch in _ln):
+                _sc += 1
+            if any(x in _ln for x in (".py", ".json", ".md", ".png", "data/", "data\\", "http")):
+                _sc += 2
+            if _ln.startswith(("#", "【", "==", "---")):
+                _sc += 2
+            if _sc >= 4:
+                _out.append((_sc, _ln))
+    _out.sort(key=lambda x: -x[0])
+    _res = []
+    for _, _ln in _out[:_n]:
+        if len(_ln) <= 80:
+            _res.append(_ln)
+            continue
+        _low = _ln.lower()
+        _hits = [_low.find(h) for h in _HINT if h in _low and _low.find(h) >= 0]
+        if _hits:                                 # 命中关键词 → 取它附近那一段（别只给行首噪音）
+            _st = max(0, min(_hits) - 20)
+            _res.append(_ln[_st:_st + 80])
+        else:
+            _res.append(_ln[:80])
+    return _res
+
+
+def omitted_digest(_s: str) -> str:
+    """被省略的那部分不白丢：抽关键行 + 全文存档路径（供 read_file 回读）。"""
+    _key = pick_key_lines(_s, 6)
+    _arc = deepseek_client.ctx_archive_save(_s) if len(_s) > 3000 else ""
+    if not _key and not _arc:
+        return ""
+    _t = ""
+    if _key:
+        _t += "\n…【被省略部分的要点】" + " ｜ ".join(_key)
+    if _arc:
+        _t += "\n（全文存档 %s，要细节用 read_file 读）" % _arc
+    return _t
+
+
 def _clamp_message_text(text: str, max_tokens: int) -> tuple:
     """把过长的**单条**消息截到 max_tokens 以内（**保头保尾**）。
 
@@ -1787,6 +1850,16 @@ def _clamp_message_text(text: str, max_tokens: int) -> tuple:
     #   改法：**头 / 中 / 尾三段都留**（40% / 20% / 40%）。长文档的关键条款、
     #   长表格的中间行、长日志的中间报错，通常就落在正中间。
     head_ratio, mid_ratio = 0.40, 0.20
+    # ★ 2027-01-01：先把「被省略部分的要点」算出来（关键行 + 存档路径），
+    #   并在二分时给它预留预算 —— 否则 best 把预算吃满，要点就塞不进去了。
+    try:
+        _note = omitted_digest(s)
+    except Exception:                               # noqa: BLE001
+        _note = ""
+    _note_tk = _est_tokens(_note) if _note else 0
+    if _note_tk >= max_tokens * 0.4:                # 要点自己就太占预算 → 不加
+        _note, _note_tk = "", 0
+    _limit = max_tokens - _note_tk
     best = ""
     lo, hi = 0, len(s)
     while lo <= hi:
@@ -1805,13 +1878,15 @@ def _clamp_message_text(text: str, max_tokens: int) -> tuple:
                 + s[m_start:m_end]
                 + (mark % gap2 if gap2 else "")
                 + (s[len(s) - t:] if t else ""))
-        if _est_tokens(cand) <= max_tokens:
+        if _est_tokens(cand) <= _limit:
             best = cand
             lo = keep + 1
         else:
             hi = keep - 1
     if not best:                      # 极端情况：连一小段都装不下
         best = s[: max(1, int(len(s) * 0.1))]
+    if _note:                         # 预算已经预留过 → 直接拼上（要点 + 存档路径）
+        best = best + _note
     return best, len(s), len(best)
 
 
@@ -1934,7 +2009,13 @@ def _round_msg_max(ctx: int) -> int:
     except Exception:
         cap = 0
     if cap > 0:
-        base = min(base, cap)
+        # ★ 2027-01-01：cap（默认 4000）是 8k 窗口时代的「省钱」上限，**与窗口无关** ——
+        #   414k 的窗口下它只占 1%，任何一条 4800 字的工具结果都会被截，
+        #   用户体感就是「才占几个百分点就被压」。改成按窗口放宽：
+        #   窗口大时单条上限至少给到 ctx×5%（414k → 20736，仍受上面 12000 的封顶约束），
+        #   小窗口（≤16k）时 max() 取到 cap 本身，保护与原来一致。
+        _cap_eff = max(cap, int(ctx * 0.05)) if ctx > 0 else cap
+        base = min(base, _cap_eff)
     return max(1000, base)
 
 
@@ -5256,7 +5337,7 @@ async def brand_unseal(payload: dict | None = None):
                 _ok = True
                 try:
                     _BP.enroll(pwd)                     # 旧校验通过 → 自动升级成 PBKDF2
-                except Exception:
+                except Exception:   # noqa: BLE001
                     pass
         except Exception:
             _ok = bool(_B.verify_password(pwd))
@@ -21463,7 +21544,7 @@ async def gh_upload(file: UploadFile = File(...)):
     for k in sorted(_GH_TMP, key=lambda x: _GH_TMP[x]["at"])[:-20]:
         try:
             os.remove(_GH_TMP[k]["path"])
-        except Exception:
+        except Exception:   # noqa: BLE001
             pass
         _GH_TMP.pop(k, None)
     return {"ok": True, "tmp": tid, "name": name, "size": size}
@@ -21494,7 +21575,7 @@ def gh_release_publish(body: dict):
                     break
             try:
                 os.remove(path)
-            except Exception:
+            except Exception:   # noqa: BLE001
                 pass
             _GH_TMP.pop(tid, None)
         threading.Thread(target=_clean, daemon=True).start()

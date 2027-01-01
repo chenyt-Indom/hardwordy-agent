@@ -535,7 +535,7 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
                 _msg = str(e).lower()
                 if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in _msg \
                         or "timeout" in _msg:
-                    _cut = slim_tool_msgs(messages, _budget=slim_budget_chars(hard=True),
+                    _cut = slim_tool_msgs(messages, _budget=slim_budget_tokens(hard=True),
                                           _hard=True)
                     logger.warning("[ds] 连接超时(第 %d 次)，已压上下文 -%d 字后重试",
                                    _attempt + 1, _cut)
@@ -657,7 +657,132 @@ def chat_stream(messages: list[dict], model: str, api_key: str,
             logger.debug("silent-except", exc_info=True)
 
 
-def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4, _hard=False):
+# ---------------------------------------------------------------- 上下文提炼（2027-01-01）
+# ★ 用户要求（原话）：「压缩的时候有没有提炼信息，不会全部删除吧？」→「改，
+#   然后要上下文机制确保能适应长难的等多轮任务，确保不会失忆」。
+#   原来是把旧工具输出**硬砍**成「开头 600 字 + 一句提示」——结论/路径/数字要是在
+#   后半段就真丢了。现在改成三步（纯本地规则，不调模型、零成本、永远可用）：
+#     ① 全文落盘到 data/ctx_archive/<sha1>.txt —— 细节要的时候 read_file 就能取回
+#     ② 正文压成「开头 + 关键行摘录 + 结尾」——关键行 = 报错 / 结论 / 路径 / 数字 / 标题
+#     ③ 压缩后的文本里写明存档路径 → 不是「丢了」，是「换个地方放」
+_CTX_ARCHIVE_DIR = Path(__file__).resolve().parent.parent / "data" / "ctx_archive"
+_CTX_ARCHIVE_KEEP = 400          # 最多留 400 份；磁盘被无上限增长吃过一次亏（43.8GB）
+_DISTILL_CAP = 900               # 一条工具输出提炼后的上限（原来硬砍只留 600 字）
+
+_KEY_HINTS = ("错误", "失败", "报错", "异常", "error", "exception", "traceback",
+              "not found", "warning", "警告", "结论", "结果", "通过", "已生成",
+              "已保存", "已写入", "路径", "完成", "成功", "失败原因", "待办",
+              "下一步", "todo", "总计", "合计", "共 ", "产出", "产物", "还剩",
+              "口令", "密码", "编号", "要求", "必须", "记住")
+
+
+def ctx_archive_save(_txt: str) -> str:
+    """把被压缩的原文全文存到 data/ctx_archive/，返回路径。失败返回空串，绝不抛。"""
+    try:
+        import hashlib
+        _CTX_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+        _h = hashlib.sha1(_txt.encode("utf-8", "ignore")).hexdigest()[:12]
+        _fp = _CTX_ARCHIVE_DIR / (_h + ".txt")
+        if not _fp.exists():
+            _fp.write_text(_txt, encoding="utf-8")
+            try:                                    # 只留最近 N 份
+                _all = sorted(_CTX_ARCHIVE_DIR.glob("*.txt"),
+                              key=lambda p: p.stat().st_mtime)
+                for _old in _all[:-_CTX_ARCHIVE_KEEP]:
+                    _old.unlink()
+            except Exception:                       # noqa: BLE001
+                logger.debug("ctx_archive prune failed", exc_info=True)
+        return str(_fp)
+    except Exception:                               # noqa: BLE001
+        logger.debug("ctx_archive save failed", exc_info=True)
+        return ""
+
+
+def distill_tool_text(_c: str, _cap: int = _DISTILL_CAP) -> str:
+    """把一段很长的工具输出提炼成「开头 + 关键行摘录 + 结尾」（纯规则，不调模型）。
+
+    目标：压缩后仍看得出「这段干了什么、成没成、产物在哪」，
+    而不是只剩开头 600 字、把结论整段砍掉。
+    """
+    _c = str(_c or "")
+    _n = len(_c)
+    if _n <= _cap:
+        return _c
+    _cap = max(400, int(_cap))
+    # 去空行 + 去重复行（同一条工具输出里经常有大段重复）
+    _cand, _seen = [], set()
+    for _ln in _c.splitlines():
+        _ln = _ln.strip()
+        if len(_ln) < 4:
+            continue
+        _k = _ln[:80]
+        if _k in _seen:
+            continue
+        _seen.add(_k)
+        _cand.append(_ln)
+    # 打分：报错/结论/路径/数字/标题 优先
+    _scored = []
+    for _ln in _cand:
+        _s, _low = 0, _ln.lower()
+        if any(h in _ln or h in _low for h in _KEY_HINTS):
+            _s += 3
+        if _ln.startswith(("#", "【", "==", "---", "###")):
+            _s += 2
+        if any(x in _ln for x in (".py", ".json", ".md", ".png", ".docx", ".xlsx",
+                                  "data/", "data\\", "http")):
+            _s += 2
+        if any(ch.isdigit() for ch in _ln):
+            _s += 1
+        if _ln.startswith(("-", "*", "·", "•")) or \
+                (len(_ln) > 2 and _ln[0].isdigit() and _ln[1] in ".、"):
+            _s += 1
+        if 8 <= len(_ln) <= 160:
+            _s += 1
+        if _s >= 4:
+            _scored.append((_s, _ln))
+    _scored.sort(key=lambda x: -x[0])
+    _order = {ln: i for i, ln in enumerate(_cand)}
+    _picked = _scored[:14]
+    _picked.sort(key=lambda x: _order.get(x[1], 0))   # 还原成原文顺序
+    # 命中的关键词如果埋在长行后半段，就取它附近那一段（只给行首 = 只剩噪音）
+    _clip = []
+    for _s0, _ln in _picked:
+        if len(_ln) > 120:
+            _low = _ln.lower()
+            _hits = [_low.find(h) for h in _KEY_HINTS if h in _low and _low.find(h) >= 0]
+            if _hits:
+                _st = max(0, min(_hits) - 20)
+                _ln = _ln[_st:_st + 120]
+            else:
+                _ln = _ln[:120]
+        _clip.append((_s0, _ln))
+    _picked = _clip
+    # 头尾也取「去重后的整行」，别再拿原文字符硬切（切出来的常是重复噪音）
+    _head = "\n".join(x[:120] for x in _cand[:3])
+    _tail = "\n".join(x[:120] for x in _cand[-2:])
+    _out = ""
+    for _k in range(len(_picked), -1, -1):            # 关键行太多就一条条减，直到放得下
+        _body = "\n".join("  · " + ln[:120] for _, ln in _picked[:_k])
+        _out = "【已提炼 · 原 %d 字】\n%s\n" % (_n, _head)
+        if _body:
+            _out += "…关键行：\n" + _body + "\n"
+        _out += "…\n" + _tail
+        if len(_out) <= _cap:
+            return _out
+    return _out[:_cap]
+
+
+def _distill_and_archive(_c: str, _tag: str) -> str:
+    """压缩一条工具输出：提炼要点 + 全文存档，并在文末写明存档路径（可回读）。"""
+    _new = distill_tool_text(_c)
+    _arc = ctx_archive_save(_c)
+    _note = "\n…（%s已提炼，原 %d 字 → %d 字" % (_tag, len(_c), len(_new))
+    if _arc:
+        _note += "；全文存档 %s，要细节用 read_file 读" % _arc
+    return _new + _note + "）"
+
+
+def slim_tool_msgs(_ms, _budget=None, _keep_tail=4, _hard=False):
     """★ 2026-12-23（用户要求：token 太贵）：上下文超预算时把**较早的工具输出**压缩。
 
     只压 content、不删消息（保住 tool_call_id 的对应关系）；最近 _keep_tail 条工具结果
@@ -666,8 +791,17 @@ def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4, _hard=False):
     ★ 2026-12-24：`_hard=True` 时**连尾部（最近几条）工具输出也压** —— 只有 1~4 条
     工具结果但每条几十万字时，原来 keep_tail 会全部放过 → 请求体照样巨大 →
     写超时重试还是失败（中层领导·2组 就是这么挂的）。只在超时重试路径用。
+
+    ★ 2027-01-01：**不再硬砍**，改走 `_distill_and_archive` ——
+    提炼「开头 + 关键行 + 结尾」并把全文存档到 data/ctx_archive/（要细节可 read_file 读回）。
+    `_budget=None` 时自动取 slim_budget_tokens()（token 口径，与圆环同一把尺）。
     """
-    _tot = sum(len(str(m.get("content") or "")) for m in _ms)
+    if _budget is None:
+        try:
+            _budget = slim_budget_tokens(hard=bool(_hard))
+        except Exception:                               # noqa: BLE001
+            _budget = 20000
+    _tot = sum(est_tok(m.get("content") or "") for m in _ms)
     if _tot <= _budget:
         return 0
     _idxs = [i for i, m in enumerate(_ms) if m.get("role") == "tool"]
@@ -678,21 +812,41 @@ def slim_tool_msgs(_ms, _budget=70000, _keep_tail=4, _hard=False):
             continue
         _c = str(_ms[i].get("content") or "")
         if len(_c) > 1200:
-            _new = _c[:600] + ("\n…（早期工具输出已压缩，原 %d 字）" % len(_c))
+            _new = _distill_and_archive(_c, "早期工具输出")
+            if len(_new) >= len(_c):
+                continue                      # ★ 提炼后反而更长（短输出）→ 别动它
             _ms[i]["content"] = _new
             _cut += len(_c) - len(_new)
-            _tot -= len(_c) - len(_new)
+            _tot -= est_tok(_c) - est_tok(_new)
             if _tot <= _budget * 0.7:
                 break
     if _hard and _tot > _budget:
-        # 尾部（最近几条）也太大 → 硬压一轮（只保留开头 600 字）
+        # 尾部（最近几条）也太大 → 再提炼一轮（同样保留关键行 + 存档）
         for i in _idxs:
             _c = str(_ms[i].get("content") or "")
             if len(_c) > 1500:
-                _new = _c[:600] + ("\n…（超时重试已压缩，原 %d 字）" % len(_c))
+                _new = _distill_and_archive(_c, "超时重试")
+                if len(_new) >= len(_c):
+                    continue
                 _ms[i]["content"] = _new
                 _cut += len(_c) - len(_new)
-                _tot -= len(_c) - len(_new)
+                _tot -= est_tok(_c) - est_tok(_new)
+                if _tot <= _budget * 0.7:
+                    break
+    if _tot > _budget:
+        # ★ 2027-01-01：每条都不到门槛（1200/1500 字）但总量仍超预算 —— 预算调小后就会遇到，
+        # 这时门槛降到 300 字再压一轮，否则一条都不动、压缩形同虚设。
+        for i in _idxs:
+            if (not _hard) and i in _tail:
+                continue
+            _c = str(_ms[i].get("content") or "")
+            if len(_c) > 300:
+                _new = _distill_and_archive(_c, "早期工具输出")
+                if len(_new) >= len(_c):
+                    continue
+                _ms[i]["content"] = _new
+                _cut += len(_c) - len(_new)
+                _tot -= est_tok(_c) - est_tok(_new)
                 if _tot <= _budget * 0.7:
                     break
     return _cut
@@ -719,6 +873,47 @@ def slim_budget_chars(eco: bool = False, hard: bool = False) -> int:
     if eco:
         chars = int(chars * 0.6)
     return max(10000 if not hard else 6000, chars)
+
+
+def est_tok(text) -> int:
+    """★ 2027-01-01：与 main._est_tokens **同口径**（圆环就是按它算的）。
+
+    中文 /1.2，其它字符 /3.5。原来压缩阈值拿「原始字数」比：纯中文时
+    1 字≈0.83 token、纯代码时 1 字≈0.29 token —— 代码类内容会提前 3 倍触发
+    （实测纯英文/代码在圆环 28% 就开压，纯中文 82%）。
+    """
+    if not text:
+        return 0
+    s = str(text)
+    cn = sum(1 for c in s if "\u4e00" <= c <= "\u9fff")
+    return int(cn / 1.2) + int((len(s) - cn) / 3.5) + 1
+
+
+def ctx_overhead_tokens() -> int:
+    """系统提示 + 工具定义占多少 token（圆环的 used 里已经算进去的那部分）。"""
+    try:
+        from . import main as _m
+        return int((_m._ctx_overhead("") or {}).get("tokens") or 0)
+    except Exception:                                   # noqa: BLE001
+        return 0
+
+
+def slim_budget_tokens(eco: bool = False, hard: bool = False) -> int:
+    """★ 2027-01-01：按 **token** 计的压缩阈值 —— 与圆环同一个单位、同一把尺。
+
+    圆环 used = 固定开销(系统提示+工具) + 历史。要「到 90% 才压」，阈值就该是
+    0.9×预算 − 固定开销；之前拿 slim_budget_chars 的「字数」去比，单位对不上
+    （纯中文 82%、纯代码 28% 就触发）。eco 档 ×0.6、超时重试 ×0.35 是应急通道，照旧。
+    """
+    try:
+        from . import perf as _perf
+        lim = int((_perf.get(with_detect=False) or {}).get("ctx_budget_eff") or 0)
+    except Exception:                                   # noqa: BLE001
+        lim = 0
+    if lim <= 0:
+        lim = 60000
+    frac = 0.35 if hard else (0.6 if eco else 0.9)
+    return max(2000, int(lim * frac) - ctx_overhead_tokens())
 
 
 def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
@@ -824,7 +1019,7 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
             try:
                 # ★ 2026-12-24（省 token · eco）：省钱版压缩预算 7 万→3 万字、尾部保留 4→2 条
                 #   （满血版 eco=False 时调用与原来完全一致）
-                _sb = slim_budget_chars(eco)
+                _sb = slim_budget_tokens(eco)
                 if eco:
                     slim_tool_msgs(msgs, _budget=_sb, _keep_tail=2)
                 else:
@@ -891,9 +1086,9 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                 # 中文工具描述会被转义，请求体膨胀 1.6 倍（65KB→105KB）
                 _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
                 # ★ 2026-12-24（省 token · eco）：省钱版请求体超 120KB 就先压（满血版仍是 200KB）
-                _body_lim = int(slim_budget_chars(eco) * 3)      # 字符→UTF-8 字节约 ×3
+                _body_lim = int(slim_budget_tokens(eco) * 3.5)   # token→UTF-8 字节约 ×3.5
                 if len(_data) > _body_lim:
-                    _cut0 = slim_tool_msgs(msgs, _budget=slim_budget_chars(eco, hard=True),
+                    _cut0 = slim_tool_msgs(msgs, _budget=slim_budget_tokens(eco, hard=True),
                                            _hard=True)
                     if _cut0:
                         _data = json.dumps(_sanitize(body), ensure_ascii=False).encode("utf-8")
@@ -916,7 +1111,7 @@ def chat_stream_with_tools(messages: list[dict], model: str, api_key: str,
                     if isinstance(e, (TimeoutError, socket.timeout)) or "timed out" in _msg \
                             or "timeout" in _msg:
                         # 超时 → 压上下文再重发（原样重发大包只会再超时一次）
-                        _cut = slim_tool_msgs(msgs, _budget=slim_budget_chars(eco, hard=True),
+                        _cut = slim_tool_msgs(msgs, _budget=slim_budget_tokens(eco, hard=True),
                                               _hard=True)
                         logger.warning("[ds] 连接超时(第 %d 次)，已压上下文 -%d 字后重试",
                                        _attempt + 1, _cut)
